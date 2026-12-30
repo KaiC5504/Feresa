@@ -428,7 +428,8 @@ private struct RowView: View {
         case .you(let text, let pictures, let pictureIds, let files, let queued, _):
             YouRow(
                 text: text, pictures: Int(pictures), links: pictureIds.map { PictureLink(thread: thread, id: $0) },
-                files: files, queued: queued, away: model.isAway(thread), sendNow: { sendNow() },
+                files: files, queued: queued, isNext: model.sentNow[thread]?.contains(row.id) ?? false,
+                away: model.isAway(thread), sendNow: { Task { await model.sendNow(row.id, in: thread) } },
                 rewind: can.rewind && !queued ? { turnBack(.rewind) } : nil)
         case .reply(let text, _, _):
             MarkdownText(text: text) {
@@ -452,10 +453,6 @@ private struct RowView: View {
         case .card(let card): PcCardView(card: card)
         case .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
         }
-    }
-
-    private func sendNow() {
-        Task { await model.act(thread) { try await $0.sendNow(threadId: thread, itemId: row.id) } }
     }
 }
 
@@ -542,6 +539,8 @@ private struct YouRow: View {
     let links: [PictureLink]
     let files: [String]
     let queued: Bool
+    /// The agent has it already, and reads it after its next step.
+    let isNext: Bool
     /// Its device can't be reached.
     let away: Bool
     let sendNow: () -> Void
@@ -558,8 +557,8 @@ private struct YouRow: View {
             // A PC with an older Feresa tells only how many there are.
             if links.isEmpty, pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }
             if queued {
-                Text("Waiting for its turn")
-                Button("Send now", action: sendNow).buttonStyle(LineButton()).disabled(away)
+                Text(isNext ? "Claude reads this next" : "Waiting for its turn")
+                if !isNext { Button("Send now", action: sendNow).buttonStyle(LineButton()).disabled(away) }
             }
         }
         .type(14)

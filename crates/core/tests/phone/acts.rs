@@ -394,6 +394,53 @@ async fn a_message_the_agent_missed_goes_once_to_the_next_one() {
     lab.stop().await;
 }
 
+#[tokio::test]
+async fn the_phone_hears_that_the_agent_ended_before_it_read_a_message_sent_now() {
+    const SEND_ID: &str = "0197a5b2-6c1e-7a50-9d5e-3f1d2c4b5a72";
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Left").await;
+    let (_phone, mut link) = lab.phone().await;
+    agent.session("s-1").await;
+    let about = link.open(&thread.id).await.about.unwrap();
+    assert_eq!((about.can_stop, about.starting), (true, false));
+    link.ask(message(&thread, SEND_ID)).await;
+    let now = Request::SendNow {
+        thread_id: thread.id.0.clone(),
+        item_id: SEND_ID.into(),
+    };
+    assert_eq!(link.ask(now).await, Reply::Done {});
+    let given = agent.answer().await;
+    assert!(
+        matches!(&given, Input::Send { item_id, .. } if item_id.0 == SEND_ID),
+        "{given:?}"
+    );
+
+    drop(agent);
+    let next = lab.agent().await;
+    let starting = |about: &About| about.can_stop && about.starting;
+    let page = loop {
+        if let feresa_phone_protocol::Event::ChatAbout { about, .. } = link.event().await
+            && starting(&about)
+        {
+            break link.open(&thread.id).await;
+        }
+    };
+    let queued = |row: &feresa_phone_protocol::Row| {
+        row.id == SEND_ID && matches!(row.body, RowBody::You { queued: true, .. })
+    };
+    assert!(page.rows.iter().any(queued), "{:?}", page.rows);
+    next.begins("next").await;
+    loop {
+        if let feresa_phone_protocol::Event::ChatAbout { about, .. } = link.event().await
+            && !about.starting
+        {
+            assert!(about.can_stop);
+            break;
+        }
+    }
+    lab.stop().await;
+}
+
 fn steps(states: [TodoStatus; 2]) -> Item {
     let entries = ["Read", "Write"].iter().zip(states);
     let entries = entries.map(|(text, status)| TodoEntry {
