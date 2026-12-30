@@ -317,6 +317,13 @@ impl Whole {
         }
     }
 
+    pub fn left_out(&self) -> Option<u32> {
+        match self {
+            Whole::Issue(it) => it.left_out,
+            Whole::Pull(it) => it.left_out,
+        }
+    }
+
     /// Every text of it, in order: its id, who wrote it, what it says and what stands beside it.
     pub fn texts(&self) -> Vec<(&str, &str, &str, &GithubAround)> {
         let (markdown, around) = self.description();

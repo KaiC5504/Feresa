@@ -429,9 +429,12 @@ pub struct GithubIssue {
     pub sub_issues: Vec<GithubLink>,
     pub assignees: Vec<String>,
     pub timeline: Vec<TimelineEntry>,
-    /// The timeline was cut short; the rest is on github.com.
+    /// Not all of the timeline is here; the rest is on github.com.
     #[serde(default)]
     pub more_on_github: bool,
+    /// How many entries are missing from the middle of `timeline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<u32>,
     /// Pull requests that close it.
     #[serde(default)]
     pub linked: Vec<GithubLink>,
@@ -475,6 +478,10 @@ pub struct GithubPull {
     pub timeline: Vec<TimelineEntry>,
     #[serde(default)]
     pub more_on_github: bool,
+    /// How many entries are missing from the middle of `timeline` at most: GitHub counts replies it
+    /// never lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<u32>,
     pub base: String,
     pub head: String,
     /// The fork's owner, when the head branch lives in a fork.

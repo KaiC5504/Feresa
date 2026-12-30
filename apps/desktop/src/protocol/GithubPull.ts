@@ -10,7 +10,12 @@ export type GithubPull = { summary: GithubSummary, body_html: string,
 /**
  * The text as it was written.
  */
-markdown?: string, around: GithubAround, details: GithubDetails, assignees: Array<string>, timeline: Array<TimelineEntry>, more_on_github: boolean, base: string, head: string, 
+markdown?: string, around: GithubAround, details: GithubDetails, assignees: Array<string>, timeline: Array<TimelineEntry>, more_on_github: boolean, 
+/**
+ * How many entries are missing from the middle of `timeline` at most: GitHub counts replies it
+ * never lists.
+ */
+left_out?: number, base: string, head: string, 
 /**
  * The fork's owner, when the head branch lives in a fork.
  */

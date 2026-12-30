@@ -1002,10 +1002,19 @@ async fn issue_timeline_is_in_time_order() {
         .unwrap();
     assert_eq!(closed.actor.as_deref(), Some("babakks"));
 
-    // A longer timeline says the rest is on GitHub.
+    // A longer timeline says how much of it is only on GitHub.
     let mut longer = fixture_json("issue-14053.json");
-    longer["data"]["repository"]["issue"]["timelineItems"]["pageInfo"]["hasNextPage"] = true.into();
+    let timeline = &mut longer["data"]["repository"]["issue"]["timelineItems"];
+    let oldest = timeline["nodes"].as_array().unwrap().len();
+    timeline["pageInfo"] = json!({"hasNextPage": true, "endCursor": "oldest"});
+    timeline["totalCount"] = 700.into();
     gh.reply("query Issue(", longer.to_string());
+    let newest = json!({"data": {"repository": {"issue": {"timelineItems": {
+        "totalCount": 700,
+        "pageInfo": {"hasPreviousPage": true, "startCursor": "newest"},
+        "nodes": [],
+    }}}}});
+    gh.reply("query MoreIssueTimeline(", newest.to_string());
     let issue = core
         .client
         .call::<GithubIssueGet>(GithubItemParams {
@@ -1016,6 +1025,7 @@ async fn issue_timeline_is_in_time_order() {
         .await
         .unwrap();
     assert!(issue.more_on_github);
+    assert_eq!(issue.left_out, Some(700 - oldest as u32));
     core.stop().await;
 }
 

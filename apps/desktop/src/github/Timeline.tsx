@@ -284,7 +284,9 @@ export function Timeline(props: { projectId: string; item: GithubItem; tools: It
       </For>
       <Show when={props.item.more_on_github}>
         <p class="gh-more-on-github">
-          The rest is on GitHub.{" "}
+          {props.item.left_out
+            ? `${summary().kind === "pull" ? "Up to " : ""}${props.item.left_out} entries from the middle are only on GitHub.`
+            : "The rest is on GitHub."}{" "}
           <button type="button" class="gh-link" onClick={() => openLink(summary().url)}>
             Open it there
           </button>

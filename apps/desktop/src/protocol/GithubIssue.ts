@@ -24,9 +24,13 @@ duplicate_of?: GithubLink, parent?: GithubLink,
  */
 sub_issues: Array<GithubLink>, assignees: Array<string>, timeline: Array<TimelineEntry>, 
 /**
- * The timeline was cut short; the rest is on github.com.
+ * Not all of the timeline is here; the rest is on github.com.
  */
 more_on_github: boolean, 
+/**
+ * How many entries are missing from the middle of `timeline`.
+ */
+left_out?: number, 
 /**
  * Pull requests that close it.
  */

@@ -9,6 +9,7 @@ mod links;
 mod parse;
 mod queries;
 mod remembered;
+mod timeline;
 mod writes;
 
 use std::time::Duration;
@@ -32,6 +33,7 @@ pub(crate) use self::links::{
 };
 pub(crate) use self::parse::closed_words;
 use self::remembered::Key;
+use self::timeline::with_newest;
 pub(crate) use self::writes::{
     CREATE_PR_MAX, can_write, change_issue, no_original, pull_head, uncommitted,
 };
@@ -427,7 +429,10 @@ pub async fn issue(core: &Core, params: &GithubItemParams) -> Result<GithubIssue
         return local_issues::issue(core, params).await;
     };
     let ask = async {
-        let data = gql(core, queries::ISSUE, item_vars(&repo, params.number)).await?;
+        let vars = item_vars(&repo, params.number);
+        let data = gql(core, queries::ISSUE, vars.clone()).await?;
+        let more = queries::MORE_ISSUE_TIMELINE;
+        let data = with_newest(core, more, vars, "issue", data).await?;
         parse::issue(data).map_err(unreadable)
     };
     let mut issue: GithubIssue = item(core, params, GithubKind::Issue, ask).await?;
@@ -447,10 +452,13 @@ pub async fn pull(core: &Core, params: &GithubItemParams) -> Result<GithubPull, 
     let repo = repo_of(core, &params.project_id).await?;
     let vars = item_vars(&repo, params.number);
     let ask = async {
-        let (data, commits) = tokio::try_join!(
-            gql(core, queries::PULL, vars.clone()),
-            gql(core, queries::PULL_COMMITS, vars),
-        )?;
+        let whole = async {
+            let data = gql(core, queries::PULL, vars.clone()).await?;
+            let more = queries::MORE_PULL_TIMELINE;
+            with_newest(core, more, vars.clone(), "pullRequest", data).await
+        };
+        let commits = gql(core, queries::PULL_COMMITS, vars.clone());
+        let (data, commits) = tokio::try_join!(whole, commits)?;
         parse::pull(with_commits(data, commits)).map_err(unreadable)
     };
     let mut pull: GithubPull = item(core, params, GithubKind::Pull, ask).await?;

@@ -44,7 +44,10 @@ fn page(lines: &[String], from: usize) -> String {
     let mut text = String::new();
     for (at, line) in lines.iter().enumerate().skip(from) {
         if !text.is_empty() && text.len() + line.len() > MOST {
-            text.push_str(&format!("[More: read on with from {at}.]"));
+            let left = lines.len() - at;
+            text.push_str(&format!(
+                "[More: {left} lines are left, the newest last. Read on with from {at}.]"
+            ));
             return text;
         }
         text.push_str(line);
@@ -151,6 +154,16 @@ fn whole_text(whole: &Whole, said: &mut Said) {
                 pull.base, pull.changed_files, pull.additions, pull.deletions
             ));
         }
+    }
+    if let Some(left_out) = whole.left_out() {
+        // GitHub's count for a pull request has replies in it that it never lists.
+        let up_to = match summary.kind {
+            GithubKind::Issue => "",
+            GithubKind::Pull => "up to ",
+        };
+        said.line(format!(
+            "[Very long: {up_to}{left_out} entries (comments and events) from the middle are left out here. The oldest 100 and the newest are all here.]"
+        ));
     }
     said.text("Description", &summary.author, description, around);
     for entry in whole.timeline() {

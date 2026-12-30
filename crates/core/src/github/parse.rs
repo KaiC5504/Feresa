@@ -641,6 +641,16 @@ fn timeline(repo: Node, item: Node, mut threads: Threads) -> Result<Vec<Timeline
     Ok(entries)
 }
 
+/// How many entries are missing from the middle of `item`'s timeline.
+fn left_out(item: Node) -> Result<Option<u32>> {
+    if !item.is_cut("timelineItems")? {
+        return Ok(None);
+    }
+    let here = item.listed("timelineItems")?.len() as u32;
+    let missing = item.count("timelineItems")?.saturating_sub(here);
+    Ok(Some(missing).filter(|missing| *missing > 0))
+}
+
 /// `None` when the repository has no issue of that number.
 pub(super) fn issue(data: Value) -> Result<Option<GithubIssue>> {
     let repo = repository(&data)?;
@@ -659,6 +669,7 @@ pub(super) fn issue(data: Value) -> Result<Option<GithubIssue>> {
             assignees: node.logins("assignees")?,
             timeline: timeline(repo, node, Threads::new())?,
             more_on_github: node.is_cut("timelineItems")?,
+            left_out: left_out(node)?,
             linked: node.any("closedByPullRequestsReferences", |it| pull_link(it, None))?,
         })
     })
@@ -783,6 +794,7 @@ pub(super) fn pull(data: Value) -> Result<Option<GithubPull>> {
             assignees: node.logins("assignees")?,
             timeline: timeline(repo, node, threads)?,
             more_on_github: cut,
+            left_out: left_out(node)?,
             base: node.get("baseRefName")?,
             head: node.get("headRefName")?,
             head_owner: owner.filter(|_| from_fork).map(|owner| owner.login),
