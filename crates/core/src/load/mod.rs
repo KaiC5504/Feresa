@@ -374,17 +374,20 @@ impl LoadMonitor {
     /// Finds out whose load it is, starting before a limit is passed so the answer is there by
     /// then.
     async fn weigh(&self, source: &Arc<dyn LoadSource>, sample: &Sample) {
-        let cpu_from = self.state().cpu_full().min(limits::HIGH);
-        if sample.cpu < limits::over(cpu_from) && sample.ram() < limits::over(limits::HIGH) {
-            self.state().shares = Shares::default();
-            return;
-        }
         let chats: Vec<Working> = self
             .state()
             .working
             .iter()
             .map(|(chat, (_, family))| (chat.clone(), family.clone()))
             .collect();
+        let cpu_from = self.state().cpu_full().min(limits::HIGH);
+        let is_near =
+            sample.cpu >= limits::over(cpu_from) || sample.ram() >= limits::over(limits::HIGH);
+        // Finding out reads every process of the PC, which costs more than all else at rest.
+        if chats.is_empty() || !is_near {
+            self.state().shares = Shares::default();
+            return;
+        }
         let source = source.clone();
         let read = tokio::task::spawn_blocking(move || source.uses(&chats)).await;
         match read.unwrap_or_else(|err| Err(io::Error::other(err))) {
@@ -473,7 +476,7 @@ impl LoadMonitor {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::tree::tests::{Agent, WAIT, wait_until};
     use super::*;
@@ -509,10 +512,24 @@ mod tests {
     struct Pc {
         cpu: u8,
         somebody: AtomicBool,
+        read: AtomicUsize,
+        weighed: AtomicUsize,
+    }
+
+    impl Pc {
+        fn busy(cpu: u8) -> Arc<Pc> {
+            Arc::new(Pc {
+                cpu,
+                somebody: AtomicBool::new(true),
+                read: AtomicUsize::new(0),
+                weighed: AtomicUsize::new(0),
+            })
+        }
     }
 
     impl LoadSource for Pc {
         fn read(&self, _: bool) -> io::Result<Sample> {
+            self.read.fetch_add(1, Ordering::SeqCst);
             Ok(Sample {
                 cpu: self.cpu,
                 threads: 1,
@@ -527,6 +544,7 @@ mod tests {
         }
 
         fn uses(&self, _: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
+            self.weighed.fetch_add(1, Ordering::SeqCst);
             Ok(HashMap::new())
         }
     }
@@ -537,10 +555,7 @@ mod tests {
         let threads = Threads::of_pc().expect("a PC with more than one thread");
         let family = Arc::new(Family::of(agent.id()).unwrap());
         let all_on = |on: usize| Process::open(agent.id()).unwrap().threads() == Some(on);
-        let pc = Arc::new(Pc {
-            cpu: threads.share(),
-            somebody: AtomicBool::new(true),
-        });
+        let pc = Pc::busy(threads.share());
 
         let dir = tempfile::tempdir().unwrap();
         let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
@@ -556,6 +571,26 @@ mod tests {
         pc.somebody.store(false, Ordering::SeqCst);
         wait_until("the chat has all of it", || all_on(threads.all));
         wait_until("the PC has room again", || load.full().is_none());
+        running.stop(Stop::Quit).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_busy_pc_is_searched_for_the_cause_only_while_a_chat_works() {
+        let pc = Pc::busy(100);
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
+        config.load_source = Some(pc.clone());
+        config.policy.load_every = Duration::from_millis(20);
+        let running = crate::start(config, base_router()).await.unwrap();
+        let load = running.core.load.clone();
+        let _shown = load.lend();
+        wait_until("some readings", || pc.read.load(Ordering::SeqCst) > 3);
+        assert_eq!(pc.weighed.load(Ordering::SeqCst), 0);
+
+        load.working(&ThreadId("a".into()), &SessionId("s".into()), None);
+        wait_until("the cause is looked for", || {
+            pc.weighed.load(Ordering::SeqCst) > 0
+        });
         running.stop(Stop::Quit).await;
     }
 
