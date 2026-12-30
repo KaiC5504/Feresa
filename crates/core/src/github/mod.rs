@@ -37,6 +37,7 @@ pub(crate) use self::writes::{
 };
 pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
 use crate::Core;
+use crate::issue_rules::{LOW, RARE};
 use crate::local_issues::{self, is_local};
 use crate::outside::{self, RowTexts};
 use crate::router::{conflict, github_unavailable, internal, not_found, unavailable};
@@ -340,11 +341,42 @@ pub(crate) async fn candidates(
     project_id: &ProjectId,
 ) -> Result<Vec<GithubSummary>, RpcError> {
     let repo = repo_of(core, project_id).await?;
+    let found = read_candidates(core, &repo, false).await?;
+    let mut issues: Vec<_> = found.into_iter().map(|it| it.summary).collect();
+    mark_sessions(core, project_id, &mut issues).await?;
+    Ok(issues)
+}
+
+/// The same with what each says, but for those that wait until the owner lets agents read them.
+pub(crate) async fn candidates_to_read(
+    core: &Core,
+    project_id: &ProjectId,
+) -> Result<Vec<(GithubSummary, String)>, RpcError> {
+    let repo = repo_of(core, project_id).await?;
+    let found = read_candidates(core, &repo, true).await?;
+    let (mut issues, mut bodies, mut texts) = (Vec::new(), Vec::new(), Vec::new());
+    for one in found {
+        issues.push(one.summary);
+        bodies.push(one.body);
+        texts.extend(one.texts);
+    }
+    mark_sessions(core, project_id, &mut issues).await?;
+    outside::mark_rows(core, &repo, &mut issues, &texts).await?;
+    let both = issues.into_iter().zip(bodies);
+    Ok(both.filter(|(it, _)| it.outside.is_none()).collect())
+}
+
+async fn read_candidates(
+    core: &Core,
+    repo: &GithubRepo,
+    texts: bool,
+) -> Result<Vec<parse::Candidate>, RpcError> {
     let mut issues = Vec::new();
     let mut after = None;
     for _ in 0..CANDIDATE_PAGES {
-        let mut vars = repo_vars(&repo);
+        let mut vars = repo_vars(repo);
         vars["after"] = json!(after);
+        vars["texts"] = json!(texts);
         let data = gql(core, queries::CANDIDATES, vars).await?;
         let (more, next) = parse::candidates(data).map_err(unreadable)?;
         issues.extend(more);
@@ -353,9 +385,13 @@ pub(crate) async fn candidates(
             break;
         }
     }
-    issues.sort_by_key(|issue| (rank(issue), issue.number));
-    mark_sessions(core, project_id, &mut issues).await?;
+    issues.sort_by_key(|it| (rank(&it.summary), it.summary.number));
     Ok(issues)
+}
+
+/// Rare, or of low priority: worked on only when the owner asks for those.
+pub(crate) fn is_low(issue: &GithubSummary) -> bool {
+    has_label(issue, LOW) || has_label(issue, RARE)
 }
 
 fn rank(issue: &GithubSummary) -> (usize, bool) {

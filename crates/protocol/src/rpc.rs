@@ -34,7 +34,7 @@ use crate::{
     SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
     TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
     ThreadId, ThreadMeta, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
-    WorkThroughStartParams, WrittenIssue,
+    WorkThroughPickParams, WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -925,9 +925,14 @@ methods! {
     WorkThroughList = "work_through.list": Empty => Vec<WorkThrough>;
     /// Replaces one that has ended; `conflict` while another is under way in the project.
     WorkThroughStart = "work_through.start": WorkThroughStartParams => WorkThrough;
+    /// Has Claude pick the issues, which come with `work_through.changed`. Replaces a list not
+    /// started yet; `conflict` while another run is under way.
+    WorkThroughPick = "work_through.pick": WorkThroughPickParams => WorkThrough;
+    /// Starts the issues Claude picked.
+    WorkThroughStartPicked = "work_through.start_picked": WorkThroughStartPickedParams => WorkThrough;
     /// Starts no more issues; the ones being worked on go on to their end.
     WorkThroughStop = "work_through.stop": WorkThroughParams => Empty;
-    /// Takes one that has ended off the page.
+    /// Takes one that has ended, or was never started, off the page.
     WorkThroughClear = "work_through.clear": WorkThroughParams => Empty;
     /// Notes the folders Claude asks to have deleted, for a card in the chat; deletes nothing.
     FolderAsk = "folder.ask": FoldersParams => FoldersAsked;

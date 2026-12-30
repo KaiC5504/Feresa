@@ -411,15 +411,33 @@ fn row_texts(node: Node) -> Result<Option<RowTexts>> {
     }))
 }
 
+/// An issue Claude may take by itself.
+pub(super) struct Candidate {
+    pub summary: GithubSummary,
+    /// Empty when it was not asked for.
+    pub body: String,
+    /// What others wrote of it.
+    pub texts: Option<RowTexts>,
+}
+
 /// The issues Claude may take by itself, and where the next page starts.
-pub(super) fn candidates(data: Value) -> Result<(Vec<GithubSummary>, Option<String>)> {
+pub(super) fn candidates(data: Value) -> Result<(Vec<Candidate>, Option<String>)> {
     let repo = repository(&data)?;
     let mut issues = Vec::new();
     for issue in repo.listed("issues")? {
         // Claude does what one says without the owner looking on, so a stranger's is never one.
-        if by_others(issue) != Some(OutsideState::Waiting) {
-            issues.push(row(issue, GithubKind::Issue)?);
+        if by_others(issue) == Some(OutsideState::Waiting) {
+            continue;
         }
+        let body = issue.0["body"].as_str();
+        issues.push(Candidate {
+            summary: row(issue, GithubKind::Issue)?,
+            body: body.unwrap_or_default().to_owned(),
+            texts: match body {
+                Some(_) => row_texts(issue)?,
+                None => None,
+            },
+        });
     }
     Ok((issues, repo.page_info("issues")?.next()))
 }

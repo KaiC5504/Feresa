@@ -2,10 +2,19 @@
 import type { GithubLabel } from "./GithubLabel";
 import type { GithubLink } from "./GithubLink";
 import type { SessionId } from "./SessionId";
+import type { WorkGroup } from "./WorkGroup";
 import type { WorkIssueState } from "./WorkIssueState";
 
 export type WorkIssue = { link: GithubLink, labels: Array<GithubLabel>, state: WorkIssueState, session_id?: SessionId, 
 /**
  * The pull request it was merged with.
  */
-merged_in?: number, note?: string, };
+merged_in?: number, note?: string, 
+/**
+ * Why Claude picked it.
+ */
+why?: string, 
+/**
+ * Those of one group share a session. Absent on an issue the owner ticked, which has its own.
+ */
+group?: WorkGroup, };

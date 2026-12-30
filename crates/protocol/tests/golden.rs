@@ -849,6 +849,8 @@ fn method_names_are_unique_and_match_the_table() {
         "work_through.issues",
         "work_through.list",
         "work_through.start",
+        "work_through.pick",
+        "work_through.start_picked",
         "work_through.stop",
         "work_through.clear",
     ]);
@@ -1016,6 +1018,9 @@ fn work_through_changed_event() {
     let states: Vec<_> = now.issues.iter().map(|issue| issue.state).collect();
     use WorkIssueState::{Done, NeedsYou, Waiting};
     assert_eq!(states, [Done, NeedsYou, Waiting]);
+    let group = now.issues[2].group.as_ref();
+    assert_eq!(group.map(|group| group.number), Some(1));
+    assert_eq!(now.pick.unwrap().how_many, Some(3));
     let cleared: WorkThroughChanged = round_trip(&json!({ "project_id": "p1" }));
     assert_eq!(cleared.now, None);
 }

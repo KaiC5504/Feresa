@@ -53,9 +53,21 @@
             "state": "open"
           },
           "labels": [],
-          "state": "waiting"
+          "state": "waiting",
+          "why": "You see it every day",
+          "group": {
+            "number": 1,
+            "why": "Touches nothing the others do"
+          }
         }
-      ]
+      ],
+      "pick": {
+        "how_many": 3,
+        "low_too": false,
+        "under_way": false,
+        "picked_from": 37,
+        "left_out": 5
+      }
     }
   }
 }

@@ -10,6 +10,7 @@ use feresa_agents::{AgentDriver, ClaudeDriver, Install, find_claude};
 use feresa_core::claude_home::SystemClaudeHome;
 use feresa_core::claude_update::Releases;
 use feresa_core::devices::SystemScreen;
+use feresa_core::issue_picker::ClaudeIssuePicker;
 use feresa_core::issue_writer::ClaudeIssueWriter;
 use feresa_core::load::SystemLoad;
 use feresa_core::next::{Next, Turn};
@@ -314,6 +315,9 @@ async fn begin(
             host,
         }));
         config.issue_writer = Arc::new(ClaudeIssueWriter {
+            install: install.clone(),
+        });
+        config.issue_picker = Arc::new(ClaudeIssuePicker {
             install: install.clone(),
         });
         config.skill_reviewer = Arc::new(ClaudeSkillReviewer {
