@@ -178,6 +178,7 @@ async fn run(core: Arc<Core>, kept: Kept) {
     let project = kept.shown.project_id.clone();
     let id = kept.pick_id.clone();
     let done = count(&kept, WorkIssueState::Done);
+    let is_last = !is_at_work(&kept);
     let found = match find(&core, kept).await {
         Ok(Some(found)) => found,
         Ok(None) => return,
@@ -192,7 +193,7 @@ async fn run(core: Arc<Core>, kept: Kept) {
     }
     let written = change(&core, &project, move |kept| {
         if kept.pick_id == id && kept.is_picking() {
-            write(kept, found, done);
+            write(kept, found, done, is_last);
         }
     });
     if let Err(err) = written.await {
@@ -272,8 +273,9 @@ async fn find(core: &Core, kept: Kept) -> Result<Option<Found>, RpcError> {
     Ok(Some(Found::Picked(issues, picks)))
 }
 
-/// `done` is how many issues were when Claude was asked.
-fn write(kept: &mut Kept, found: Found, done: usize) {
+/// `done` is how many issues were when this look for more began, and `is_last` that nothing was at
+/// work then. After any other look, the end of what was at work can have made room for more.
+fn write(kept: &mut Kept, found: Found, done: usize, is_last: bool) {
     let first = kept.shown.state == WorkState::Proposed;
     if let Some(pick) = &mut kept.shown.pick {
         pick.under_way = false;
@@ -290,7 +292,7 @@ fn write(kept: &mut Kept, found: Found, done: usize) {
             kept.passed = passed;
             kept.passed_with = done;
             kept.shown.held = first.then(|| why.to_owned());
-            if !first && !is_at_work(kept) {
+            if !first && is_last {
                 kept.shown.state = WorkState::Ended;
             }
         }

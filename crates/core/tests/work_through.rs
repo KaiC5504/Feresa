@@ -934,6 +934,36 @@ async fn it_is_not_asked_twice_about_the_same_issues_until_one_is_done() {
 }
 
 #[tokio::test]
+async fn one_done_while_claude_picks_has_it_look_again_before_the_run_ends() {
+    let mut run = Run::new().await;
+    let issues = [mine(3, &[]), mine(5, &[])];
+    github_has(&issues);
+    run.pick(None, 2).await;
+    is_asked().await.picks(&[&[3]]);
+    run.picked().await;
+    let gate = Arc::new(Semaphore::new(0));
+    let page = json!({"hasNextPage": false, "endCursor": null});
+    let list = json!({"issues": {"pageInfo": page, "nodes": issues}});
+    gh().reply_after("query Candidates(", gate.clone(), answer(&list));
+    run.start_picked(&[3]).await.unwrap();
+    let (agent, _) = run.works().await;
+    run.until_it(|now| now.pick.as_ref().unwrap().under_way)
+        .await;
+    run.merges(3, &agent).await;
+    run.until(&[Done]).await;
+    gate.add_permits(100);
+
+    is_asked().await.picks(&[]);
+    // #5 may have waited for #3, which was still at work when that look began.
+    let asked = is_asked().await;
+    assert_eq!(asked.offered(), [5]);
+    asked.picks(&[]);
+    run.until_it(|now| now.state == WorkState::Ended).await;
+    is_not_asked();
+    run.lab.stop().await;
+}
+
+#[tokio::test]
 async fn while_one_is_at_work_another_place_is_filled_and_stop_ends_the_picking() {
     let mut run = Run::new().await;
     github_has(&[mine(3, &[]), mine(4, &[])]);
