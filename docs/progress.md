@@ -71,7 +71,7 @@ Its checks open real windows, but off every screen, without taking the front and
 What moves and what does not is in `docs/decisions.md` §20. Both devices need the same build of Feresa, and Claude Code installed and signed in there.
 
 1. **Set the Wi-Fi to Private on both**: Windows Settings, Network & internet, Wi-Fi, the network's properties, Private network. On a Public one Windows hides the devices from each other.
-2. **Pair them once**: press the devices icon at the foot of the sidebar, then **Pair a device**, on both within two minutes. The first time, Windows asks whether Feresa may use the network: tick private networks and allow it. When it was refused, Windows Security, Firewall & network protection, "Allow an app through firewall" lists `feresa-core.exe`; tick Private there.
+2. **Pair them once**: press the devices icon at the foot of the sidebar, then **+** (Pair a device), on both within two minutes. The first time, Windows asks whether Feresa may use the network: tick private networks and allow it. When it was refused, Windows Security, Firewall & network protection, "Allow an app through firewall" lists `feresa-core.exe`; tick Private there.
 3. Pick the other device on one of them, check that both show the same six digits, and confirm on both.
 4. When it does not show up, check steps 1 and 2 on both devices, then type the address the other one's Devices page shows. Some routers keep Wi-Fi devices apart ("AP isolation", "guest network"); then the two cannot talk.
 

@@ -64,12 +64,13 @@ export function partOf(state: DeviceUpdateState | FilesSentState): number | unde
   return state.total === 0 ? 0 : (state.sent / state.total) * 100;
 }
 
-/** What goes on with a device, in a word for its tile. */
+/** What goes on with a device, in a word for its tile; while it is off that says more than what failed. */
 export type Doing = { text: string; part?: number; failed?: boolean };
 
-export function doing(files?: FilesSent, update?: DeviceUpdate): Doing | undefined {
+export function doing(on: boolean, files?: FilesSent, update?: DeviceUpdate): Doing | undefined {
   if (files !== undefined && onTheWay(files)) return { text: "Sending", part: partOf(files.state) ?? 0 };
   if (update?.state.type === "sending") return { text: "Updating", part: partOf(update.state) };
+  if (!on) return undefined;
   if (files?.state.type === "failed") return { text: "Files not sent", failed: true };
   if (update?.state.type === "failed") return { text: "Update not sent", failed: true };
   return undefined;

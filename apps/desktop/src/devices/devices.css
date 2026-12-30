@@ -213,7 +213,6 @@
   flex: none;
   width: 84px;
   height: 56px;
-  margin: 0;
 }
 
 .device-head .icon-button {
@@ -300,7 +299,7 @@
   text-underline-offset: 3px;
 }
 
-/* As tall as a few projects, so that it does not grow while they are compared. */
+/* Room for a project or two, so that the box hardly grows once they are compared. */
 .device-send {
   display: flex;
   flex-direction: column;

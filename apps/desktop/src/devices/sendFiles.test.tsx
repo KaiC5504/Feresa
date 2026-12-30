@@ -253,6 +253,11 @@ describe("sending files to a device", () => {
     expect(await says({ type: "failed", why: "Laptop stopped answering." })).toBe(
       "The files for Feresa did not go through. Laptop stopped answering.",
     );
+    expect(tiles()[1]).toBe("LaptopFiles not sent");
+    const files = { count: 3, to: "Feresa", state: { type: "failed", why: "Laptop stopped answering." } };
+    conn.emit("devices.changed", laptop({ online: false, files }));
+    await settle();
+    expect(tiles()[1]).toBe("LaptopOff");
   });
 
   it("a_device_that_is_off_takes_none", async () => {

@@ -668,6 +668,58 @@ describe("devices", () => {
     expect(tiles()).toEqual(["PCThis device", "Mac miniOff", "iPhoneSet up"]);
   });
 
+  it("escape_still_closes_a_box_whose_pressed_button_went_away", async () => {
+    const files = { count: 3, to: "Feresa", state: { type: "sending" as const, sent: 1, total: 2 } };
+    const list = (more: object = {}) => ({
+      name: "PC",
+      kind: "desktop" as const,
+      linked: true,
+      addresses: [],
+      devices: [{ id: LAPTOP, name: "Laptop", kind: "laptop" as const, online: true, ...more }],
+    });
+    const { conn, view } = await open({ devices: list({ files }) });
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    await openDevice("Laptop");
+    view.getByRole("button", { name: "Cancel" }).focus();
+    conn.emit("devices.changed", list({ files: { ...files, state: { type: "stopped" } } }));
+    await settle();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    view.getByRole("region", { name: "Devices" });
+  });
+
+  it("the_box_comes_back_when_the_owner_does_not_unpair", async () => {
+    const { conn, view } = await open();
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    await openDevice("Laptop");
+    fireEvent.click(view.getByRole("button", { name: "Unpair Laptop" }));
+    await settle();
+    fireEvent.click(within(view.getByRole("dialog", { name: "Unpair Laptop?" })).getByRole("button", { name: "Cancel" }));
+    await settle();
+    view.getByRole("dialog", { name: "Laptop" });
+    expect(called(conn, "device.unpair")).toHaveLength(0);
+  });
+
+  it("the_box_of_a_device_that_is_gone_closes_and_stays_closed", async () => {
+    const laptop = { id: LAPTOP, name: "Laptop", kind: "laptop" as const, online: true };
+    const list = (...devices: (typeof laptop)[]) => ({ name: "PC", kind: "desktop" as const, linked: true, addresses: [], devices });
+    const { conn, view } = await open({ devices: list(laptop) });
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    await openDevice("Laptop");
+    conn.emit("devices.changed", list());
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    conn.emit("devices.changed", list(laptop));
+    await settle();
+    expect(tiles()).toContain("LaptopOn");
+    expect(view.queryByRole("dialog")).toBeNull();
+  });
+
   it("a_draft_survives_the_lock", async () => {
     const { conn } = await open();
     box()!.value = "and then the tests";

@@ -815,7 +815,7 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(at.aboveEnd).toBeGreaterThanOrEqual(0);
   });
 
-  it("lays GitHub and Add project folder out as named icons under the brand, the first under the logo", async () => {
+  it("lays GitHub, Add project folder and New chat out as named icons under the brand, the first under the logo", async () => {
     const strip = await page.evaluate(() => {
       const rect = (el: Element) => el.getBoundingClientRect();
       const brand = rect(document.querySelector(".sidebar-top")!);
@@ -837,14 +837,17 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(strip.names).toEqual([
       ["GitHub", "GitHub", ""],
       ["Add project folder", "Add project folder", ""],
+      ["New chat", "New chat", ""],
     ]);
     expect(strip.gone, "no GitHub row or full-width button").toEqual([0, 0, 0]);
     type Box = (typeof strip.boxes)[number];
-    const [github, add] = strip.boxes as [Box, Box];
-    for (const box of [github, add]) expectSize(box, 32, 32);
+    const [github, add, chat] = strip.boxes as [Box, Box, Box];
+    for (const box of [github, add, chat]) expectSize(box, 32, 32);
     expect(github.left + 16).toBeCloseTo(strip.logoMiddle, 1);
     expect(add.left - (github.left + 32)).toBeCloseTo(4, 1);
+    expect(chat.left - (add.left + 32)).toBeCloseTo(4, 1);
     expect(add.top).toBeCloseTo(github.top, 2);
+    expect(chat.top).toBeCloseTo(github.top, 2);
     expect(github.top - strip.brandBottom).toBeCloseTo(2, 1);
     expect(strip.listTop - (github.top + 32)).toBeCloseTo(8 + 2, 1);
 

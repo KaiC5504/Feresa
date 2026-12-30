@@ -118,7 +118,7 @@ export function DevicesPage(props: {
       case "found":
         return pairing()!.found.length > 0
           ? "Pick the device to pair with."
-          : "Press Pair a device on the other one too.";
+          : "Press + on the other one's Devices page too.";
       case "code":
         return `Pairing with ${pairing()!.confirm!.device.name}`;
       case "help":
@@ -184,7 +184,7 @@ export function DevicesPage(props: {
                   name={device().name}
                   drawing={drawingOf(device().kind, device().name)}
                   on={device().online}
-                  doing={doing(device().files, device().update)}
+                  doing={doing(device().online, device().files, device().update)}
                   onOpen={() => setOpened(device().id)}
                 />
               )}
@@ -207,7 +207,7 @@ export function DevicesPage(props: {
                     name={phone().name}
                     drawing="phone"
                     on={phoneOn(phone())}
-                    doing={doing(phone().files)}
+                    doing={doing(phoneOn(phone()), phone().files)}
                     onOpen={() => setOpened(phone().id)}
                   />
                 )}
@@ -410,7 +410,7 @@ function HelpCard(props: { addresses: string[]; onConnect(address: string): Prom
           <li>
             <Icon name="devices" />
             <span>
-              Press <b>Pair a device</b> on the other one too, within two minutes.
+              Press <b>+</b> on the other one's Devices page too, within two minutes.
             </span>
           </li>
           <li>

@@ -563,9 +563,8 @@ The owner: "Before I leave I will tell the claude session (specific session) tha
 - **On the iPhone** a session on its way out is among the working ones as "Moving to Laptop", and one that moved away is quiet. Neither asks for anything there, and an answer sent from the phone is refused as the window's is (§16).
 - **Quit and Update** count a move under way and say what stopping does to it.
 - **The look**, the owner's picks from samples: the icon at the sidebar's foot (§8), the Devices page (below), the card in the chat where a star travels from one device to the other, the questions of Move to… on one page, a bar in the message box's place on a moved session, and an arriving session as a list of steps.
-
 - **The Devices page is big tiles** (#323): "Can u kinda total change this?", "this should be one eye thing. without scroll", "I think I am aiming for something simple and clean", with less text and "bigger and fuller". From five rounds of samples: "Big tiles is good".
-  - Every device is a tile of the same size, and together they fill the page with nothing to scroll: a drawing of it, its name, and On or Off. One that is on has a constellation on its screen, one that is off is dark. Sending and Updating stand in the place of On, with a small bar whose room is always kept, so nothing moves.
+  - Every device is a tile of the same size, and together they fill the page with nothing to scroll: a drawing of it, its name, and On or Off. One that is on has a constellation on its screen, one that is off is dark. Sending and Updating stand in the place of On, with a small bar whose room is always kept, so nothing moves; so does "Files not sent" or "Update not sent" until the next try.
   - A click opens a box with the rest: since when it is off, its version, its files (§26), Rename and Unpair, and for this device the folder of §21.
   - A Mac mini has a drawing of its own ("is there no logo for Mac Mini?"). It is known by its name, as it only says that it is a desktop.
   - The + at the top pairs a device; with none paired yet that is a tile too, which says that nothing is open on the network until then.

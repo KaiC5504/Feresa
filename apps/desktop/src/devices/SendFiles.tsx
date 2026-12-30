@@ -34,6 +34,8 @@ const goesAlong = ({ state }: LocalFile) => state === "new" || state === "newer"
 
 /** What a project has here that the device lacks, a line each, and any other files last. */
 export function SendFiles(props: { device: Device; projects: Project[]; state: DevicesState; canPick: boolean }) {
+  /** Whether all were compared once: until then no line shows, as each new one would move the rest. */
+  const [ready, setReady] = createSignal(false);
   const [found, setFound] = createSignal<Record<string, LocalFiles>>({});
   /** The files whose tick the owner has turned, each as it was when they did (`keyOf`). */
   const [turned, setTurned] = createSignal<ReadonlySet<string>>(new Set());
@@ -60,6 +62,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
       for (let one = left.shift(); one !== undefined && !gone; one = left.shift()) await compare(one);
     };
     await Promise.all(Array.from({ length: AT_ONCE }, next));
+    setReady(true);
   }
   const ids = () => props.projects.map((project) => project.id);
   createEffect(on(ids, (all) => void compareAll(all.filter((one) => !met.has(one)))));
@@ -102,7 +105,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
 
   const comparing = () => props.projects.filter((project) => found()[project.id] === undefined).length;
   const settled = () => props.projects.filter((project) => found()[project.id] !== undefined && isUpToDate(found()[project.id]!));
-  const shown = () => props.projects.filter((project) => found()[project.id] !== undefined && !settled().includes(project));
+  const shown = () => props.projects.filter((project) => ready() && found()[project.id] !== undefined && !settled().includes(project));
   const rest = () => {
     if (comparing() > 0) return `Comparing ${count(comparing(), "project")}…`;
     return settled().length === 0 ? "" : `${count(settled().length, "project")} up to date`;
