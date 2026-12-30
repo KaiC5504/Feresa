@@ -106,7 +106,7 @@ private struct Twinkle: ViewModifier {
 }
 
 /// A four-pointed star with hollow sides.
-private nonisolated struct Star: Shape {
+nonisolated struct Star: Shape {
     let centre: CGPoint
     let reach: CGFloat
 

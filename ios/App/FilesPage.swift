@@ -18,6 +18,40 @@ struct FilesPage: View {
     private var files: Files { model.files }
 
     var body: some View {
+        VStack(spacing: 0) {
+            PlaceTitle(text: "Files")
+            list.placeList(.files)
+        }
+        .photosPicker(
+            isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: Files.mostAtOnce,
+            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            picked = []
+            files.send(items, to: to)
+        }
+        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { files.send(urls, to: to) }
+        }
+        .sheet(item: $pickingFolder) { FolderSheet(device: $0) }
+        .quickLookPreview($shown, in: beside)
+        .onChange(of: model.lock.covers) { _, covers in
+            if covers {
+                // They would stand over the cover.
+                (pickingPhotos, pickingFiles, pickingFolder, shown) = (false, false, nil, nil)
+            } else {
+                files.looked()
+            }
+        }
+        .onChange(of: model.isAt(.files), initial: true) { _, now in if now { files.looked() } }
+        #if DEBUG
+        .onAppear {
+            if DemoScreen.asked == .folders { pickingFolder = model.home.devices.first }
+        }
+        #endif
+    }
+
+    private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(model.home.devices, id: \.id) { device in
@@ -43,44 +77,6 @@ struct FilesPage: View {
                 }
             }
             .padding(.top, 6)
-            .padding(.bottom, 40)
-        }
-        .scrollIndicators(.hidden)
-        .background(Color.page)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Text("Files").type(22, .semibold).tracking(-0.4).fixedSize()
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
-        .photosPicker(
-            isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: Files.mostAtOnce,
-            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            files.send(items, to: to)
-        }
-        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { files.send(urls, to: to) }
-        }
-        .sheet(item: $pickingFolder) { FolderSheet(device: $0) }
-        .quickLookPreview($shown, in: beside)
-        .onChange(of: model.lock.covers) { _, covers in
-            if covers {
-                // They would stand over the cover.
-                (pickingPhotos, pickingFiles, pickingFolder, shown) = (false, false, nil, nil)
-            } else {
-                files.looked()
-            }
-        }
-        .onAppear {
-            files.looked()
-            #if DEBUG
-            if DemoScreen.asked == .folders { pickingFolder = model.home.devices.first }
-            #endif
         }
     }
 

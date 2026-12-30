@@ -38,13 +38,13 @@ extension Model {
     }
 }
 
-/// One slim line on Home, which leads to the Settings that say why.
+/// One slim line on Home, which leads to Devices, where it says why.
 struct NotifyLine: View {
     @Environment(Model.self) private var model
 
     var body: some View {
         if let fault = model.notifyFault {
-            Button { model.path.append(.settings) } label: {
+            Button { model.go(to: .devices) } label: {
                 HStack(spacing: 12) {
                     Text(fault).type(15, .medium).foregroundStyle(Color.moon).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
@@ -60,7 +60,7 @@ struct NotifyLine: View {
     }
 }
 
-/// Why notifications do not arrive and what to do, above the switches in Settings.
+/// Why notifications do not arrive and what to do, above the switches in Devices.
 struct NotifyRows: View {
     @Environment(Model.self) private var model
 

@@ -1,24 +1,15 @@
 import FeresaLink
 import SwiftUI
 
-/// What stands behind a chat's title: its steps, what runs, what changed, and how it goes on.
+/// What stands behind a chat's title: its steps, what runs, and how it goes on.
 struct ChatSheet: View {
     let thread: String
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var files: [ChangedFile]?
-    @State private var trouble: String?
-    @State private var allFiles = false
-    #if DEBUG
-    @State private var path = DemoScreen.asked == .diff ? ["uploads/queue.rs"] : []
-    #else
-    @State private var path: [String] = []
-    #endif
-
     private var page: ChatPage? { model.chat(thread) }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if let about = page?.about { sections(about) }
@@ -48,54 +39,19 @@ struct ChatSheet: View {
                     Button { dismiss() } label: { Icon(.close, size: 23, label: "Close") }
                 }
             }
-            .navigationDestination(for: String.self) { DiffPage(thread: thread, path: $0) }
         }
         .tint(Color.text1)
         .foregroundStyle(Color.text1)
         .presentationBackground(Color.surface)
         .presentationDragIndicator(.visible)
-        .task(id: model.isCurrent(thread)) { await readFiles() }
     }
 
     @ViewBuilder private func sections(_ about: About) -> some View {
         if !about.plan.isEmpty { PlanSection(steps: about.plan) }
         if !about.tasks.isEmpty { RunningSection(tasks: about.tasks) }
-        changed
         if !about.models.isEmpty || !about.modes.isEmpty { SettingsSection(thread: thread, about: about) }
         if about.context != nil || !about.limits.isEmpty { UsageSection(about: about) }
         if about.chats.count > 1 { chats(about.chats) }
-    }
-
-    private var changed: some View {
-        SheetSection(title: "Changed files", detail: files.map { $0.isEmpty ? "" : "\($0.count)" } ?? "") {
-            if let files, !files.isEmpty {
-                let shown = allFiles ? files : Array(files.prefix(8))
-                LazyVStack(spacing: 0) {
-                    ForEach(shown, id: \.path) { file in
-                        NavigationLink(value: file.path) { FileRow(file: file) }.buttonStyle(SurfaceButton())
-                    }
-                }
-                if shown.count < files.count {
-                    Button("Show all \(files.count)") { allFiles = true }.buttonStyle(QuietButton())
-                }
-            } else {
-                Text(files != nil ? "Nothing changed" : trouble ?? (model.isAway(thread) ? "Can't reach \(model.pc(of: thread))" : "Looking…"))
-                    .type(15.5)
-                    .foregroundStyle(Color.text3)
-                    .frame(minHeight: 44)
-            }
-        }
-    }
-
-    private func readFiles() async {
-        do {
-            files = try await model.changes(thread)
-            trouble = nil
-        } catch PhoneError.OutOfReach {
-            trouble = nil
-        } catch {
-            trouble = error.localizedDescription
-        }
     }
 
     private func chats(_ chats: [ChatLink]) -> some View {
@@ -277,103 +233,6 @@ private struct RunningSection: View {
         if seconds < 3600 { return "\(seconds / 60)m \(seconds % 60)s" }
         return "\(seconds / 3600)h \(seconds / 60 % 60)m"
     }
-}
-
-// MARK: Files
-
-private struct FileRow: View {
-    let file: ChangedFile
-
-    var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(name)
-                    .type(15.5)
-                    .strikethrough(file.change == .deleted)
-                    .foregroundStyle(file.change == .deleted ? Color.text3 : .text1)
-                if !folder.isEmpty { Text(folder).type(13).foregroundStyle(Color.text3).truncationMode(.head) }
-            }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-            HStack(spacing: 7) {
-                if file.binary { Text("Not text").foregroundStyle(Color.text3) }
-                if file.added > 0 { Text("+\(file.added)").foregroundStyle(Color.added) }
-                if file.removed > 0 { Text("−\(file.removed)").foregroundStyle(Color.failed) }
-            }
-            .type(14)
-            .monospacedDigit()
-            .fixedSize()
-            Icon(.chevron, size: 17).foregroundStyle(Color.text3)
-        }
-        .frame(minHeight: 48)
-    }
-
-    private var name: String { file.path.split(separator: "/").last.map(String.init) ?? file.path }
-    private var folder: String { file.path.split(separator: "/").dropLast().joined(separator: "/") }
-}
-
-/// What changed in one file, to read only.
-private struct DiffPage: View {
-    let thread: String
-    let path: String
-    @Environment(Model.self) private var model
-    @State private var diff: Diff?
-    @State private var trouble: String?
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if let diff {
-                    if diff.hunks.isEmpty { words("There is no text to show.") }
-                    ForEach(Array(diff.hunks.enumerated()), id: \.offset) { _, hunk in
-                        Text("Line \(hunk.newStart)")
-                            .type(13)
-                            .foregroundStyle(Color.text3)
-                            .padding(.init(top: 14, leading: 16, bottom: 6, trailing: 16))
-                        ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in DiffRow(line: line) }
-                    }
-                    if diff.cut { words("The rest is too long for the phone.") }
-                } else {
-                    words(trouble ?? (model.isAway(thread) ? "Can't reach \(model.pc(of: thread))" : "Opening…"))
-                }
-            }
-            .padding(.bottom, 24)
-        }
-        .background(Color.surface)
-        .navigationTitle(path.split(separator: "/").last.map(String.init) ?? path)
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: model.isCurrent(thread)) {
-            guard diff == nil else { return }
-            do { diff = try await model.diff(thread, path) } catch PhoneError.OutOfReach {} catch {
-                trouble = error.localizedDescription
-            }
-        }
-    }
-
-    private func words(_ text: String) -> some View {
-        Text(text).type(15.5).foregroundStyle(Color.text3).padding(16)
-    }
-}
-
-private struct DiffRow: View {
-    let line: DiffLine
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(sign).foregroundStyle(colour).accessibilityLabel(label)
-            Text(line.text.isEmpty ? " " : line.text)
-                .foregroundStyle(line.kind == .context ? Color.text2 : .text1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .type(13, .regular, .monospaced)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 1.5)
-        .background(line.kind == .context ? .clear : colour.opacity(0.13))
-    }
-
-    private var sign: String { line.kind == .add ? "+" : line.kind == .del ? "−" : " " }
-    private var label: String { line.kind == .add ? "Added" : line.kind == .del ? "Removed" : "" }
-    private var colour: Color { line.kind == .add ? .added : line.kind == .del ? .failed : .text3 }
 }
 
 // MARK: Model, mode and use

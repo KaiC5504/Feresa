@@ -3,34 +3,6 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-/// Where a tap leads.
-enum Page: Hashable {
-    case chat(thread: String)
-    /// A question or a plan on a page of its own.
-    case ask(thread: String, item: String)
-    case settings
-    case newSession
-    case files
-
-    func isAbout(_ thread: String) -> Bool {
-        switch self {
-        case .chat(let shown), .ask(let shown, _): shown == thread
-        case .settings, .newSession, .files: false
-        }
-    }
-
-    /// For the log.
-    var name: String {
-        switch self {
-        case .chat(let thread): "chat \(thread)"
-        case .ask(let thread, let item): "ask \(item) of \(thread)"
-        case .settings: "settings"
-        case .newSession: "new session"
-        case .files: "files"
-        }
-    }
-}
-
 @Observable final class Model {
     static let shared = Model()
 
@@ -66,8 +38,36 @@ enum Page: Hashable {
     /// Why nothing works at all, in words for the owner.
     private(set) var trouble: String?
     var path: [Page] = [] {
-        didSet { if path != oldValue { logLine("page", path.last?.name ?? "home") } }
+        didSet {
+            if path == oldValue { return }
+            logLine("page", path.last?.name ?? "\(place)")
+            if oldValue.isEmpty, place == .home { passedBy() }
+        }
     }
+
+    var place = Place.home {
+        didSet {
+            if place == oldValue { return }
+            logLine("page", "\(place)")
+            if oldValue == .home, path.isEmpty { passedBy() }
+        }
+    }
+    /// Counts up for a place whose list is to go to its top.
+    var toTop: [Place: Int] = [:]
+    /// Where the owner is in a session, by its chat; the chat itself when nothing is here.
+    var inside: [String: SessionPlace] = [:]
+    /// The changed files of each session that is open, by its chat.
+    var changed: [String: [ChangedFile]] = [:]
+    /// What waits and was put off, or passed by on Home, so that it does not come up by itself any more.
+    var later: Set<String> = []
+
+    /// The terminals of the session that is looked at.
+    var terminals: TerminalsView?
+    /// Its web pages.
+    var pages: PagesView?
+    /// How the page that shows looks now.
+    var pagePicture: PagePicture?
+    @ObservationIgnored private var looking = false
 
     let cards = Cards()
     let files = Files()
@@ -190,7 +190,12 @@ enum Page: Hashable {
         sentNow = [:]
         shownPicture = nil
         pictures.removeAllObjects()
+        look(at: nil)
         path = []
+        place = .home
+        inside = [:]
+        changed = [:]
+        later = []
         chats = [:]
         answering = [:]
         unsent = []
@@ -256,6 +261,8 @@ enum Page: Hashable {
         phone?.closeChat(threadId: thread)
         chats[thread] = nil
         chatTrouble[thread] = nil
+        inside[thread] = nil
+        changed[thread] = nil
     }
 
     private func shows(_ thread: String) -> Bool { path.contains { $0.isAbout(thread) } }
@@ -265,6 +272,7 @@ enum Page: Hashable {
         if let device { phone?.isOn(threadId: thread, device: device) }
         let ask = home.sessions.flatMap(\.asks).first { $0.itemId == item }
         let page: Page = if let ask, ask.hasOwnPage { .ask(thread: thread, item: item) } else { .chat(thread: thread) }
+        inside[thread] = nil
         if path.last != page { path = [page] }
     }
 
@@ -275,9 +283,27 @@ enum Page: Hashable {
         return home.sessions.flatMap(\.asks).first { $0.itemId == item }
     }
 
-    // MARK: Answers
+    /// What Home showed as the owner went on to something else need not come up there again.
+    private func passedBy() { if inFront { later.formUnion(waits.map(\.itemId)) } }
 
-    private static let finalNote = "final-"
+    // MARK: Terminals and web pages
+
+    /// Has the PC tell live of a terminal or a web page, and with nil no more.
+    func look(at look: Look?) {
+        looking = look != nil
+        #if DEBUG
+        if let demo { return showLive(looking ? demo : nil) }
+        #endif
+        phone?.look(at: look)
+        if !looking { (terminals, pages, pagePicture) = (nil, nil, nil) }
+    }
+
+    // What was on its way as the owner left comes too late.
+    fileprivate func terminalsChanged(_ new: TerminalsView) { if looking { terminals = new } }
+    fileprivate func pagesChanged(_ new: PagesView) { if looking { pages = new } }
+    fileprivate func pictureChanged(_ new: PagePicture?) { if looking { pagePicture = new } }
+
+    // MARK: Answers
 
     enum Outcome {
         case answered(Answered)
@@ -365,11 +391,11 @@ enum Page: Hashable {
     }
 
     var isInFront: Bool { inFront }
-    var isShowingFiles: Bool { inFront && !lock.covers && path.last == .files }
+    var isShowingFiles: Bool { inFront && !lock.covers && isAt(.files) }
 
     /// Whether the owner can see this on screen now, as it is on the PC.
     func isShown(thread: String, item: String) -> Bool {
-        guard inFront, !lock.covers, device(of: thread)?.current == true, path.last?.isAbout(thread) ?? true else { return false }
+        guard inFront, !lock.covers, device(of: thread)?.current == true, sees(thread) || asking?.itemId == item else { return false }
         return home.sessions.contains { $0.asks.contains { $0.itemId == item } }
     }
 
@@ -443,36 +469,6 @@ enum Page: Hashable {
         }
     }
 
-    /// A notification of the app's own, about an answer or a message. One that is `final` stays when its item no longer waits.
-    func note(_ title: String, _ body: String, thread: String, item: String, final: Bool = true) async {
-        let note = UNMutableNotificationContent()
-        note.title = title
-        note.body = body
-        note.userInfo = ["thread": thread, "item": item]
-        if let device = device(of: thread) { note.userInfo["device"] = device.id }
-        try? await UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: (final ? Self.finalNote : "unsent-") + item, content: note, trigger: nil))
-    }
-
-    /// A notification about something answered since has nothing left to say.
-    private func clearAnswered() {
-        let current = Set(home.devices.filter(\.current).map(\.id))
-        guard !current.isEmpty else { return }
-        let first = home.devices.first?.id
-        let waiting = Set(home.sessions.flatMap(\.asks).filter { $0.state == .pending }.map(\.itemId))
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let done = await center.deliveredNotifications().filter {
-                let info = $0.request.content.userInfo
-                guard !$0.request.identifier.hasPrefix(Self.finalNote), let item = info["item"] as? String,
-                    let device = info["device"] as? String ?? first, current.contains(device)
-                else { return false }
-                return !waiting.contains(item)
-            }
-            center.removeDeliveredNotifications(withIdentifiers: done.map(\.request.identifier))
-        }
-    }
-
     #if DEBUG
     @ObservationIgnored private(set) var demo: Demo?
     @ObservationIgnored private(set) var lateChats: LateChats?
@@ -504,9 +500,12 @@ enum Page: Hashable {
         paired = true
         chats[demo.chat.threadId] = demo.chat
         files.show(demo)
+        showLive(demo)
         guard shown else { return }
         for one in demo.cards { if let card = one.card { cards.show(card, of: one.device) } }
     }
+
+    private func showLive(_ demo: Demo?) { (terminals, pages, pagePicture) = (demo?.terminals, demo?.pages, nil) }
     #endif
 }
 
@@ -523,6 +522,9 @@ private nonisolated final class Ears: Listener {
         Task { @MainActor in Model.shared.messageRefused(threadId, error) }
     }
     func transfersChanged(transfers: [Transfer]) { Task { @MainActor in Model.shared.files.changed(transfers) } }
+    func terminalsChanged(terminals: TerminalsView) { Task { @MainActor in Model.shared.terminalsChanged(terminals) } }
+    func pagesChanged(pages: PagesView) { Task { @MainActor in Model.shared.pagesChanged(pages) } }
+    func pictureChanged(picture: PagePicture?) { Task { @MainActor in Model.shared.pictureChanged(picture) } }
 }
 
 private extension Error {
@@ -536,43 +538,4 @@ private extension Error {
 
 extension PhoneError: @retroactive LocalizedError {
     public var errorDescription: String? { description }
-}
-
-extension Ask {
-    var hasOwnPage: Bool {
-        switch kind {
-        case .question, .plan: true
-        case .permission, .unknown: false
-        }
-    }
-}
-
-extension AppInfo {
-    static var this: AppInfo {
-        let bundle = Bundle.main
-        return AppInfo(
-            bundleId: bundle.bundleIdentifier ?? "", teamId: team, apple: isTestBuild ? .test : .live,
-            version: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-    }
-
-    /// The keychain names every item's group, which starts with the team the app was signed by.
-    private static var team: String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "feresa",
-            kSecAttrAccount as String: "link", kSecReturnAttributes as String: true,
-        ]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
-              let group = (out as? [String: Any])?[kSecAttrAccessGroup as String] as? String else { return "" }
-        return String(group.prefix { $0 != "." })
-    }
-
-    /// Only a build put on the phone from a Mac carries a profile, and that one says which service it may use.
-    private static var isTestBuild: Bool {
-        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-              let data = try? Data(contentsOf: url) else { return false }
-        let text = String(decoding: data, as: UTF8.self)
-        guard let at = text.range(of: "<key>aps-environment</key>") else { return false }
-        return text[at.upperBound...].prefix(60).contains("development")
-    }
 }

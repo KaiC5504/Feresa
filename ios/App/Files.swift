@@ -88,7 +88,7 @@ struct Gathering: Identifiable {
 
     func changed(_ new: [Transfer]) {
         let moved = new.map(\.id) != transfers.map(\.id) || new.map(\.state) != transfers.map(\.state)
-        withAnimation(moved && model.path.last == .files ? .glide : nil) { transfers = new }
+        withAnimation(moved && model.isAt(.files) ? .glide : nil) { transfers = new }
         if moved { looked() }
         land()
         carryOn()

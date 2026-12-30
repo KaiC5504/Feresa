@@ -81,8 +81,8 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         let info = response.notification.request.content.userInfo
         if response.notification.request.content.isAboutFiles {
             logLine("note", "\(response.actionIdentifier) pressed for files")
-            if response.actionIdentifier == UNNotificationDefaultActionIdentifier, Model.shared.path.last != .files {
-                Model.shared.path = [.files]
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier, !Model.shared.isAt(.files) {
+                Model.shared.go(to: .files)
             }
             return
         }
@@ -136,6 +136,7 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
 struct Root: View {
     @Environment(Model.self) private var model
     @Environment(\.scenePhase) private var phase
+    @State private var edge = Bar().edge
     private var lock: Lock { model.lock }
 
     var body: some View {
@@ -148,6 +149,10 @@ struct Root: View {
             if lock.covers { LockCover(lock: lock) }
         }
         .foregroundStyle(Color.text1)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { below in
+            // More than this is the keyboard. An iPhone with a home button has nothing there.
+            if below <= 40 { edge = below > 0 ? -10 : 10 }
+        }
         .alert("Remove this iPhone on your PC too", isPresented: $model.pcNotTold) {
             Button("OK") {}
         } message: {
@@ -167,18 +172,20 @@ struct Root: View {
                 Text(trouble).foregroundStyle(Color.text2).multilineTextAlignment(.center).padding(40)
             } else if model.paired {
                 NavigationStack(path: $model.path) {
-                    HomePage().navigationDestination(for: Page.self) { page in
+                    PlacesPage().navigationDestination(for: Page.self) { page in
                         switch page {
                         // Where one chat takes another's place, as a fork does, SwiftUI would keep the old page.
-                        case .chat(let thread): ChatScreen(thread: thread).id(thread).swipesBack()
+                        case .chat(let thread): SessionScreen(thread: thread).id(thread)
                         case .ask(let thread, let item): AskPage(thread: thread, item: item)
-                        case .settings: SettingsPage()
+                        case .file(let thread, let path): FilePage(thread: thread, path: path)
                         case .newSession: NewSessionPage()
-                        case .files: FilesPage()
                         }
                     }
                 }
                 .tint(Color.text1)
+                .accessibilityHidden(model.asking != nil)
+                .overlay { WaitLayer() }
+                .environment(\.bar, Bar(edge: edge))
                 .fullScreenCover(item: $model.shownPicture) { PictureViewer(link: $0) }
                 // It would stand over the cover.
                 .onChange(of: lock.covers) { _, covers in if covers { model.shownPicture = nil } }
