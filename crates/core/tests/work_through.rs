@@ -824,8 +824,8 @@ async fn claudes_picks_wait_for_start_and_share_a_session_where_it_says_so() {
     let now = run.until(&[Done, Done, Working]).await;
     assert_eq!(now.issues[1].merged_in, Some(12));
     run.merges(8, &last).await;
-    let now = run.until(&[Done, Done, Done]).await;
-    assert_eq!(now.state, WorkState::Ended);
+    let now = run.until_it(|now| now.state == WorkState::Ended).await;
+    assert!(now.issues.iter().all(|issue| issue.state == Done));
     is_not_asked();
     run.lab.stop().await;
 }
@@ -833,14 +833,8 @@ async fn claudes_picks_wait_for_start_and_share_a_session_where_it_says_so() {
 #[tokio::test]
 async fn sessions_at_once_are_counted_and_not_their_issues() {
     let mut run = Run::new().await;
-    let closed = by(issue(4, &[], "OPEN"), "User", "owner", true);
-    github_has(&[
-        mine(3, &[]),
-        closed,
-        mine(5, &[]),
-        mine(6, &[]),
-        mine(7, &[]),
-    ]);
+    let issues = [3, 4, 5, 6, 7].map(|number| mine(number, &[]));
+    github_has(&issues);
     run.pick(Some(5), 2).await;
     is_asked().await.picks(&[&[4, 3, 5], &[6], &[7]]);
     run.picked().await;
