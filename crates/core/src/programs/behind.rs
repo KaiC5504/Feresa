@@ -1227,11 +1227,15 @@ fn home_or_desktop(home: HWND) -> HWND {
 fn bring_to_front(window: HWND) -> bool {
     // SAFETY: the window may be gone, which changes nothing.
     unsafe { SwitchToThisWindow(window, 1) };
+    comes_to_front(window) || force_to_front(window)
+}
+
+fn comes_to_front(window: HWND) -> bool {
     let asked = Instant::now();
     // SAFETY: takes nothing.
     while unsafe { GetForegroundWindow() } != window {
         if asked.elapsed() >= SWITCHES_WITHIN {
-            return force_to_front(window);
+            return false;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -1253,9 +1257,10 @@ fn force_to_front(window: HWND) -> bool {
     // SAFETY: `nothing` is live and given with its size; the window may be gone, which is no error.
     unsafe {
         SendInput(1, &nothing, size_of::<INPUT>() as i32);
-        if SetForegroundWindow(window) != 0 && GetForegroundWindow() == window {
-            return true;
-        }
+        SetForegroundWindow(window);
+    }
+    if comes_to_front(window) {
+        return true;
     }
     // SAFETY: the windows may be gone, which these answer with 0; what is joined is taken apart.
     unsafe {
