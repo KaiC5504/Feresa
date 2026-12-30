@@ -99,6 +99,10 @@ pub enum LocalFileState {
     Both,
     /// The two never had the same, as far as is known.
     Different,
+    /// A key or sign-in file the owner has not picked.
+    NotCompared,
+    /// A key or sign-in file, which the Feresa there is too old to take.
+    Refused,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -111,6 +115,11 @@ pub struct LocalFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub there: Option<String>,
+    /// What it is when it holds a secret, such as "a key or certificate". It goes only when the
+    /// owner ticks it, each time anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub key: Option<String>,
 }
 
 /// What a project has here that git does not carry to another device.
@@ -129,6 +138,49 @@ pub struct LocalFiles {
     pub folders: Vec<String>,
     /// The files that are never sent, each with why.
     pub left_out: Vec<String>,
+    /// The files git does not carry that are there and not here.
+    #[serde(default)]
+    pub only_there: Vec<String>,
+}
+
+/// How a project's default branch on a device compares with `origin`'s, newly fetched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DefaultBranch {
+    /// Its name, once it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch: Option<String>,
+    /// What the owner calls `origin`.
+    pub remote: String,
+    pub state: DefaultBranchState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DefaultBranchState {
+    Same,
+    Behind {
+        commits: u32,
+        /// Why an update leaves it as it is, to go on after "as".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        held: Option<String>,
+    },
+    /// It has commits that `origin` does not, and lacks none.
+    Ahead {
+        commits: u32,
+    },
+    /// The project has no `origin`.
+    NoRemote,
+    Unchecked {
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DefaultBranches {
+    pub here: DefaultBranch,
+    pub there: DefaultBranch,
 }
 
 /// How far a version of this device's is on its way into another one.
@@ -428,6 +480,18 @@ pub struct DeviceUnpairParams {
 pub struct DeviceLocalFilesParams {
     pub device_id: DeviceId,
     pub project_id: ProjectId,
+    /// A key or sign-in file the owner has picked, compared from now on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pick: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceDefaultBranchParams {
+    pub device_id: DeviceId,
+    pub project_id: ProjectId,
+    /// Brings it up to date on both first, where nothing of the owner's is in the way.
+    pub update: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

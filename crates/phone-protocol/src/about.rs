@@ -9,6 +9,9 @@ use crate::{Compacted, Mark};
 pub struct About {
     /// A turn is under way, which `Stop` ends.
     pub can_stop: bool,
+    /// An agent is on its way for the chat, so none has the messages that wait; never true from an
+    /// older PC.
+    pub starting: bool,
     /// The chat failed, and `Retry` carries on from there.
     pub can_retry: bool,
     /// The agent's latest list of steps.

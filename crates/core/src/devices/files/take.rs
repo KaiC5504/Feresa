@@ -231,12 +231,14 @@ fn refused(batch: &Batch, folder: &Path) -> Option<String> {
     }
     let into_project = matches!(batch.to, Goal::Project(_));
     let mut seen = HashSet::new();
-    batch.files.iter().find_map(|Coming { path, .. }| {
+    batch.files.iter().find_map(|Coming { path, picked, .. }| {
         let shown = one_line(path);
         if !is_inside(path) || (!into_project && path.contains('/')) {
             return Some(format!("{shown} has a name that cannot be sent."));
         }
-        if let Some(what) = never_sent(&folder.join(path)) {
+        if let Some(what) = never_sent(&folder.join(path))
+            && !(into_project && *picked)
+        {
             return Some(format!("{shown} is {what}, which is never sent."));
         }
         // Windows takes names that differ only in case for the same one.
@@ -513,12 +515,13 @@ mod tests {
 
     #[test]
     fn a_batch_is_looked_at_again_where_it_lands() {
-        let refused = |to: Goal, folder: &str, paths: &[&str]| {
+        let refused = |to: Goal, folder: &str, paths: &[&str], picked: bool| {
             let files = paths.iter().map(|path| Coming {
                 path: (*path).into(),
                 bytes: 1,
                 modified_ms: None,
                 replaces: None,
+                picked,
             });
             let batch = Batch {
                 called: "Laptop".into(),
@@ -536,8 +539,15 @@ mod tests {
             })
         };
         let folder = || Goal::Folder("C:\\x".into());
-        assert_eq!(refused(project(), "C:\\app", &[".env", "a/.env"]), None);
-        assert_eq!(refused(folder(), "C:\\x", &["a.txt", "a.txt"]), None);
+        for (to, into, paths, picked) in [
+            (project(), "C:\\app", &[".env", "a/.env"][..], false),
+            (folder(), "C:\\x", &["a.txt", "a.txt"], false),
+            (project(), "C:\\app", &["a.pem"], true),
+        ] {
+            assert_eq!(refused(to, into, paths, picked), None, "{paths:?}");
+        }
+        let key = refused(folder(), "C:\\x", &["a.pem"], true);
+        assert!(key.is_some(), "only into its project");
         for (to, into, paths) in [
             (project(), "C:\\app", &["../a"][..]),
             (project(), "C:\\app", &["a.pem"]),
@@ -546,7 +556,7 @@ mod tests {
             (folder(), "C:\\x", &["a/b.txt"]),
             (folder(), "C:\\Users\\me\\.codex", &["auth.json"]),
         ] {
-            assert!(refused(to, into, paths).is_some(), "{paths:?}");
+            assert!(refused(to, into, paths, false).is_some(), "{paths:?}");
         }
     }
 

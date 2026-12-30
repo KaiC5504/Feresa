@@ -111,12 +111,29 @@ fn on_their_way(device: &Device) -> Vec<PathBuf> {
 
 impl Two {
     async fn compare(&mut self) -> LocalFiles {
+        self.compare_with(None).await
+    }
+
+    async fn compare_with(&mut self, pick: Option<&str>) -> LocalFiles {
         let params = DeviceLocalFilesParams {
             device_id: self.device_id.clone(),
             project_id: self.project_id.clone(),
+            pick: pick.map(str::to_owned),
         };
         let client = &mut self.pc.client;
         client.call::<DeviceLocalFiles>(params).await.unwrap()
+    }
+
+    /// How `main` is on the PC and on the laptop.
+    async fn branches(&mut self, update: bool) -> [DefaultBranchState; 2] {
+        let params = DeviceDefaultBranchParams {
+            device_id: self.device_id.clone(),
+            project_id: self.project_id.clone(),
+            update,
+        };
+        let client = &mut self.pc.client;
+        let both = client.call::<DeviceDefaultBranch>(params).await.unwrap();
+        [both.here.state, both.there.state]
     }
 
     async fn states(&mut self) -> Vec<(String, LocalFileState)> {
@@ -240,7 +257,6 @@ async fn a_projects_local_files_are_brought_up_to_date() {
     write(&here, ".env", "one");
     write(&here, "local/a.json", "{}");
     write(&here, "draft.txt", "not added yet");
-    write(&here, "app.key", "secret");
     write(&here, "out/big", "made again");
     write(&here, "a.txt", "an edit git carries");
     write(&here, ".env.other", "of the PC");
@@ -257,7 +273,7 @@ async fn a_projects_local_files_are_brought_up_to_date() {
     ];
     assert_eq!(files, expected);
     assert_eq!(compared.folders, ["out"]);
-    assert_eq!(compared.left_out, ["app.key (a key or certificate)"]);
+    assert_eq!(compared.left_out, Vec::<String>::new());
 
     let project = two.project();
     let new = [".env", "draft.txt", "local/a.json"].map(file);
@@ -293,6 +309,7 @@ async fn a_projects_local_files_are_brought_up_to_date() {
     let params = DeviceLocalFilesParams {
         device_id: on_pc,
         project_id: on_laptop.unwrap()[0].id.clone(),
+        pick: None,
     };
     let seen = two.laptop.client.call::<DeviceLocalFiles>(params).await;
     let seen = seen.unwrap().files.into_iter();
@@ -382,7 +399,7 @@ async fn what_never_leaves_is_refused_by_name() {
     let refused = two.ask(project, vec![file(".env"), file("app.key")]).await;
     let refused = refused.unwrap_err();
     assert_eq!(refused.code, ErrorCode::BadRequest);
-    let why = "app.key is a key or certificate, which is never sent.";
+    let why = "app.key is a key or certificate, which goes only once it is picked.";
     assert_eq!(refused.message, why);
     assert_eq!(two.pc.paired_with().await.files, None);
 }
@@ -452,17 +469,7 @@ async fn only_here(two: &mut Two) -> PathBuf {
 async fn a_project_that_is_not_there_says_so_whatever_it_has_to_send() {
     let mut two = two(plenty).await;
     let other = only_here(&mut two).await;
-    for (file, left_out) in [
-        (None, vec![]),
-        (
-            Some("app.key"),
-            vec!["app.key (a key or certificate)".to_owned()],
-        ),
-        (
-            Some(".env"),
-            vec!["app.key (a key or certificate)".to_owned()],
-        ),
-    ] {
+    for file in [None, Some("app.key"), Some(".env")] {
         if let Some(name) = file {
             write(&other, name, "x");
         }
@@ -470,8 +477,142 @@ async fn a_project_that_is_not_there_says_so_whatever_it_has_to_send() {
         let missing = compared.missing_project.expect("it is not there");
         assert!(Path::new(&missing.folder).is_absolute(), "{missing:?}");
         assert_eq!((compared.problem, compared.files), (None, vec![]));
-        assert_eq!(compared.left_out, left_out);
     }
+}
+
+#[tokio::test]
+async fn a_key_goes_only_once_it_was_picked() {
+    use LocalFileState::{New, Newer, NotCompared};
+    let _bin = RECYCLE_BIN.lock().await;
+    let mut two = two(plenty).await;
+    write(&two.here, "app.key", "secret");
+    write(&two.here, "other.key", "secret");
+    let states = |compared: LocalFiles| {
+        let files = compared.files.into_iter().map(|it| {
+            assert_eq!(it.key.as_deref(), Some("a key or certificate"));
+            (it.path, it.state)
+        });
+        files.collect::<Vec<_>>()
+    };
+    let is = |state| {
+        [
+            ("app.key".to_owned(), state),
+            ("other.key".to_owned(), NotCompared),
+        ]
+    };
+    assert_eq!(states(two.compare().await), is(NotCompared));
+    let project = two.project();
+    let refused = two.ask(project.clone(), vec![file("app.key")]).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .message
+            .contains("only once it is picked")
+    );
+
+    let picked = two.compare_with(Some("app.key")).await;
+    assert_eq!(states(picked), is(New));
+    let refused = two.ask(project.clone(), vec![file("other.key")]).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .message
+            .contains("only once it is picked")
+    );
+    let whole = two.here.join("app.key").to_str().unwrap().to_owned();
+    let folder = FilesGoTo::Folder {
+        path: two.there.to_str().unwrap().into(),
+    };
+    assert!(two.ask(folder, vec![file(whole)]).await.is_err());
+    assert!(!two.there.join("app.key").exists());
+
+    let sent = two.send(project, vec![file("app.key")]).await;
+    assert_eq!(sent, (1, vec![]));
+    assert_eq!(read(&two.there, "app.key"), "secret");
+    let left = states(two.compare().await);
+    assert_eq!(left, [("other.key".to_owned(), NotCompared)]);
+
+    write(&two.here, "app.key", "a newer secret");
+    let compared = two.compare().await;
+    let replaces = compared.files[0].there.clone();
+    assert!(replaces.is_some());
+    assert_eq!(states(compared), is(Newer));
+    let again = FileToSend {
+        path: "app.key".into(),
+        replaces,
+    };
+    let project = two.project();
+    assert_eq!(two.send(project, vec![again]).await.0, 1);
+    assert_eq!(read(&two.there, "app.key"), "a newer secret");
+    assert_eq!(take_from_recycle_bin(&two.there), ["app.key"]);
+}
+
+#[tokio::test]
+async fn what_is_only_there_is_named() {
+    let mut two = two(plenty).await;
+    write(&two.there, ".env", "theirs");
+    write(&two.there, "app.key", "theirs");
+    write(&two.there, "new.txt", "theirs");
+    write(&two.there, "out/built.txt", "made again");
+    write(&two.there, "inner/b.txt", "theirs");
+    git(&two.there.join("inner"), &["init", "-q"]);
+    write(&two.here, "new.txt", "mine");
+    git(&two.here, &["add", "new.txt"]);
+    let compared = two.compare().await;
+    assert_eq!(compared.files, []);
+    assert_eq!(compared.only_there, [".env", "app.key", "inner"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_that_cannot_be_read_is_not_taken_for_the_same() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut two = two(plenty).await;
+    for folder in [&two.here, &two.there] {
+        write(folder, ".env", "same");
+    }
+    let mut open = std::fs::OpenOptions::new();
+    let held = open.read(true).share_mode(0).open(two.here.join(".env"));
+    let held = held.unwrap();
+    let compared = two.compare().await;
+    assert_eq!(compared.files, []);
+    assert_eq!(compared.left_out, [".env (could not be read)"]);
+    drop(held);
+    assert_eq!(two.compare().await, LocalFiles::default());
+}
+
+#[tokio::test]
+async fn main_is_compared_with_origins_on_both_and_brought_up_to_it() {
+    use DefaultBranchState::{Behind, NoRemote, Same, Unchecked};
+    let mut two = two(plenty).await;
+    assert_eq!(two.branches(false).await, [NoRemote, Same]);
+
+    let origin = two.dir.path().join("origin.git");
+    let at = origin.to_str().unwrap();
+    git(&two.here, &["clone", "-q", "--bare", ".", at]);
+    git(&two.here, &["remote", "add", "origin", at]);
+    git(&two.there, &["remote", "set-url", "origin", at]);
+    for n in ["1", "2"] {
+        write(&two.here, "a.txt", n);
+        git(&two.here, &["commit", "-q", "-a", "-m", n]);
+    }
+    git(&two.here, &["push", "-q", "origin", "main"]);
+    let behind = Behind {
+        commits: 2,
+        held: None,
+    };
+    assert_eq!(two.branches(false).await, [Same, behind.clone()]);
+    assert_eq!(read(&two.there, "a.txt"), "committed");
+    assert_eq!(two.branches(true).await, [Same, Same]);
+    assert_eq!(read(&two.there, "a.txt"), "2");
+    git(&two.here, &["reset", "-q", "--hard", "HEAD~2"]);
+    assert_eq!(two.branches(false).await, [behind, Same]);
+    assert_eq!(two.branches(true).await, [Same, Same]);
+
+    std::fs::rename(&origin, two.dir.path().join("gone.git")).unwrap();
+    let why = || "it could not reach origin".to_owned();
+    let unchecked = [Unchecked { why: why() }, Unchecked { why: why() }];
+    assert_eq!(two.branches(false).await, unchecked);
 }
 
 #[tokio::test]
@@ -590,8 +731,12 @@ async fn a_project_goes_there_whole() {
 
     let compared = two.compare().await;
     assert_eq!(compared.missing_project, None);
-    assert_eq!(compared.left_out, ["app.key (a key or certificate)"]);
-    assert_eq!(two.states().await, [(".env".into(), LocalFileState::New)]);
+    assert_eq!(compared.left_out, Vec::<String>::new());
+    let left = [
+        (".env".into(), LocalFileState::New),
+        ("app.key".into(), LocalFileState::NotCompared),
+    ];
+    assert_eq!(two.states().await, left);
     let again = two.dir.path().join("laptop/again");
     two.send_project(&again).await.unwrap();
     let why = two.failed().await;
