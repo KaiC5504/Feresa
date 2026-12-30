@@ -161,8 +161,10 @@ impl State {
         }
     }
 
+    /// An answer that comes once it is due again, as after a moment out of the app, settles nothing.
     pub fn look_replied(&mut self, look: &Look, due: Option<Due>, error: Option<PhoneError>) {
-        let Some(live) = self.live.as_mut().filter(|live| live.look == *look) else {
+        let asked = |live: &&mut Live| live.look == *look && live.due == Due::Sent;
+        let Some(live) = self.live.as_mut().filter(asked) else {
             return;
         };
         live.due = due.unwrap_or(Due::Done);

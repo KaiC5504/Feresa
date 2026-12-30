@@ -14,7 +14,6 @@ const ICONS = {
   agents: "chat.agents",
   attach: "chat.clip",
   back: "ui.back",
-  bell: "ui.bell",
   branch: "chat.branch",
   bulb: "chat.bulb",
   chat: "ui.chat",
@@ -26,7 +25,6 @@ const ICONS = {
   copy: "chat.copy",
   desktop: "ui.desktop",
   devices: "ui.devices",
-  dot: "chat.dot",
   down: "chat.down",
   download: "ui.download",
   edit: "chat.edit",
@@ -46,7 +44,6 @@ const ICONS = {
   merged: "github.merged",
   more: "ui.more",
   phone: "ui.phone",
-  play: "ui.play",
   plug: "chat.plug",
   plus: "ui.plus",
   pull: "github.pr",
@@ -75,7 +72,6 @@ const OWN = {
   pullFailed:
     "M6 8.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8zM6 20.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8zM6 8.4v7.2M18 10.4V10a3 3 0 0 0-3-3h-4M13 4.5l-2.5 2.5L13 9.5M15 15l6 6M21 15l-6 6",
   question: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM9.7 9.9a2.3 2.3 0 1 1 3.5 2c-.8.5-1.2.9-1.2 1.6M12 16.3v.01",
-  sliders: "M4 8h8M17 8h3M14.5 10.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM4 16h2.5M11.5 16H20M9 18.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
 };
 
 /** Filled as well as stroked on the PC (`.composer-stop`). */
