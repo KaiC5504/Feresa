@@ -52,9 +52,12 @@ struct PictureLink: Identifiable, Hashable {
     let id: String
 }
 
-private extension ChatPage {
-    var lacksAgent: Bool { about.map { !$0.canStop || $0.starting } ?? false }
+private extension About {
+    /// Nil while an agent runs that can have been handed a message.
+    var lacksAgent: LacksAgent? { starting ? .starting : canStop ? nil : .atRest }
 }
+
+private enum LacksAgent { case starting, atRest }
 
 private extension Row {
     var isQueued: Bool { if case .you(_, _, _, _, true, _) = body { true } else { false } }
@@ -185,7 +188,10 @@ extension Model {
     /// An agent that ended before it read them leaves them waiting like the others.
     func settleSentNow(_ page: ChatPage, after before: ChatPage?) {
         guard let sent = sentNow[page.threadId] else { return }
-        if page.lacksAgent, before?.lacksAgent != true { return sentNow[page.threadId] = nil }
+        // One that lacked its agent all along can have been pressed since.
+        if let lacks = page.about?.lacksAgent, lacks != before?.about?.lacksAgent {
+            return sentNow[page.threadId] = nil
+        }
         let still = sent.filter { id in page.rows.contains { $0.id == id && $0.isQueued } }
         if still != sent { sentNow[page.threadId] = still }
     }
