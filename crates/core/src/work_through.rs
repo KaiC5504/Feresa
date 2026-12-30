@@ -32,6 +32,9 @@ const MOST_AT_ONCE: u8 = 3;
 const FULL_PERCENT: f32 = 80.0;
 /// The plan's own limits; the others Claude Code reports are parts of these.
 const LIMITS: [&str; 2] = ["5-hour limit", "Weekly limit"];
+/// A run whose picking failed this often in a row ends and says why, or it would use up the plan
+/// for nothing.
+const MOST_FAILURES: u8 = 3;
 const UNFINISHED: &str = "Stopped without finishing";
 const FAILED: &str = "Stopped on an error";
 const AFTER_LIMIT: &str =
@@ -185,8 +188,11 @@ pub(crate) async fn stop(core: &Core, project: ProjectId) -> Result<Empty, RpcEr
         }
         settle(kept);
     });
-    changed.await.map_err(internal)?;
-    pick::call_off(core, &project);
+    let now = changed.await.map_err(internal)?;
+    // A first list is not a run yet, so its picking goes on.
+    if now.is_none_or(|kept| !kept.is_picking()) {
+        pick::call_off(core, &project);
+    }
     Ok(Empty {})
 }
 
@@ -257,8 +263,7 @@ fn settle(kept: &mut Kept) {
         WorkState::Ended => false,
     };
     if !goes_on {
-        // One that stops says why the picking made it, which stays.
-        if kept.shown.state == WorkState::On {
+        if kept.failures < MOST_FAILURES {
             kept.shown.held = None;
         }
         kept.shown.state = WorkState::Ended;

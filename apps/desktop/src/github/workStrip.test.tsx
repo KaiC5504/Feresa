@@ -248,7 +248,7 @@ describe("the strip where Claude picks the issues", () => {
     page.strip().getByText("0 of 1 done");
   });
 
-  it("picks again without those taken out, in earlier lists too", async () => {
+  it("picks again without those taken out of this list", async () => {
     const page = await show([proposed({ at_once: 2 })]);
     fireEvent.click(page.strip().getByRole("checkbox", { name: "Work on #8" }));
     await page.press("Pick again");
@@ -260,7 +260,7 @@ describe("the strip where Claude picks the issues", () => {
     const asked = { project_id: PROJECT, how_many: 5, low_too: false, at_once: 2 };
     expect(callsOf(page.conn, "work_through.pick")).toEqual([
       { ...asked, without: [8] },
-      { ...asked, without: [8, 3] },
+      { ...asked, without: [3] },
     ]);
   });
 

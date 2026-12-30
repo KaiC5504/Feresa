@@ -142,16 +142,12 @@ export function Proposed(props: {
 }) {
   const pick = () => props.work.pick;
   const [out, setOut] = createSignal<number[]>([]);
-  const [before, setBefore] = createSignal<number[]>([]);
   const listed = createMemo(() => `${pick()?.under_way} ${props.work.issues.map((issue) => issue.link.number).join()}`);
   createEffect(on(listed, () => setOut([]), { defer: true }));
 
   const left = createMemo(() => props.work.issues.filter((issue) => !out().includes(issue.link.number)));
-  const again = () => {
-    const without = [...new Set([...before(), ...out()])];
-    setBefore(without);
-    props.onPickAgain(without);
-  };
+  // The core still knows what was taken out of the lists before this one.
+  const again = () => props.onPickAgain(out());
   const tick = (number: number, on: boolean) => setOut((was) => (on ? was.filter((one) => one !== number) : [...was, number]));
 
   return (

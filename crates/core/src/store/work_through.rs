@@ -25,6 +25,9 @@ pub struct Kept {
     /// there is another one.
     #[serde(default)]
     pub passed: Vec<u32>,
+    /// How many issues were done then. One done since can be what another waited for.
+    #[serde(default)]
+    pub passed_with: usize,
     /// How often in a row the picking failed.
     #[serde(default)]
     pub failures: u8,
@@ -38,6 +41,7 @@ impl Kept {
             pick_id: String::new(),
             without: Vec::new(),
             passed: Vec::new(),
+            passed_with: 0,
             failures: 0,
         }
     }

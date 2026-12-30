@@ -892,7 +892,7 @@ async fn until_stopped_it_picks_the_next_ones_and_ends_when_none_is_left() {
     let now = run.until(&[Done, Working]).await;
     assert_eq!(now.issues[1].group.as_ref().unwrap().number, 2);
 
-    // Claude wants none of what is left, and is not asked about the same ones twice.
+    // Claude wants none of what is left.
     run.merges(9, &agent).await;
     let asked = is_asked().await;
     assert_eq!(asked.offered(), [5]);
@@ -900,6 +900,36 @@ async fn until_stopped_it_picks_the_next_ones_and_ends_when_none_is_left() {
     let now = run.until_it(|now| now.state == WorkState::Ended).await;
     assert_eq!(numbers(&now), [3, 9]);
     is_not_asked();
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn it_is_not_asked_twice_about_the_same_issues_until_one_is_done() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &[])]);
+    run.pick(None, 2).await;
+    is_asked().await.picks(&[&[3]]);
+    run.picked().await;
+    run.start_picked(&[3]).await.unwrap();
+    let (agent, _) = run.works().await;
+    let asked = is_asked().await;
+    assert_eq!(asked.offered(), [5]);
+    asked.picks(&[]);
+    feresa_testing::pause(
+        Duration::from_millis(600),
+        "a slow machine only gets fewer looks at a run that must not ask again",
+    )
+    .await;
+    is_not_asked();
+    assert_eq!(run.now().await.state, WorkState::On);
+
+    // It may have waited for that one.
+    run.merges(3, &agent).await;
+    let asked = is_asked().await;
+    assert_eq!(asked.offered(), [5]);
+    asked.picks(&[&[5]]);
+    let (_agent, text) = run.works().await;
+    assert!(text.starts_with("Work on issue #5:"), "{text}");
     run.lab.stop().await;
 }
 

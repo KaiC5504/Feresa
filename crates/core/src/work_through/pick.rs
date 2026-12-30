@@ -6,13 +6,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use feresa_protocol::{
-    GithubSummary, OnWorkThroughChanged, ProjectId, RpcError, WorkGroup, WorkIssue, WorkPick,
-    WorkState, WorkThrough, WorkThroughPickParams, WorkThroughStartPickedParams,
+    GithubSummary, OnWorkThroughChanged, ProjectId, RpcError, WorkGroup, WorkIssue, WorkIssueState,
+    WorkPick, WorkState, WorkThrough, WorkThroughPickParams, WorkThroughStartPickedParams,
 };
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::{change, check_at_once, is_under_way, new_run, plan_is_full, said, settle, waiting};
+use super::{
+    MOST_FAILURES, change, check_at_once, count, is_under_way, new_run, plan_is_full, said, settle,
+    waiting,
+};
 use crate::issue_picker::{Offered, PickAsk, Picks};
 use crate::router::{bad_request, conflict, github_unavailable, internal, refuse};
 use crate::store::random_id;
@@ -22,8 +25,6 @@ use crate::{Core, github, lock, prefs};
 const MOST_ISSUES: u8 = 20;
 /// How many are picked at a time in a run that goes on until the owner stops it.
 const NEXT_ONES: u8 = 5;
-/// A run whose picking failed this often in a row ends, or it would use up the plan for nothing.
-const MOST_FAILURES: u8 = 3;
 const NOT_NOW: &str = "Claude found none that can be worked on now";
 
 pub(crate) async fn pick(
@@ -114,7 +115,10 @@ pub(super) fn ensure(core: &Arc<Core>, kept: &Kept, picks: &mut JoinSet<()>) {
         return;
     }
     let task = picks.spawn(run(core.clone(), kept.clone()));
-    picking.insert(project.clone(), (kept.pick_id.clone(), task));
+    let before = picking.insert(project.clone(), (kept.pick_id.clone(), task));
+    if let Some((_, task)) = before {
+        task.abort();
+    }
 }
 
 /// Ends the project's picking, and Claude with it.
@@ -173,17 +177,22 @@ enum Found {
 async fn run(core: Arc<Core>, kept: Kept) {
     let project = kept.shown.project_id.clone();
     let id = kept.pick_id.clone();
-    let found = find(&core, kept).await.unwrap_or_else(|err| {
-        tracing::warn!(project = %project.0, "picking issues failed: {}", err.message);
-        Found::Unread(err.message)
-    });
+    let done = count(&kept, WorkIssueState::Done);
+    let found = match find(&core, kept).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!(project = %project.0, "picking issues failed: {}", err.message);
+            Found::Unread(err.message)
+        }
+    };
     if !matches!(found, Found::Picked(..)) {
         let later = Instant::now() + core.config.work_through.pick_again;
         lock(&core.work_throughs.pick_at).insert(project.clone(), later);
     }
     let written = change(&core, &project, move |kept| {
         if kept.pick_id == id && kept.is_picking() {
-            write(kept, found);
+            write(kept, found, done);
         }
     });
     if let Err(err) = written.await {
@@ -192,7 +201,8 @@ async fn run(core: Arc<Core>, kept: Kept) {
     core.work_throughs.changed.notify_one();
 }
 
-async fn find(core: &Core, kept: Kept) -> Result<Found, RpcError> {
+/// `None` once the owner has called this picking off, before Claude is asked.
+async fn find(core: &Core, kept: Kept) -> Result<Option<Found>, RpcError> {
     let project = core.project(&kept.shown.project_id).await?;
     let low_too = kept.shown.pick.as_ref().is_some_and(|pick| pick.low_too);
     let how_many = kept.shown.pick.as_ref().and_then(|pick| pick.how_many);
@@ -214,7 +224,10 @@ async fn find(core: &Core, kept: Kept) -> Result<Found, RpcError> {
             pick.left_out = left_out;
         }
     });
-    counted.await.map_err(internal)?;
+    let now = counted.await.map_err(internal)?;
+    if now.is_none_or(|now| now.pick_id != kept.pick_id || !now.is_picking()) {
+        return Ok(None);
+    }
 
     let numbers: Vec<u32> = offered.iter().map(|(issue, _)| issue.number).collect();
     if numbers.is_empty() {
@@ -222,10 +235,11 @@ async fn find(core: &Core, kept: Kept) -> Result<Found, RpcError> {
             0 => "No open issue of yours is free",
             _ => "Only rare or low priority issues are free",
         };
-        return Ok(Found::Nothing(numbers, why));
+        return Ok(Some(Found::Nothing(numbers, why)));
     }
-    if numbers.iter().all(|number| kept.passed.contains(number)) {
-        return Ok(Found::Nothing(numbers, NOT_NOW));
+    let none_done_since = count(&kept, WorkIssueState::Done) == kept.passed_with;
+    if none_done_since && numbers.iter().all(|number| kept.passed.contains(number)) {
+        return Ok(Some(Found::Nothing(numbers, NOT_NOW)));
     }
     let how_many = usize::from(how_many.unwrap_or(NEXT_ONES)).min(offered.len());
     let at_work = kept.shown.issues.iter();
@@ -249,16 +263,17 @@ async fn find(core: &Core, kept: Kept) -> Result<Found, RpcError> {
     };
     let picks = match core.config.issue_picker.pick(ask).await {
         Ok(picks) => picks.tidy(&numbers.iter().copied().collect(), how_many),
-        Err(err) => return Ok(Found::Failed(err.to_string())),
+        Err(err) => return Ok(Some(Found::Failed(err.to_string()))),
     };
     if picks.sessions.is_empty() {
-        return Ok(Found::Nothing(numbers, NOT_NOW));
+        return Ok(Some(Found::Nothing(numbers, NOT_NOW)));
     }
     let issues = offered.into_iter().map(|(issue, _)| issue).collect();
-    Ok(Found::Picked(issues, picks))
+    Ok(Some(Found::Picked(issues, picks)))
 }
 
-fn write(kept: &mut Kept, found: Found) {
+/// `done` is how many issues were when Claude was asked.
+fn write(kept: &mut Kept, found: Found, done: usize) {
     let first = kept.shown.state == WorkState::Proposed;
     if let Some(pick) = &mut kept.shown.pick {
         pick.under_way = false;
@@ -273,6 +288,7 @@ fn write(kept: &mut Kept, found: Found) {
         Found::Nothing(passed, why) => {
             kept.failures = 0;
             kept.passed = passed;
+            kept.passed_with = done;
             kept.shown.held = first.then(|| why.to_owned());
             if !first && !is_at_work(kept) {
                 kept.shown.state = WorkState::Ended;
