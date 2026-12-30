@@ -2,7 +2,7 @@ import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
-import type { IconName } from "../ui/Icon";
+import { Icon, type IconName } from "../ui/Icon";
 import { AddressBox } from "./AddressBox";
 import type { Browsing, Popup as Popups } from "./browsing";
 import { Cards, WorkLogo } from "./Cards";
@@ -133,6 +133,12 @@ export function PageTab(props: {
           onClick={() => act(page()?.loading ? "stop" : "reload")}
         />
         <AddressBox id={props.id} pages={props.pages} browsing={props.browsing} ref={(el) => (box = el)} />
+        <Show when={mine.afar()}>
+          <span class="page-afar" role="status">
+            <Icon name="phone" />
+            On your iPhone
+          </span>
+        </Show>
         <WorkLogo work={props.claude.workIn(props.id)} browsing={props.browsing} />
         <IconButton
           class="page-star"

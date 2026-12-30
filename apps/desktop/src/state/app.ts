@@ -863,6 +863,8 @@ export function createAppState(
     /** The selected session's chats that are not open as tabs, most recent first. */
     closedTabs: ofSelected(closedOf, []),
     frontTab,
+    /** The front tab of any session. */
+    frontOf,
     /**
      * The tab in view: the front one, or the one before it while the selected session's chats first
      * load, so the message box is not swapped for a loading state for those frames. A page that is

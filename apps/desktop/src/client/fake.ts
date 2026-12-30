@@ -1810,6 +1810,8 @@ export function createFakeConnection(seed: {
     },
     "browser.serve": () => ({}),
     "browser.answer": () => ({}),
+    "browser.looked": () => ({}),
+    "browser.picture": () => ({}),
     "browser.bookmarks": () => bookmarks,
     "browser.set_bookmark": ({ url, title, on }) => {
       if (!on) bookmarks = bookmarks.filter((b) => b.url !== url);
