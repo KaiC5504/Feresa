@@ -347,6 +347,25 @@ describe("GitHub page", () => {
     within(rowOf(page.container, 60) as HTMLElement).getByText("3 of 3 checks passed");
   });
 
+  it("row_shows_the_category_then_the_priority_whatever_order_github_gives", async () => {
+    const seed = structuredClone(githubFixtures);
+    const given: Record<number, string[]> = {
+      58: ["bug", "priority: medium"],
+      57: ["priority: medium", "design"],
+      55: ["ui", "priority: low", "performance"],
+    };
+    for (const summary of seed.github!.pages!.issue!) {
+      const names = given[summary.number];
+      if (names) summary.labels = names.map((name) => ({ name, color: "d93f0b" }));
+    }
+    const page = renderPage({ seed });
+    await page.findByRole("list", { name: "Issues" });
+    const shown = (number: number) => [...rowOf(page.container, number)!.querySelectorAll(".gh-label")].map((label) => label.textContent);
+    expect(shown(58)).toEqual(["bug", "priority: medium"]);
+    expect(shown(57)).toEqual(["design", "priority: medium"]);
+    expect(shown(55)).toEqual(["performance", "priority: low", "ui"]);
+  });
+
   it("issue_opens_in_place_and_back_returns_to_the_list_scroll", async () => {
     const page = renderPage();
     await page.findByRole("list", { name: "Issues" });
