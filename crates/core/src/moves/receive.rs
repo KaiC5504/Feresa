@@ -535,6 +535,7 @@ async fn prove(
         rules: None,
         temp: None,
         sets_progress: false,
+        without_folders_own: false,
     };
     let mut running = driver.start(start, &chat.id.0).await?;
     let opened = timeout(OPENING, async {

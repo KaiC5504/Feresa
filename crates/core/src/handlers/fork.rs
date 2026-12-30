@@ -184,6 +184,9 @@ async fn make(
                 if outside::is_reader(db, &beside)? {
                     outside::has_read(db, &made.id)?;
                 }
+                for pull in outside::code_of(db, &beside)? {
+                    outside::take_code(db, &made.id, &pull)?;
+                }
                 out.broadcast::<OnSessionChanged>(&made);
                 made.id
             }

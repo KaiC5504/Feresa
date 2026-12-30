@@ -641,6 +641,7 @@ async fn real_claude_sets_its_steps_when_held() {
                 args: args.map(String::from).to_vec(),
             }),
             sets_progress: true,
+            without_folders_own: false,
             ..ThreadStart::default()
         },
         "thread-1",

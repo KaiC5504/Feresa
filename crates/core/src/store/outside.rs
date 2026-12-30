@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use feresa_protocol::{OutsideOpinion, SessionId};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 
 use super::{exec, rows};
 
@@ -83,4 +84,90 @@ pub fn has_read(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
 pub fn is_reader(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
     let sql = "SELECT 1 FROM outside_readers WHERE session_id = ?1";
     Ok(!rows(db, sql, [&id.0], |_| Ok(()))?.is_empty())
+}
+
+/// The code of somebody else's pull request, or of a fork by its address, in a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pull {
+    pub repo: String,
+    /// 0 for a fork's, and for one the command did not tell.
+    pub number: u32,
+    /// Empty when GitHub could not say.
+    pub author: String,
+    /// The commit it was at, empty when that is not known.
+    pub head: String,
+    /// What it changes of the files that run by themselves; `None` when that is not known.
+    pub files: Option<Vec<String>>,
+    /// It is in the repository, and was not only printed.
+    pub here: bool,
+    /// The owner lets it run.
+    pub allowed: bool,
+}
+
+/// Keeps that the session has the code, which counts as a text read too. What the owner allowed
+/// stays allowed only while the commit is the same.
+pub fn take_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
+    has_read(db, id)?;
+    let files = pull.files.as_ref().map(serde_json::to_string).transpose()?;
+    let sql = "INSERT INTO outside_code
+                   (session_id, repo, number, author, head, files, here, allowed)
+               SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM sessions WHERE id = ?1
+               ON CONFLICT (session_id, repo, number) DO UPDATE SET
+                   allowed = allowed AND head = excluded.head AND head <> '',
+                   author = excluded.author,
+                   head = excluded.head,
+                   files = excluded.files,
+                   here = here OR excluded.here";
+    let (repo, number, author, head) = (&pull.repo, pull.number, &pull.author, &pull.head);
+    exec(
+        db,
+        sql,
+        params![
+            id.0,
+            repo,
+            number,
+            author,
+            head,
+            files,
+            pull.here,
+            pull.allowed
+        ],
+    )
+}
+
+pub fn code_of(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>> {
+    let sql = "SELECT repo, number, author, head, files, here, allowed FROM outside_code
+               WHERE session_id = ?1 ORDER BY rowid";
+    let found = rows(db, sql, [&id.0], |row| {
+        let files: Option<String> = row.get(4)?;
+        Ok(Pull {
+            repo: row.get(0)?,
+            number: row.get(1)?,
+            author: row.get(2)?,
+            head: row.get(3)?,
+            files: files.and_then(|files| serde_json::from_str(&files).ok()),
+            here: row.get(5)?,
+            allowed: row.get(6)?,
+        })
+    })?;
+    Ok(found)
+}
+
+/// The code that is there and that the owner has not let run.
+pub fn waiting_code(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>> {
+    let mut code = code_of(db, id)?;
+    code.retain(|pull| pull.here && !pull.allowed);
+    Ok(code)
+}
+
+/// What was only printed is in the files now.
+pub fn code_lands(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
+    let sql = "UPDATE outside_code SET here = 1 WHERE session_id = ?1";
+    exec(db, sql, [&id.0])
+}
+
+pub fn allow_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
+    let sql = "UPDATE outside_code SET allowed = 1
+               WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND head = ?4";
+    exec(db, sql, params![id.0, pull.repo, pull.number, pull.head])
 }

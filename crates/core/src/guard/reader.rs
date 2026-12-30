@@ -281,6 +281,7 @@ impl<'a> Reader<'a> {
         let (first, rest) = words.split_first()?;
         let program = program(first);
         let program = program.as_str();
+        self.looks_at(first, program, rest, fed);
         let or_fed = |targets: Vec<String>| match targets.is_empty() {
             true => fed.to_vec(),
             false => targets,
@@ -835,7 +836,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The folder git works in, its subcommand and the words after that.
-    fn git_at<'w>(
+    pub(super) fn git_at<'w>(
         &self,
         words: &'w [Word],
         fed: &[String],

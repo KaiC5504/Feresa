@@ -43,7 +43,10 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         "--permission-prompt-tool",
         "stdio",
         "--setting-sources",
-        "user,project,local",
+        match spec.without_folders_own {
+            true => "user",
+            false => "user,project,local",
+        },
         // Always passed: the user's settings may choose another default mode.
         "--permission-mode",
         spec.mode.as_deref().unwrap_or(DEFAULT_MODE),
@@ -289,6 +292,20 @@ mod tests {
                 ])
             );
         }
+    }
+
+    #[test]
+    fn a_strangers_folder_gives_claude_code_nothing_to_run_as_it_starts() {
+        let sources = |without_folders_own| {
+            let args = strings(&ThreadStart {
+                without_folders_own,
+                ..ThreadStart::default()
+            });
+            let at = args.iter().position(|it| it == "--setting-sources");
+            args[at.unwrap() + 1].clone()
+        };
+        assert_eq!(sources(false), "user,project,local");
+        assert_eq!(sources(true), "user");
     }
 
     #[test]

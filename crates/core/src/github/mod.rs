@@ -13,6 +13,7 @@ mod writes;
 
 use std::time::Duration;
 
+use feresa_protocol::FileChange;
 use feresa_protocol::{
     FileDiff, GhState, GithubCounts, GithubIssue, GithubItemParams, GithubKind, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubRepo,
@@ -541,6 +542,27 @@ pub async fn pull_files(core: &Core, params: &GithubItemParams) -> Result<Vec<Fi
     let files: Vec<FileDiff> = pages.into_iter().flatten().collect();
     remembered::write(core, key(), &files).await;
     Ok(files)
+}
+
+/// The paths a pull request of any repository changes, and how.
+pub(crate) async fn changed_paths(
+    core: &Core,
+    repo: &GithubRepo,
+    number: u32,
+) -> Result<Vec<(String, FileChange)>, RpcError> {
+    let mut paths = Vec::new();
+    for page in 1..=MAX_FILE_PAGES {
+        let files = file_page(core, repo, number, page).await?;
+        let is_last = files.len() < FILES_PER_PAGE;
+        paths.extend(files.into_iter().map(|file| (file.path, file.change)));
+        if is_last {
+            return Ok(paths);
+        }
+    }
+    // GitHub lists no more than these, so one of the rest can run by itself too.
+    Err(github_unavailable(
+        "The pull request changes too many files.",
+    ))
 }
 
 async fn file_page(

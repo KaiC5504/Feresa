@@ -4,6 +4,7 @@
 
 mod app;
 mod by_name;
+mod code;
 mod instead;
 mod merge;
 mod on_mac;
@@ -23,6 +24,7 @@ use crate::made::{CLAUDES_OWN, Kind, list, present};
 use crate::outside;
 use crate::store::{made as store, projects, refused, sessions, work_through};
 use crate::worktrees::path_key;
+pub(crate) use code::{Code, Runs, github_repo};
 use instead::Instead;
 use merge::Merges;
 pub(crate) use reader::Added;
@@ -113,6 +115,7 @@ struct Protected {
     merges: Merges,
     /// The command prints what strangers wrote in another repository on GitHub.
     reads_strangers: Cell<bool>,
+    code: Code,
 }
 
 impl Protected {
@@ -226,19 +229,25 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
         let judged = tokio::task::spawn_blocking(move || {
             let refusal = judge(&command, shell, &cwd, &protected);
             let reads = protected.reads_strangers.get();
+            let takes = (protected.instead.repo, protected.code);
             (
                 refusal,
                 protected.wanted.into_inner(),
                 protected.merges,
                 reads,
+                takes,
             )
         });
         anyhow::Ok(judged.await?)
     };
     match judged.await {
-        Ok((None, _, merges, reads)) => {
+        Ok((None, _, merges, reads, (repo, code))) => {
             if reads {
                 outside::was_read(core, id).await;
+            }
+            if let Err(err) = outside::takes(core, id, repo.as_deref(), code).await {
+                tracing::error!(session = %id.0, "whose code a command brings is not kept: {err:#}");
+                return Some(NOT_KEPT.into());
             }
             merge::held(core, id, merges).await
         }
@@ -256,6 +265,16 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
             )
         }
     }
+}
+
+const NOT_KEPT: &str =
+    "Feresa could not keep whose code this command brings, so it did not run. Try again.";
+
+/// Whether the command could run what is in the session's folders.
+pub(crate) fn runs(command: &str, shell: Shell) -> Runs {
+    let protected = Protected::nothing(None);
+    judge(command, shell, "", &protected);
+    protected.code.runs.get()
 }
 
 async fn keep(core: &Core, id: &SessionId, wanted: Vec<PathBuf>) {

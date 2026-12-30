@@ -885,6 +885,12 @@ pub(super) fn head(data: Value) -> Result<Option<PullHead>> {
             branch: node.get("headRefName")?,
             base: node.get("baseRefName")?,
             cross_repo: node.get("isCrossRepository")?,
+            commit: node.asked("headRefOid")?,
+            by_workflow: by_others(node) == Some(OutsideState::Allowed),
+            by: match by_others(node) {
+                Some(_) => Some(person(node.get("author")?).0),
+                None => None,
+            },
         })
     })
 }
