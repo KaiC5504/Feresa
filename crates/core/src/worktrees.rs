@@ -53,16 +53,28 @@ pub async fn create(project: &Project, now_ms: i64, from_own: bool) -> anyhow::R
         base(repo).await?
     };
     let start = if from_own { "HEAD" } else { &base };
-    add_dated(repo, now_ms, base.clone(), start).await
+    add_dated(repo, &[], now_ms, base.clone(), start).await
 }
 
 /// `create` from the default branch, but with the branch starting at `commit`.
-pub async fn create_at(project: &Project, now_ms: i64, commit: &str) -> anyhow::Result<Made> {
+pub async fn create_at(
+    project: &Project,
+    now_ms: i64,
+    commit: &str,
+    is_strangers: bool,
+) -> anyhow::Result<Made> {
+    let options = if is_strangers { NO_HOOKS } else { &[] };
     let repo = Path::new(&project.path);
-    add_dated(repo, now_ms, base(repo).await?, commit).await
+    add_dated(repo, options, now_ms, base(repo).await?, commit).await
 }
 
-async fn add_dated(repo: &Path, now_ms: i64, base: String, start: &str) -> anyhow::Result<Made> {
+async fn add_dated(
+    repo: &Path,
+    options: &[&str],
+    now_ms: i64,
+    base: String,
+    start: &str,
+) -> anyhow::Result<Made> {
     let root = worktrees_root(repo)?;
     let dated = format!("{BRANCH_PREFIX}{}", local_stamp(now_ms)?);
     for branch in numbered(&dated) {
@@ -70,7 +82,7 @@ async fn add_dated(repo: &Path, now_ms: i64, base: String, start: &str) -> anyho
         if path.exists() || branch_exists(repo, &branch).await? {
             continue;
         }
-        return add_new(repo, NO_TRACK, (branch, path), start, base).await;
+        return add_new(repo, options, NO_TRACK, (branch, path), start, base).await;
     }
     unreachable!("the numbered names never run out")
 }
@@ -82,6 +94,7 @@ const NO_TRACK: &str = "--no-track";
 /// Adds a worktree on a new branch that begins at `start`.
 async fn add_new(
     repo: &Path,
+    options: &[&str],
     track: &str,
     (branch, path): (String, PathBuf),
     start: &str,
@@ -89,7 +102,7 @@ async fn add_new(
 ) -> anyhow::Result<Made> {
     let folder = path_text(&path)?;
     let args = ["worktree", "add", track, "-b", &branch, folder, start];
-    git::run(repo, &args).await?;
+    git::run(repo, &[options, &args].concat()).await?;
     Ok(Made {
         path,
         branch,
@@ -98,6 +111,10 @@ async fn add_new(
     })
 }
 
+/// For a worktree with a stranger's code: a project can keep its hooks among its files, and Git
+/// would run them as it checks them out.
+const NO_HOOKS: &[&str] = &["-c", "core.hooksPath=/dev/null"];
+
 /// Where a pull request's head lives, as GitHub tells it.
 pub struct PullHead {
     pub branch: String,
@@ -105,6 +122,21 @@ pub struct PullHead {
     pub base: String,
     /// The head branch lives in a fork.
     pub cross_repo: bool,
+    pub commit: String,
+    /// Who made it, when that is not the owner.
+    pub by: Option<String>,
+    /// It was made by a workflow of its repository.
+    pub by_workflow: bool,
+}
+
+impl PullHead {
+    /// Git's options for a worktree with its code.
+    fn options(&self) -> &'static [&'static str] {
+        match self.by {
+            Some(_) => NO_HOOKS,
+            None => &[],
+        }
+    }
 }
 
 /// Fetching a pull request from `origin` failed; what git said.
@@ -145,7 +177,7 @@ pub async fn create_for(
     let spec = |branch| format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
     let base_spec = spec(&head.base);
     if head.cross_repo {
-        return from_pull_ref(repo, &root, n, base_spec, base).await;
+        return from_pull_ref(repo, &root, n, head, base_spec, base).await;
     }
     let remote = format!("origin/{}", head.branch);
     if let Some(said) = try_fetch(repo, &[spec(&head.branch), base_spec.clone()]).await? {
@@ -155,15 +187,16 @@ pub async fn create_for(
         if !remote_branch_missing(repo, &head.branch).await {
             return Err(FetchFailed(said).into());
         }
-        return from_pull_ref(repo, &root, n, base_spec, base).await;
+        return from_pull_ref(repo, &root, n, head, base_spec, base).await;
     }
     if !branch_exists(repo, &head.branch).await? {
         let new = (head.branch.clone(), free_folder(&root, &head.branch));
-        return add_new(repo, "--track", new, &remote, base).await;
+        return add_new(repo, head.options(), "--track", new, &remote, base).await;
     }
     if !checked_out(repo, &head.branch).await? && catch_up(repo, &head.branch).await? {
         let path = free_folder(&root, &head.branch);
-        git::run(repo, &["worktree", "add", path_text(&path)?, &head.branch]).await?;
+        let add = ["worktree", "add", path_text(&path)?, &head.branch];
+        git::run(repo, &[head.options(), &add].concat()).await?;
         return Ok(Made {
             path,
             branch: head.branch.clone(),
@@ -172,7 +205,7 @@ pub async fn create_for(
         });
     }
     let new = free_branch(repo, &root, &format!("pr-{n}")).await?;
-    add_new(repo, "--track", new, &remote, base).await
+    add_new(repo, head.options(), "--track", new, &remote, base).await
 }
 
 /// Issues a branch name lists before the rest are only counted, since the name is also the
@@ -207,7 +240,7 @@ pub async fn create_for_issues(project: &Project, numbers: &[u32]) -> anyhow::Re
 async fn from_default_branch(repo: &Path, root: &Path, name: &str) -> anyhow::Result<Made> {
     let base = base(repo).await?;
     let new = free_branch(repo, root, name).await?;
-    add_new(repo, NO_TRACK, new, &base.clone(), base).await
+    add_new(repo, &[], NO_TRACK, new, &base.clone(), base).await
 }
 
 /// A new `pr-<n>` at the pull request's head as GitHub keeps it, `refs/pull/<n>/head`.
@@ -215,6 +248,7 @@ async fn from_pull_ref(
     repo: &Path,
     root: &Path,
     n: u32,
+    head: &PullHead,
     base_spec: String,
     base: String,
 ) -> anyhow::Result<Made> {
@@ -226,7 +260,8 @@ async fn from_pull_ref(
     if let Some(said) = try_fetch(repo, &specs).await? {
         return Err(FetchFailed(said).into());
     }
-    git::run(repo, &["worktree", "add", path_text(&path)?, &branch]).await?;
+    let add = ["worktree", "add", path_text(&path)?, &branch];
+    git::run(repo, &[head.options(), &add].concat()).await?;
     Ok(Made {
         path,
         branch,

@@ -3,7 +3,9 @@ import type { AtWork } from "../protocol/AtWork";
 import type { DefaultBranch } from "../protocol/DefaultBranch";
 import type { DefaultBranches } from "../protocol/DefaultBranches";
 import type { DeviceUpdate } from "../protocol/DeviceUpdate";
+import type { DeviceUpdateState } from "../protocol/DeviceUpdateState";
 import type { FilesSent } from "../protocol/FilesSent";
+import type { FilesSentState } from "../protocol/FilesSentState";
 import type { LocalFile } from "../protocol/LocalFile";
 import type { LocalFiles } from "../protocol/LocalFiles";
 import type { LocalFileState } from "../protocol/LocalFileState";
@@ -57,6 +59,25 @@ export function updateWords({ built_ms, state }: DeviceUpdate, now = Date.now())
   }
 }
 
+/** How much of what goes to a device is there, in percent, while it is on its way. */
+export function partOf(state: DeviceUpdateState | FilesSentState): number | undefined {
+  if (state.type === "placing") return 100;
+  if (state.type !== "sending") return undefined;
+  return state.total === 0 ? 0 : (state.sent / state.total) * 100;
+}
+
+/** What goes on with a device, in a word for its tile; while it is off that says more than what failed. */
+export type Doing = { text: string; part?: number; failed?: boolean };
+
+export function doing(on: boolean, files?: FilesSent, update?: DeviceUpdate): Doing | undefined {
+  if (files !== undefined && onTheWay(files)) return { text: "Sending", part: partOf(files.state) ?? 0 };
+  if (update?.state.type === "sending") return { text: "Updating", part: partOf(update.state) };
+  if (!on) return undefined;
+  if (files?.state.type === "failed") return { text: "Files not sent", failed: true };
+  if (update?.state.type === "failed") return { text: "Update not sent", failed: true };
+  return undefined;
+}
+
 const FILE_STATES: Record<LocalFileState, string> = {
   new: "Not there yet",
   newer: "Newer here",
@@ -106,10 +127,20 @@ export function staysWords({ folders, left_out, only_there }: LocalFiles, device
   ];
 }
 
+/** Whether the files of a project leave nothing to send, to decide or to tell. */
+export const saysNothing = ({ files, only_there, problem, missing_project, left_out }: LocalFiles) =>
+  files.length + only_there.length + left_out.length === 0 && problem === undefined && missing_project === undefined;
+
+const isSame = (branches: DefaultBranches | string | undefined) =>
+  typeof branches === "object" && [branches.here, branches.there].every(({ state }) => state.type === "same");
+
+/** Whether the default branch and every local file are the same on both devices. */
+export const isUpToDate = (local: LocalFiles, branches: DefaultBranches | string | undefined) => saysNothing(local) && isSame(branches);
+
 /** How a project stands on the two devices. "Up to date" takes the default branch and every local file to be the same. */
 export function projectWords(local: LocalFiles, ticked: LocalFile[], branches: DefaultBranches | string | undefined, device: string): string {
   if (local.problem !== undefined) return local.problem;
-  if (local.missing_project !== undefined) return `${device} does not have this project.`;
+  if (local.missing_project !== undefined) return "Not there yet";
   const { files, left_out, only_there } = local;
   const compared = files.filter(isCompared);
   const unknown = files.filter((file) => !isCompared(file)).map((file) => file.path);
@@ -119,9 +150,8 @@ export function projectWords(local: LocalFiles, ticked: LocalFile[], branches: D
   ];
   if (parts.length === 0) {
     if (branches === undefined) return "Comparing…";
-    const same = typeof branches !== "string" && [branches.here, branches.there].every(({ state }) => state.type === "same");
     if (left_out.length > 0) parts.push(`Nothing to send. Never sent: ${some(left_out)}`);
-    else parts.push(same ? "Up to date" : "Local files are the same");
+    else parts.push(isSame(branches) ? "Up to date" : "Local files are the same");
   }
   if (unknown.length > 0) parts.push(`${unknown.length < 3 ? some(unknown) : count(unknown.length, "key")} not compared`);
   return parts.join(" · ");

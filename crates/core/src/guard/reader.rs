@@ -61,6 +61,8 @@ pub(super) struct Reader<'a> {
     vars: HashMap<String, Vec<String>>,
     /// The names of the functions it defines, whose own commands are read where they stand.
     pub(super) functions: HashSet<String>,
+    /// The ones of them that are surely functions, as the first can also be a lone command.
+    pub(super) made: HashSet<String>,
     nested: usize,
     /// What the command gets to read.
     input: String,
@@ -85,7 +87,7 @@ enum Reach {
 }
 
 /// Where a path leads, each part a pattern in which `*` and `?` stand for others.
-enum Place {
+pub(super) enum Place {
     At(Vec<String>),
     /// In a folder the command does not tell.
     Somewhere(Vec<String>),
@@ -153,6 +155,7 @@ impl<'a> Reader<'a> {
             before: slashes(cwd),
             vars: HashMap::new(),
             functions: HashSet::new(),
+            made: HashSet::new(),
             nested: 0,
             input: String::new(),
         }
@@ -162,6 +165,11 @@ impl<'a> Reader<'a> {
         let lists = commands.iter().filter(|c| lists_worktrees(&c.words));
         self.unfed = lists.flat_map(|c| self.listed(&c.words)).collect();
         self.functions.extend(commands.iter().filter_map(defined));
+        let made = commands.iter().filter(|command| {
+            let first = command.words.first().map_or("", |word| &word.text);
+            first.ends_with("()") || first == "function"
+        });
+        self.made.extend(made.filter_map(defined));
         // All are read, for every folder they would delete.
         let refusals = (0..commands.len()).filter_map(|at| self.step(commands, at));
         refusals.reduce(|first, _| first)
@@ -260,7 +268,7 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
-    fn cwd(&self) -> &str {
+    pub(super) fn cwd(&self) -> &str {
         self.cwds.last().map_or("", String::as_str)
     }
 
@@ -281,6 +289,7 @@ impl<'a> Reader<'a> {
         let (first, rest) = words.split_first()?;
         let program = program(first);
         let program = program.as_str();
+        self.looks_at(first, program, rest, fed);
         let or_fed = |targets: Vec<String>| match targets.is_empty() {
             true => fed.to_vec(),
             false => targets,
@@ -835,7 +844,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The folder git works in, its subcommand and the words after that.
-    fn git_at<'w>(
+    pub(super) fn git_at<'w>(
         &self,
         words: &'w [Word],
         fed: &[String],
@@ -1112,7 +1121,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn place(&self, path: &str) -> Place {
+    pub(super) fn place(&self, path: &str) -> Place {
         let path = self.rooted(path).to_lowercase();
         let path = path.strip_prefix("//?/").unwrap_or(&path);
         let path = patterned(path);

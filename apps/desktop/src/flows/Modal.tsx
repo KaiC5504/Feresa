@@ -52,6 +52,16 @@ export function Modal(props: {
     to.focus();
   }
 
+  // A focused button that goes away or turns itself off leaves the keyboard on the page's body.
+  function onStrayKey(event: KeyboardEvent) {
+    if (event.target !== document.body) return;
+    if ([...document.querySelectorAll('[aria-modal="true"]')].at(-1) !== box) return;
+    box.focus();
+    onKeyDown(event);
+  }
+  document.addEventListener("keydown", onStrayKey, true);
+  onCleanup(() => document.removeEventListener("keydown", onStrayKey, true));
+
   function onScrimPress(event: PointerEvent) {
     if (event.target !== event.currentTarget || props.busy) return;
     if (performance.now() - openedAt >= DOUBLE_CLICK_MS) props.onClose();

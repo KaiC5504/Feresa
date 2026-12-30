@@ -14,7 +14,7 @@ import type { FilesSent } from "../protocol/FilesSent";
 import type { FilesSentState } from "../protocol/FilesSentState";
 import type { LocalFiles } from "../protocol/LocalFiles";
 import type { PairedPhone } from "../protocol/PairedPhone";
-import { called, LAPTOP } from "./testing";
+import { called, LAPTOP, openDevice, tiles } from "./testing";
 
 beforeAll(stubLayout);
 beforeEach(() => {
@@ -79,6 +79,7 @@ async function openPage(
     await settle();
   };
   const says = async (state: FilesSentState) => {
+    if (document.querySelector(".device-dialog") === null) await openDevice("Laptop");
     conn.emit("devices.changed", laptop({ files: { count: 3, to: "Feresa", state } }));
     await settle();
     return document.querySelector(".device-files")!.textContent;
@@ -93,17 +94,18 @@ describe("sending files to a device", () => {
   it("each_project_says_what_it_has_that_the_device_lacks", async () => {
     const { press } = await openPage();
     expect(rows()).toEqual([]);
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     expect(rows()[0]).toBe("Feresa2 files, 4 KB · 1 changed on bothSend");
-    expect(rows()).toContain("CanvasAlertLaptop does not have this project.Send it there…");
-    expect(rows().at(-1)).toBe("Anything else on this PC, to any folder thereOther files…");
-    await press("Close the files for Laptop");
+    expect(rows()).toContain("CanvasAlertNot there yetSend it there…");
+    expect(rows().at(-1)).toBe("Other filesChoose…");
+    expect(document.querySelector(".send-rest")!.textContent).toBe("1 project up to date");
+    await press("Close");
     expect(rows()).toEqual([]);
   });
 
   it("what_is_newer_here_goes_along_unasked", async () => {
     const { press, sent } = await openPage();
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     await press("Send Feresa's files");
     const files = [{ path: ".env", replaces: "old" }, { path: "notes.md" }];
     expect(sent()).toEqual([{ device_id: LAPTOP, to: { type: "project", project_id: "feresa" }, files }]);
@@ -111,7 +113,7 @@ describe("sending files to a device", () => {
 
   it("only_a_file_the_owner_ticks_may_replace_a_changed_one", async () => {
     const { view, press, sent } = await openPage();
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     await press(/^Feresa/);
     const file = () => view.getByRole("checkbox", { name: /settings\.json/ });
     expect(file().getAttribute("aria-checked")).toBe("false");
@@ -133,7 +135,7 @@ describe("sending files to a device", () => {
 
   it("a_file_the_owner_unticked_stays_unticked_after_a_batch", async () => {
     const { view, press, says, sent } = await openPage();
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     await press(/^Feresa/);
     fireEvent.click(view.getByRole("checkbox", { name: /notes\.md/ }));
     await press("Send Feresa's files");
@@ -147,7 +149,7 @@ describe("sending files to a device", () => {
   it("agreeing_to_replace_one_version_says_nothing_of_the_next", async () => {
     const theirs = structuredClone(LOCAL);
     const { view, press, says } = await openPage(laptop(), theirs);
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     await press(/^Feresa/);
     const box = () => view.getByRole("checkbox", { name: /settings\.json/ }).getAttribute("aria-checked");
     fireEvent.click(view.getByRole("checkbox", { name: /settings\.json/ }));
@@ -161,10 +163,11 @@ describe("sending files to a device", () => {
   const NOTHING: LocalFiles = { files: [], folders: ["target"], left_out: [], only_there: [] };
   const KEY = { path: "app.key", bytes: 1024, state: "not_compared" as const, key: "a key or certificate" };
   const lines = () => [...document.querySelectorAll(".send-branch")].map((line) => line.textContent);
+  const rest = () => document.querySelector(".send-rest")!.textContent;
   /** What CanvasAlert's row says. */
   async function canvas(local: Partial<LocalFiles>, here = SAME, there = SAME) {
     const page = await openPage(laptop(), { canvasalert: { ...NOTHING, ...local } }, [], { canvasalert: { here, there } });
-    await page.press("Send files to Laptop");
+    await openDevice("Laptop");
     await settle();
     return { ...page, row: () => rows().find((row) => row?.startsWith("CanvasAlert"))?.slice("CanvasAlert".length) };
   }
@@ -172,11 +175,11 @@ describe("sending files to a device", () => {
   it("up_to_date_takes_main_and_every_local_file_to_be_the_same", async () => {
     const said = async (...args: Parameters<typeof canvas>) => {
       const { row } = await canvas(...args);
-      const all = [row(), ...lines()];
+      const all = [row() ?? rest(), ...lines()];
       cleanup();
       return all;
     };
-    expect(await said({})).toEqual(["Up to date"]);
+    expect(await said({})).toEqual([`${fixtures.projects.length} projects up to date`]);
     expect(await said({ only_there: ["a", "b"] })).toEqual(["2 files only on LaptopSend"]);
     expect(await said({ left_out: ["shared (a link)"] })).toEqual(["Nothing to send. Never sent: shared (a link)"]);
     expect(await said({ files: [KEY] })).toEqual(["Up to date · app.key not comparedSend"]);
@@ -210,7 +213,7 @@ describe("sending files to a device", () => {
       if (method === "device.default_branch") throw new RpcFailure("internal", "It went wrong.");
       return request(method, params);
     };
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     expect(rows()).toContain("CanvasAlertLocal files are the same");
     expect(lines()).toContain("It went wrong.");
     cleanup();
@@ -218,8 +221,18 @@ describe("sending files to a device", () => {
     const ask = slow.conn.request.bind(slow.conn);
     conn.request = request;
     slow.conn.request = (method, params) => (method === "device.default_branch" ? new Promise(() => {}) : ask(method, params));
-    await slow.press("Send files to Laptop");
-    expect(rows()).toContain("CanvasAlertComparing…");
+    await openDevice("Laptop");
+    expect(rest()).toBe(`Comparing ${fixtures.projects.length} projects…`);
+  });
+
+  it("files_do_not_wait_long_for_a_slow_github", async () => {
+    const { conn } = await openPage();
+    const request = conn.request.bind(conn);
+    conn.request = (method, params) => (method === "device.default_branch" ? new Promise(() => {}) : request(method, params));
+    await openDevice("Laptop");
+    expect(rows()).toEqual(["Other filesChoose…"]);
+    await waitFor(() => expect(rows()[0]).toBe("Feresa2 files, 4 KB · 1 changed on bothSend"), { timeout: 10_000 });
+    expect(rest()).toMatch(/^Comparing \d+ projects?…$/);
   });
 
   it("one_button_updates_main_and_sends_the_ticked_files", async () => {
@@ -230,7 +243,8 @@ describe("sending files to a device", () => {
     const asked = called(conn, "device.default_branch").map((call) => call.params);
     expect(asked.at(-1)).toEqual({ device_id: LAPTOP, project_id: "canvasalert", update: true });
     expect(sent()).toEqual([{ device_id: LAPTOP, to: { type: "project", project_id: "canvasalert" }, files: [{ path: ".env" }] }]);
-    await waitFor(() => expect(row()).toBe("Up to date"), { timeout: 10_000 });
+    await waitFor(() => expect(row()).toBeUndefined(), { timeout: 10_000 });
+    expect(rest()).toBe(`${fixtures.projects.length} projects up to date`);
     expect(lines()).toEqual([]);
   });
 
@@ -254,7 +268,7 @@ describe("sending files to a device", () => {
     const behind = { here: SAME, there: branch({ type: "behind", commits: 2 }) };
     const both = { feresa: behind, canvasalert: behind };
     const { conn, view, press, sent } = await openPage(laptop(), { feresa: LOCAL.feresa!, canvasalert: NOTHING }, [], both);
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     await settle();
     const request = conn.request.bind(conn);
     let answer = () => {};
@@ -262,12 +276,13 @@ describe("sending files to a device", () => {
       if (method === "device.default_branch") await new Promise<void>((done) => (answer = done));
       return request(method, params);
     };
+    expect(rest()).toBe("1 project up to date");
     await press("Update CanvasAlert");
     const other = () => view.getByRole<HTMLButtonElement>("button", { name: "Update Feresa" });
     expect(other().disabled).toBe(true);
     answer();
     await waitFor(() => expect(other().disabled).toBe(false));
-    expect(rows()).toContain("CanvasAlertUp to date");
+    expect(rest()).toBe("2 projects up to date");
     expect(sent()).toEqual([]);
   });
 
@@ -293,7 +308,7 @@ describe("sending files to a device", () => {
   it("a_project_that_is_not_there_goes_only_once_the_owner_agreed", async () => {
     const { conn, view, press } = await openPage();
     const asked = () => called(conn, "device.send_project").map((call) => call.params);
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     await press("Send CanvasAlert there");
     const folder = view.getByRole<HTMLInputElement>("textbox", { name: "214 MB would go to" });
     expect(folder.value).toBe("D:\\Repos\\CanvasAlert");
@@ -314,8 +329,8 @@ describe("sending files to a device", () => {
       await settle();
       return document.querySelector(".device-files")!.textContent;
     };
+    await openDevice("Laptop");
     expect(await says({ type: "packing" })).toBe("Packing CanvasAlert for LaptopCancel");
-    await press("Send files to Laptop");
     expect(view.getByRole<HTMLButtonElement>("button", { name: "Send CanvasAlert there" }).disabled).toBe(true);
     expect(await says({ type: "sending", sent: 1_048_576, total: 2_097_152 })).toBe("Sending CanvasAlert to Laptop, 1.0 MB of 2.0 MBCancel");
     expect(await says({ type: "placing" })).toBe("Putting CanvasAlert in place");
@@ -332,10 +347,10 @@ describe("sending files to a device", () => {
       if (method === "device.folders") await new Promise<void>((done) => (answer = done));
       return request(method, params);
     };
-    await press("Send files to Laptop");
-    await press("Other files…");
-    expect((view.getByRole("button", { name: "Opening…" }) as HTMLButtonElement).disabled).toBe(true);
-    await press("Close the files for Laptop");
+    await openDevice("Laptop");
+    await press("Choose other files");
+    expect((view.getByRole("button", { name: "Choose other files" }) as HTMLButtonElement).disabled).toBe(true);
+    await press("Close");
     answer();
     await settle();
     await settle();
@@ -344,8 +359,8 @@ describe("sending files to a device", () => {
 
   it("other_files_go_to_a_folder_picked_on_the_device", async () => {
     const { view, press, sent } = await openPage();
-    await press("Send files to Laptop");
-    await press("Other files…");
+    await openDevice("Laptop");
+    await press("Choose other files");
     const picker = within(await view.findByRole("dialog", { name: "Files to send to Laptop" }));
     expect(document.querySelector(".disk-lands")!.textContent).toBe("Lands in Downloads on LaptopChange…");
     fireEvent.click(picker.getByRole("option", { name: /brief\.pdf/ }));
@@ -369,12 +384,12 @@ describe("sending files to a device", () => {
     expect(sent()).toEqual([{ device_id: LAPTOP, to, files: [{ path: "C:\\Users\\me\\Downloads\\brief.pdf" }] }]);
   });
 
-  it("the_row_says_how_the_files_go", async () => {
+  it("the_box_says_how_the_files_go", async () => {
     const { conn, view, press, says } = await openPage();
     expect(await says({ type: "sending", sent: 2_097_152, total: 6_291_456 })).toBe(
       "Sending 3 files to Feresa, 2.0 MB of 6.0 MBCancel",
     );
-    await press("Send files to Laptop");
+    expect(tiles()[1]).toBe("LaptopSending");
     expect((view.getByRole("button", { name: "Send Feresa's files" }) as HTMLButtonElement).disabled).toBe(true);
     await press("Cancel");
     expect(called(conn, "device.stop_files")).toHaveLength(1);
@@ -389,16 +404,23 @@ describe("sending files to a device", () => {
     expect(await says({ type: "failed", why: "Laptop stopped answering." })).toBe(
       "The files for Feresa did not go through. Laptop stopped answering.",
     );
+    expect(tiles()[1]).toBe("LaptopFiles not sent");
+    const files = { count: 3, to: "Feresa", state: { type: "failed", why: "Laptop stopped answering." } };
+    conn.emit("devices.changed", laptop({ online: false, files }));
+    await settle();
+    expect(tiles()[1]).toBe("LaptopOff");
   });
 
   it("a_device_that_is_off_takes_none", async () => {
     const { view } = await openPage(laptop({ online: false }));
-    expect((view.getByRole("button", { name: "Send files to Laptop" }) as HTMLButtonElement).disabled).toBe(true);
+    await openDevice("Laptop");
+    expect(view.queryByRole("group", { name: "Send files to Laptop" })).toBeNull();
+    expect(rows()).toEqual([]);
   });
 
   it("a_refusal_is_said_where_it_was_asked_for", async () => {
     const { conn, view, press } = await openPage();
-    await press("Send files to Laptop");
+    await openDevice("Laptop");
     const request = conn.request.bind(conn);
     conn.request = async (method, params) => {
       if (method === "device.send_files") throw new RpcFailure("conflict", "Files are on their way to Laptop already.");
@@ -410,7 +432,11 @@ describe("sending files to a device", () => {
 });
 
 describe("sending files to an iPhone", () => {
-  const open = () => openPage(laptop(), LOCAL, [iphone()]);
+  const open = async () => {
+    const page = await openPage(laptop(), LOCAL, [iphone()]);
+    await openDevice("iPhone");
+    return page;
+  };
 
   it("files_go_to_a_phone_that_is_away_and_name_no_folder", async () => {
     const { conn, view, press } = await open();
@@ -430,7 +456,7 @@ describe("sending files to an iPhone", () => {
     expect(line()).toBe("Cancelled. Nothing was changed on iPhone.");
   });
 
-  it("the_row_of_a_phone_says_how_the_files_go", async () => {
+  it("the_box_of_a_phone_says_how_the_files_go", async () => {
     const { conn, view } = await open();
     const says = async (state: FilesSentState) => {
       conn.emit("phone.changed", { phones: [iphone({ count: 2, to: "the Feresa folder", state })] });

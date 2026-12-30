@@ -326,6 +326,20 @@ pub const MIGRATIONS: &[&str] = &[
         json TEXT NOT NULL
     );
     ",
+    // 24: the code of others' pull requests that a session took in
+    "
+    CREATE TABLE outside_code (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        author TEXT NOT NULL,
+        head TEXT NOT NULL,
+        files TEXT,
+        here INTEGER NOT NULL,
+        allowed INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, repo, number)
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -411,7 +425,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22] {
+        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23] {
             moves_up_from(schema).await;
         }
     }

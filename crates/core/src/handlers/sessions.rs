@@ -19,6 +19,7 @@ use crate::router::{
     refuse, unavailable,
 };
 use crate::session_work::on_the_move;
+use crate::store::outside::{Pull, take_code};
 use crate::store::sessions::{self as store, Place};
 use crate::store::{made as made_store, new_id, now_ms, projects, threads};
 use crate::threads::Scope;
@@ -142,10 +143,15 @@ async fn make_from(
     let starts_from = params.from.iter().chain(&params.more_issues);
     outside::may_start(core, &project, starts_from).await?;
     let in_folder = !project.is_git && params.from.as_ref().is_some_and(is_local);
+    let mut code = None;
     let place = if !in_folder && (params.worktree || params.from.is_some()) {
         ensure_git(&project)?;
         let made = match &params.from {
-            Some(from) => worktree_for(core, &project, from, &params.more_issues).await?,
+            Some(from) => {
+                let made = worktree_for(core, &project, from, &params.more_issues).await?;
+                code = made.1;
+                made.0
+            }
             None => worktrees::create(&project, now_ms(), from_own)
                 .await
                 .map_err(internal)?,
@@ -163,6 +169,9 @@ async fn make_from(
         let issue = issue.map(now).transpose()?;
         let more = params.more_issues.into_iter().map(now);
         let more = more.collect::<anyhow::Result<Vec<_>>>()?;
+        if let (Some(made), Some(code)) = (&session, &code) {
+            take_code(db, &made.id, code)?;
+        }
         if let Some(made) = &session
             && (issue.is_some() || pull.is_some())
         {
@@ -214,18 +223,22 @@ async fn make_chat(
     made?.ok_or_else(no_such_project)
 }
 
+/// With whose code is in it, when that is not the owner's.
 async fn worktree_for(
     core: &Core,
     project: &Project,
     from: &GithubLink,
     more_issues: &[GithubLink],
-) -> Result<Made, RpcError> {
+) -> Result<(Made, Option<Pull>), RpcError> {
+    let mut code = None;
     let head = match from.kind {
         GithubKind::Issue => None,
         GithubKind::Pull => {
             let repo = project.github.as_ref();
             let repo = repo.ok_or_else(|| github_unavailable(github::NO_REMOTE))?;
-            Some(github::pull_head(core, repo, from.number).await?)
+            let head = github::pull_head(core, repo, from.number).await?;
+            code = outside::code::of(core, repo, from.number, &head, true).await;
+            Some(head)
         }
     };
     let made = if more_issues.is_empty() {
@@ -235,13 +248,14 @@ async fn worktree_for(
         let numbers: Vec<u32> = issues.map(|issue| issue.number).collect();
         worktrees::create_for_issues(project, &numbers).await
     };
-    made.map_err(|err| match err.downcast_ref::<FetchFailed>() {
+    let made = made.map_err(|err| match err.downcast_ref::<FetchFailed>() {
         Some(FetchFailed(said)) => unavailable(format!(
             "Fetching pull request #{} failed: {said}",
             from.number
         )),
         None => internal(err),
-    })
+    });
+    Ok((made?, code))
 }
 
 /// Copies what the project's start settings name into its new worktree. When that fails the

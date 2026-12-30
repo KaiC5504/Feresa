@@ -48,11 +48,13 @@ use crate::load::warn::Told;
 use crate::local_issues;
 use crate::made::ENTER_WORKTREE;
 use crate::moves::exchange::gone;
+use crate::outside::Held;
 use crate::prefs::{self, Catalog};
 use crate::programs::{Earlier, OnEnd};
 use crate::router::{
     agent_busy, agent_missing, conflict, internal, no_such_chat, not_found, unavailable,
 };
+use crate::store::outside::Pull;
 use crate::store::threads::{self, ThreadChange};
 use crate::store::{new_id, now_ms, sessions};
 use crate::titles;
@@ -217,6 +219,8 @@ struct ThreadTask {
     /// What the load monitor knows of this chat: whether it works, and its agent's process.
     at_work: Option<Option<u32>>,
     steps: Steps,
+    /// The commands that wait for the owner because of others' code.
+    held_code: Vec<Held>,
     /// The agent's process whose programs are followed.
     followed: Option<u32>,
     /// Copies of the files at a message, made one after the other; and that they take too long here.
@@ -379,6 +383,7 @@ impl ThreadTask {
             save_waiting: false,
             at_work: None,
             steps: Steps::default(),
+            held_code: Vec::new(),
             followed: None,
             taking: JoinSet::new(),
             one_point: Arc::default(),
@@ -914,7 +919,14 @@ impl ThreadTask {
                 Ok(Empty {})
             }
             Act::RemoteControl(enabled) => self.remote_control(enabled).await,
-            Act::Answer(item_id, answer) => self.answer(item_id, answer),
+            Act::Answer(item_id, answer) => {
+                let code = self.code_allowed(&item_id, &answer);
+                let answered = self.answer(item_id, answer);
+                if answered.is_ok() && !code.is_empty() {
+                    outside::code::allow(&self.core, &self.session_id, code).await;
+                }
+                answered
+            }
         }
     }
 
@@ -1005,11 +1017,20 @@ impl ThreadTask {
                     HookAnswer::Refuse(reason)
                 } else {
                     let held = outside::holds(&core, &self.session_id, &ask).await;
-                    core.commands
-                        .begin(&core, &self.session_id, &self.id, workdir, &ask)
-                        .await;
-                    core.programs.asked(&self.id, &ask);
-                    held.map_or(HookAnswer::Nothing, HookAnswer::Ask)
+                    // Claude Code tells of no end of a Monitor.
+                    if ask.tool != "Monitor" {
+                        core.commands
+                            .begin(&core, &self.session_id, &self.id, workdir, &ask)
+                            .await;
+                        core.programs.asked(&self.id, &ask);
+                    }
+                    held.map_or(HookAnswer::Nothing, |held| {
+                        let why = held.why.clone();
+                        if !held.code.is_empty() {
+                            self.held_code.push(held);
+                        }
+                        HookAnswer::Ask(why)
+                    })
                 }
             }
             HookPoint::AgentStart => HookAnswer::Tell(crate::mcp::AGENT_RULES.into()),
@@ -1571,10 +1592,14 @@ impl ThreadTask {
             tracing::error!("cannot read the project of {}: {err:#}", self.id.0);
             false
         });
-        let rules = match no_project {
+        let without_folders_own = outside::code::changes_agents(&self.core, &self.session_id).await;
+        let mut rules = match no_project {
             true => format!("{}\n{}", crate::mcp::RULES, crate::chats::RULES),
             false => crate::mcp::RULES.into(),
         };
+        if without_folders_own {
+            rules = format!("{rules}\n{}", outside::code::RULES);
+        }
         let spec = ThreadStart {
             cwd: cwd.clone(),
             resume: self.agent_session_id.clone(),
@@ -1594,6 +1619,7 @@ impl ThreadTask {
                 None
             },
             sets_progress: self.kind == AgentKind::Claude,
+            without_folders_own,
         };
         if !self.earlier_agents_ended().await {
             if self.core.threads.stopping.load(Ordering::SeqCst) {
@@ -2009,6 +2035,24 @@ impl ThreadTask {
             return Err(conflict("That is not running any more."));
         }
         self.pass(Input::StopTask { task_id })
+    }
+
+    /// The code that the owner lets run with this answer.
+    fn code_allowed(&mut self, item_id: &ItemId, answer: &Answer) -> Vec<Pull> {
+        let Some(ItemBody::Approval(asked)) = self.item(item_id).map(|item| &item.body) else {
+            return Vec::new();
+        };
+        // The driver begins such a question with why the command was held.
+        let detail = asked.detail.as_deref().unwrap_or_default();
+        let its = |held: &Held| detail.starts_with(&held.why);
+        let Some(at) = self.held_code.iter().position(its) else {
+            return Vec::new();
+        };
+        let held = self.held_code.remove(at);
+        match answer {
+            Answer::Approval(Decision::Allowed | Decision::AllowedForSession) => held.code,
+            _ => Vec::new(),
+        }
     }
 
     fn answer(&self, item_id: ItemId, answer: Answer) -> Result<Empty, RpcError> {

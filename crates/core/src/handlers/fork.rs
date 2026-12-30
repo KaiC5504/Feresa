@@ -83,7 +83,7 @@ async fn fork(ctx: Ctx, params: ForkParams) -> Result<Thread, RpcError> {
         return make(core, &source, &point, None).await;
     }
     ensure_git(&source.project)?;
-    let made = worktree(&source, &point).await.map_err(internal)?;
+    let made = worktree(core, &source, &point).await.map_err(internal)?;
     let kept = made.clone();
     let place = make_session::with_its_files(core, &source.project, made).await?;
     let done = async {
@@ -103,13 +103,15 @@ async fn fork(ctx: Ctx, params: ForkParams) -> Result<Thread, RpcError> {
 }
 
 /// At the commit the first session was at with that reply, or else where it is now.
-async fn worktree(source: &Source, point: &ForkPoint) -> anyhow::Result<Made> {
+async fn worktree(core: &Core, source: &Source, point: &ForkPoint) -> anyhow::Result<Made> {
     let head = point.files.as_ref().and_then(|files| files.head.clone());
     let commit = match head {
         Some(commit) => commit,
         None => worktrees::rev(Path::new(&source.session.workdir), "HEAD").await?,
     };
-    worktrees::create_at(&source.project, now_ms(), &commit).await
+    let waiting = crate::outside::code::waiting(core, &source.session.id).await;
+    let is_strangers = waiting.is_none_or(|waiting| !waiting.is_empty());
+    worktrees::create_at(&source.project, now_ms(), &commit, is_strangers).await
 }
 
 async fn put_files(
@@ -183,6 +185,9 @@ async fn make(
                 let made = made.ok_or_else(|| refuse(no_such_project()))?;
                 if outside::is_reader(db, &beside)? {
                     outside::has_read(db, &made.id)?;
+                }
+                for pull in outside::code_of(db, &beside)? {
+                    outside::take_code(db, &made.id, &pull)?;
                 }
                 out.broadcast::<OnSessionChanged>(&made);
                 made.id

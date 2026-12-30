@@ -25,7 +25,7 @@ The owner's own words for each are in §2.
 - **Normal use first** (§2): rare cases hold nothing up; they are named in the report and filed as issues, which Claude posts by itself (§12).
 - **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
 - **A session's Claude removes only what its session made** (§3, §13): "do not want accident". Feresa does the removing, never on a guess; any other folder goes only on the owner's click.
-- **No agent reads what a stranger wrote on GitHub until the owner allows it** (§28), and a session that has read some has its risky commands wait for the owner.
+- **No agent reads what a stranger wrote on GitHub until the owner allows it** (§28), and a session that has read some has its risky commands wait for the owner. The code of a stranger's pull request runs only once the owner allows it.
 - **Only the owner approves a skill** (§22), on its card and behind the Windows admin prompt. Nothing in a skill is ever run before that, and no tool of Claude's can approve one.
 - **Names and anything that could clash** with another product: offer only ones already checked.
 - The crafting-ui house style (`kaic-taste.md`) is optional here: drop any part that fights what a developer tool needs.
@@ -51,7 +51,7 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 - Attach, Add project folder and the browser's Open file open Feresa's own picker, Places; no click in it may redraw it (§18).
 - Motion: no bounce in a dev tool; panels ease on `cubic-bezier(0.22, 1, 0.36, 1)` over 420 ms; animations for new work can come from the Bencho MCP.
 - Icons: outline, fixed 16 px so they land on device pixels at 150 %.
-- Stars: a faint, still white scatter over the whole window, a constellation at the top of the sidebar, beside the New session title, above the Devices page and above every empty page, and a shooting star when a session finishes. Primary buttons, Send, Stop and Update are dark grey `#333333` with a hairline, a small constellation and edge stars; other buttons keep their grey with fainter stars. Nothing is tinted.
+- Stars: a faint, still white scatter over the whole window, a constellation at the top of the sidebar, beside the New session title, above every empty page and on each device that is on in the Devices page, and a shooting star when a session finishes. Primary buttons, Send, Stop and Update are dark grey `#333333` with a hairline, a small constellation and edge stars; other buttons keep their grey with fainter stars. Nothing is tinted.
 - Status marks on session rows, folded projects and chat tabs, one each: twinkling Frost stars running, a yellow moon needs you, a white ringed planet finished and not seen, a red falling star failed, a grey point idle (§6). A session that moved away or is arriving shows the other device's icon there instead (§8).
 - Logo and app icon: a crescent moon ringed by a comet, no tile, black on a light taskbar and white on a dark one (§7).
 
