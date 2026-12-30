@@ -706,11 +706,9 @@ describe("devices", () => {
   });
 
   it("one_of_two_iphones_with_the_same_name_is_removed_from_its_own_box", async () => {
-    const phones: PairedPhone[] = [
-      { id: "new", name: "iPhone", paired_ms: Date.now() - 60_000, last_seen_ms: Date.now(), link: "same_network" },
-      { id: "old", name: "iPhone", paired_ms: Date.now() - 3 * 24 * 60 * 60_000, link: "away" },
-    ];
-    const { conn, view } = await open({ phone: { phones } });
+    const now: PairedPhone = { id: "new", name: "iPhone", paired_ms: Date.now() - 60_000, last_seen_ms: Date.now(), link: "same_network" };
+    const before: PairedPhone = { id: "old", name: "iPhone", paired_ms: Date.now() - 3.5 * 24 * 60 * 60_000, link: "away" };
+    const { conn, view } = await open({ phone: { phones: [now, before] } });
     fireEvent.click(view.getByRole("button", { name: "Devices" }));
     await settle();
     const old = [...document.querySelectorAll<HTMLElement>(".device-tile")].find((tile) => tile.textContent === "iPhoneOff")!;
@@ -721,8 +719,13 @@ describe("devices", () => {
     fireEvent.click(view.getByRole("button", { name: "Remove iPhone" }));
     await settle();
     const asked = within(view.getByRole("dialog", { name: "Remove “iPhone”?" }));
-    asked.getByText("Paired 3 days ago, not seen since.");
-    fireEvent.click(asked.getByRole("button", { name: "Cancel" }));
+    asked.getByText(/^Paired .*, \d\d:\d\d\. Not seen since\.$/);
+    conn.emit("phone.changed", { phones: [now, { ...before, last_seen_ms: Date.now(), link: "same_network" }] });
+    await settle();
+    asked.getByText(/^Paired .*, \d\d:\d\d\. Connected now, same network\.$/);
+    conn.emit("phone.changed", { phones: [now, before] });
+    await settle();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await settle();
     view.getByRole("dialog", { name: "iPhone" });
     expect(called(conn, "phone.remove")).toHaveLength(0);

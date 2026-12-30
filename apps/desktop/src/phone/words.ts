@@ -1,3 +1,4 @@
+import { dayAndTime } from "../devices/words";
 import { ago } from "../github/format";
 import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneLink } from "../protocol/PhoneLink";
@@ -14,4 +15,10 @@ export function linkWords(phone: PairedPhone, coreAway: boolean, now: number): s
   return phone.last_seen_ms === undefined
     ? `Paired ${ago(phone.paired_ms, now)}, not seen since`
     : `Last seen ${ago(phone.last_seen_ms, now)}`;
+}
+
+/** Tells a phone from another with its name: when it was paired, and how it is connected. */
+export function whichWords(phone: PairedPhone, coreAway: boolean, now: number): string {
+  const never = phone.last_seen_ms === undefined && (phone.link === "away" || coreAway);
+  return `Paired ${dayAndTime(phone.paired_ms, now)}. ${never ? "Not seen since" : linkWords(phone, coreAway, now)}.`;
 }

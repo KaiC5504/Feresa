@@ -355,9 +355,9 @@ async fn the_app_finds_the_laptop_by_itself_and_unpairs_from_both() {
     laptop.stop(Stop::Quit).await;
 }
 
-/// The app keeps its link key when it is unpaired, and makes a new one for pushes.
-#[tokio::test]
-async fn an_iphone_unpaired_while_every_device_was_off_is_listed_once_when_it_pairs_again() {
+/// The app keeps its link key when it is unpaired, and makes a new one for pushes. It paired with
+/// the laptop first, which is off when that ends.
+async fn pairs_again_and_is_listed_once(pc_hears: bool) {
     let (mut pc, mut laptop) = two_paired().await;
     let dir = feresa_testing::tempdir().unwrap();
     let link_key = new_key();
@@ -388,10 +388,17 @@ async fn an_iphone_unpaired_while_every_device_was_off_is_listed_once_when_it_pa
     let before = knows(&mut pc.client, 1).await.phones.remove(0);
 
     laptop.stop(Stop::Quit).await;
-    pc.stop(Stop::Quit).await;
-    assert!(!within("unpairing", phone.unpair()).await);
+    if pc_hears {
+        let phone_id = before.id.clone();
+        let params = PhoneRemoveParams { phone_id };
+        pc.client.call::<PhoneRemove>(params).await.unwrap();
+        within("unpairing", phone.unpair()).await;
+    } else {
+        pc.stop(Stop::Quit).await;
+        assert!(!within("unpairing", phone.unpair()).await);
+        pc.start_again().await;
+    }
     drop(phone);
-    pc.start_again().await;
     let phone = app_starts();
     let second = code(&mut pc.client).await.to_text();
     within("pairing again", phone.pair(second, "iPhone".into()))
@@ -404,11 +411,30 @@ async fn an_iphone_unpaired_while_every_device_was_off_is_listed_once_when_it_pa
     assert_eq!(once(&mut pc.client, paired_again).await.phones.len(), 1);
 
     laptop.start_again().await;
-    assert_eq!(once(&mut laptop.client, paired_again).await.phones.len(), 1);
+    let there = once(&mut laptop.client, paired_again).await;
+    assert_eq!(there.phones.len(), 1);
     phone.connect().await;
     // From here on the PC has taken in what the laptop said.
     until("the iPhone reaches both", || phone.devices().len() == 2).await;
     assert_eq!(status(&mut pc.client).await.phones.len(), 1);
+
+    // The code it read on the laptop counts no more.
+    pc.client.until_online(true).await;
+    let device_id = pc.paired_with().await.id;
+    let params = DeviceUnpairParams { device_id };
+    pc.client.call::<DeviceUnpair>(params).await.unwrap();
+    knows(&mut laptop.client, 0).await;
+    assert_eq!(status(&mut pc.client).await.phones.len(), 1);
     pc.stop(Stop::Quit).await;
     laptop.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn an_iphone_unpaired_with_every_device_off_is_listed_once_when_it_pairs_again() {
+    pairs_again_and_is_listed_once(false).await;
+}
+
+#[tokio::test]
+async fn an_iphone_unpaired_with_one_device_off_is_listed_once_when_it_pairs_again() {
+    pairs_again_and_is_listed_once(true).await;
 }
