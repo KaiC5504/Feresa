@@ -6,6 +6,9 @@ import { ConnectionContext, RpcFailure } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { createFakeDisk } from "../dev/fakeDisk";
 import { fixtures } from "../dev/fixtures";
+import type { DefaultBranch } from "../protocol/DefaultBranch";
+import type { DefaultBranches } from "../protocol/DefaultBranches";
+import type { DefaultBranchState } from "../protocol/DefaultBranchState";
 import type { Devices } from "../protocol/Devices";
 import type { FilesSent } from "../protocol/FilesSent";
 import type { FilesSentState } from "../protocol/FilesSentState";
@@ -28,12 +31,14 @@ const LOCAL: Record<string, LocalFiles> = {
       { path: "notes.md", bytes: 3072, state: "new" },
     ],
     folders: ["node_modules", "target"],
-    left_out: ["app.key (a key or certificate)"],
+    left_out: ["shared (a link)"],
+    only_there: [],
   },
   canvasalert: {
     files: [{ path: ".env", bytes: 1024, state: "new" }],
     folders: [],
-    left_out: ["app.key (a key or certificate)"],
+    left_out: [],
+    only_there: [],
     missing_project: { bytes: 214_000_000, folder: "D:\\Repos\\CanvasAlert" },
   },
 };
@@ -48,8 +53,16 @@ const laptop = (more: object = {}): Devices => ({
 
 const iphone = (files?: FilesSent): PairedPhone => ({ id: "phone", name: "iPhone", paired_ms: 1, link: "away", files });
 
-async function openPage(devices = laptop(), localFiles = LOCAL, phones: PairedPhone[] = []) {
-  const conn = createFakeConnection({ ...structuredClone(fixtures), devices, localFiles, phone: { phones } });
+const branch = (state: DefaultBranchState): DefaultBranch => ({ branch: "main", remote: "GitHub", state });
+const SAME = branch({ type: "same" });
+
+async function openPage(
+  devices = laptop(),
+  localFiles = LOCAL,
+  phones: PairedPhone[] = [],
+  defaultBranches: Record<string, DefaultBranches> = {},
+) {
+  const conn = createFakeConnection({ ...structuredClone(fixtures), devices, localFiles, defaultBranches, phone: { phones } });
   const disk = createFakeDisk();
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
@@ -107,7 +120,7 @@ describe("sending files to a device", () => {
     expect(file().textContent).toContain("Replaces the one there");
     fireEvent.click(view.getByRole("checkbox", { name: /notes\.md/ }));
     expect(document.querySelector(".send-files")!.textContent).toContain(
-      "node_modules and target stay here.Never sent: app.key (a key or certificate).",
+      "node_modules and target stay here.Never sent: shared (a link).",
     );
     await press("Send Feresa's files");
     expect(sent()[0]).toMatchObject({
@@ -145,11 +158,100 @@ describe("sending files to a device", () => {
     expect(box()).toBe("false");
   });
 
-  it("a_project_with_only_a_key_says_the_key_stays", async () => {
-    const key = { files: [], folders: ["target"], left_out: ["app.key (a key or certificate)"] };
-    const { press } = await openPage(laptop(), { ...LOCAL, canvasalert: key });
+  const NOTHING: LocalFiles = { files: [], folders: ["target"], left_out: [], only_there: [] };
+  const KEY = { path: "app.key", bytes: 1024, state: "not_compared" as const, key: "a key or certificate" };
+  const lines = () => [...document.querySelectorAll(".send-branch")].map((line) => line.textContent);
+  /** What CanvasAlert's row says. */
+  async function canvas(local: Partial<LocalFiles>, here = SAME, there = SAME) {
+    const page = await openPage(laptop(), { canvasalert: { ...NOTHING, ...local } }, [], { canvasalert: { here, there } });
+    await page.press("Send files to Laptop");
+    await settle();
+    return { ...page, row: () => rows().find((row) => row?.startsWith("CanvasAlert"))?.slice("CanvasAlert".length) };
+  }
+
+  it("up_to_date_takes_main_and_every_local_file_to_be_the_same", async () => {
+    const said = async (...args: Parameters<typeof canvas>) => {
+      const { row } = await canvas(...args);
+      const all = [row(), ...lines()];
+      cleanup();
+      return all;
+    };
+    expect(await said({})).toEqual(["Up to date"]);
+    expect(await said({ only_there: ["a", "b"] })).toEqual(["2 files only on LaptopSend"]);
+    expect(await said({ left_out: ["shared (a link)"] })).toEqual(["Nothing to send. Never sent: shared (a link)"]);
+    expect(await said({ files: [KEY] })).toEqual(["Up to date · app.key not comparedSend"]);
+    const same = "Local files are the same";
+    expect(await said({}, SAME, branch({ type: "behind", commits: 591 }))).toEqual([
+      `${same}Update`,
+      "main is 591 commits behind GitHub on Laptop",
+    ]);
+    expect(await said({}, branch({ type: "behind", commits: 1, held: "D:\\app has uncommitted changes" }))).toEqual([
+      same,
+      "main is 1 commit behind GitHub on this PC. It stays as it is: D:\\app has uncommitted changes",
+    ]);
+    expect(await said({}, branch({ type: "ahead", commits: 2 }))).toEqual([same, "main on this PC has 2 commits that are not on GitHub"]);
+    expect(await said({}, SAME, branch({ type: "unchecked", why: "Update Feresa on Laptop first." }))).toEqual([
+      same,
+      "main on Laptop could not be compared with GitHub: Update Feresa on Laptop first",
+    ]);
+    const alone = branch({ type: "no_remote" });
+    expect(await said({}, alone, alone)).toEqual([same, "Not on GitHub, so its commits were not compared"]);
+  });
+
+  it("nothing_is_up_to_date_before_main_was_compared", async () => {
+    const { conn, press } = await openPage(laptop(), { canvasalert: NOTHING });
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => {
+      if (method === "device.default_branch") throw new RpcFailure("internal", "It went wrong.");
+      return request(method, params);
+    };
     await press("Send files to Laptop");
-    expect(rows()).toContain("CanvasAlertNothing to send. Never sent: app.key (a key or certificate).");
+    expect(rows()).toContain("CanvasAlertLocal files are the same");
+    expect(lines()).toContain("It went wrong.");
+    cleanup();
+    const slow = await openPage(laptop(), { canvasalert: NOTHING });
+    const ask = slow.conn.request.bind(slow.conn);
+    conn.request = request;
+    slow.conn.request = (method, params) => (method === "device.default_branch" ? new Promise(() => {}) : ask(method, params));
+    await slow.press("Send files to Laptop");
+    expect(rows()).toContain("CanvasAlertComparing…");
+  });
+
+  it("one_button_updates_main_and_sends_the_ticked_files", async () => {
+    const files = [{ path: ".env", bytes: 1024, state: "new" as const }];
+    const { conn, press, sent, row } = await canvas({ files }, SAME, branch({ type: "behind", commits: 591 }));
+    expect(row()).toBe("1 file, 1 KBUpdate");
+    await press("Update CanvasAlert");
+    const asked = called(conn, "device.default_branch").map((call) => call.params);
+    expect(asked.at(-1)).toEqual({ device_id: LAPTOP, project_id: "canvasalert", update: true });
+    expect(sent()).toEqual([{ device_id: LAPTOP, to: { type: "project", project_id: "canvasalert" }, files: [{ path: ".env" }] }]);
+    await waitFor(() => expect(row()).toBe("Up to date"), { timeout: 10_000 });
+    expect(lines()).toEqual([]);
+  });
+
+  it("a_key_is_compared_once_picked_and_goes_only_when_ticked", async () => {
+    const { conn, view, press, sent, row } = await canvas({ files: [KEY, { ...KEY, path: "b.key", state: "newer", there: "old" }] });
+    expect(row()).toBe("Nothing ticked · app.key not comparedSend");
+    await press(/^CanvasAlert/);
+    const box = (name: RegExp) => view.getByRole("checkbox", { name });
+    expect(box(/b\.key/).getAttribute("aria-checked")).toBe("false");
+    expect(box(/app\.key/).textContent).toContain("Not compared, a key or certificate");
+    fireEvent.click(box(/app\.key/));
+    await settle();
+    await settle();
+    expect(called(conn, "device.local_files").at(-1)!.params).toMatchObject({ project_id: "canvasalert", pick: "app.key" });
+    expect(box(/app\.key/).getAttribute("aria-checked")).toBe("true");
+    await press("Send CanvasAlert's files");
+    expect(sent()).toMatchObject([{ files: [{ path: "app.key" }] }]);
+  });
+
+  it("a_key_an_older_feresa_refuses_cannot_be_ticked", async () => {
+    const { view, press, row } = await canvas({ files: [{ ...KEY, state: "refused" }] });
+    expect(row()).toBe("Up to date · app.key not comparedSend");
+    await press(/^CanvasAlert/);
+    const key = view.getByRole<HTMLButtonElement>("checkbox", { name: /app\.key/ });
+    expect(key.disabled).toBe(true);
+    expect(key.textContent).toContain("Update Feresa on Laptop to send it");
   });
 
   it("a_project_that_is_not_there_goes_only_once_the_owner_agreed", async () => {

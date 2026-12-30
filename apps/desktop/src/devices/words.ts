@@ -1,5 +1,7 @@
 import { count } from "../flows/losses";
 import type { AtWork } from "../protocol/AtWork";
+import type { DefaultBranch } from "../protocol/DefaultBranch";
+import type { DefaultBranches } from "../protocol/DefaultBranches";
 import type { DeviceUpdate } from "../protocol/DeviceUpdate";
 import type { FilesSent } from "../protocol/FilesSent";
 import type { LocalFile } from "../protocol/LocalFile";
@@ -61,17 +63,27 @@ const FILE_STATES: Record<LocalFileState, string> = {
   older: "Newer there",
   both: "Changed on both",
   different: "Different there",
+  not_compared: "Not compared",
+  refused: "Not compared",
 };
 
+const isCompared = ({ state }: LocalFile) => state !== "not_compared" && state !== "refused";
+
+/** Whether it was changed there, or may have been. */
+export const isAtOdds = (file: LocalFile) => isCompared(file) && file.state !== "new" && file.state !== "newer";
+
 /** How a file stands against the one on the other device, or what sending it does to that one. */
-export const fileWords = ({ state }: LocalFile, ticked: boolean) =>
-  ticked && state !== "new" && state !== "newer" ? "Replaces the one there" : FILE_STATES[state];
+export function fileWords(file: LocalFile, ticked: boolean, device: string): string {
+  if (file.state === "refused") return `Update Feresa on ${device} to send it`;
+  if (ticked && isAtOdds(file)) return "Replaces the one there";
+  return file.key === undefined ? FILE_STATES[file.state] : `${FILE_STATES[file.state]}, ${file.key}`;
+}
 
 /** What would go, and what waits for the owner to decide. */
 export function amountWords(ticked: LocalFile[], others: LocalFile[]): string {
   const bytes = ticked.reduce((sum, file) => sum + file.bytes, 0);
   const going = ticked.length === 0 ? [] : [`${count(ticked.length, "file")}, ${shownSize(bytes)}`];
-  const undecided = others.filter((file) => file.state !== "new" && file.state !== "newer");
+  const undecided = others.filter(isAtOdds);
   const kinds = new Set(undecided.map((file) => file.state));
   if (kinds.size > 1) return [...going, `${undecided.length} differ`].join(" · ");
   const [kind] = kinds;
@@ -79,25 +91,72 @@ export function amountWords(ticked: LocalFile[], others: LocalFile[]): string {
   return [...going, ...open].join(" · ") || "Nothing ticked";
 }
 
-/** What of a project never goes along. */
-export function staysWords({ folders, left_out }: LocalFiles): string[] {
-  const some = (names: string[]) => {
-    const [shown, more] = [names.slice(0, 4), names.length - 4];
-    if (more > 0) return `${shown.join(", ")} and ${more} more`;
-    return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
-  };
+function some(names: string[]): string {
+  const [shown, more] = [names.slice(0, 4), names.length - 4];
+  if (more > 0) return `${shown.join(", ")} and ${more} more`;
+  return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
+}
+
+/** What of a project does not go along from here. */
+export function staysWords({ folders, left_out, only_there }: LocalFiles, device: string): string[] {
   return [
+    ...(only_there.length === 0 ? [] : [`Only on ${device}: ${some(only_there)}. Send ${only_there.length === 1 ? "it" : "them"} from there.`]),
     ...(folders.length === 0 ? [] : [`${some(folders)} ${folders.length === 1 ? "stays" : "stay"} here.`]),
     ...(left_out.length === 0 ? [] : [`Never sent: ${some(left_out)}.`]),
   ];
 }
 
-/** What a project says when none of its files need sending. */
-export function settledWords({ problem, missing_project, left_out }: LocalFiles, device: string): string {
-  if (problem !== undefined) return problem;
-  if (missing_project !== undefined) return `${device} does not have this project.`;
-  return left_out.length === 0 ? "Up to date" : `Nothing to send. ${staysWords({ files: [], folders: [], left_out })[0]}`;
+/** How a project stands on the two devices. "Up to date" takes the default branch and every local file to be the same. */
+export function projectWords(local: LocalFiles, ticked: LocalFile[], branches: DefaultBranches | string | undefined, device: string): string {
+  if (local.problem !== undefined) return local.problem;
+  if (local.missing_project !== undefined) return `${device} does not have this project.`;
+  const { files, left_out, only_there } = local;
+  const compared = files.filter(isCompared);
+  const unknown = files.filter((file) => !isCompared(file)).map((file) => file.path);
+  const parts = [
+    ...(compared.length === 0 ? [] : [amountWords(ticked, compared.filter((file) => !ticked.includes(file)))]),
+    ...(only_there.length === 0 ? [] : [`${count(only_there.length, "file")} only on ${device}`]),
+  ];
+  if (parts.length === 0) {
+    if (branches === undefined) return "Comparing…";
+    const same = typeof branches !== "string" && [branches.here, branches.there].every(({ state }) => state.type === "same");
+    if (left_out.length > 0) parts.push(`Nothing to send. Never sent: ${some(left_out)}`);
+    else parts.push(same ? "Up to date" : "Local files are the same");
+  }
+  if (unknown.length > 0) parts.push(`${unknown.length < 3 ? some(unknown) : count(unknown.length, "key")} not compared`);
+  return parts.join(" · ");
 }
+
+function branchWords({ branch, remote, state }: DefaultBranch, where: string): string[] {
+  const name = branch ?? "The default branch";
+  switch (state.type) {
+    case "same":
+      return [];
+    case "behind": {
+      const behind = `${name} is ${count(state.commits, "commit")} behind ${remote} on ${where}`;
+      return [state.held === undefined ? behind : `${behind}. It stays as it is: ${state.held}`];
+    }
+    case "ahead":
+      return [`${name} on ${where} has ${count(state.commits, "commit")} that ${state.commits === 1 ? "is" : "are"} not on ${remote}`];
+    case "no_remote":
+      return [`The project on ${where} is not on GitHub, so its commits were not compared`];
+    case "unchecked":
+      return [`${name} on ${where} could not be compared with ${remote}: ${state.why.replace(/\.$/, "")}`];
+  }
+}
+
+/** What keeps the default branch from being the same everywhere, a line each. */
+export function branchLines(branches: DefaultBranches | string, device: string): string[] {
+  if (typeof branches === "string") return [branches];
+  const { here, there } = branches;
+  if (here.state.type === "no_remote" && there.state.type === "no_remote") return ["Not on GitHub, so its commits were not compared"];
+  return [...branchWords(there, device), ...branchWords(here, "this PC")];
+}
+
+/** Whether an update would bring the default branch forward on either device. */
+export const canUpdate = (branches: DefaultBranches | string | undefined) =>
+  typeof branches === "object" &&
+  [branches.here, branches.there].some(({ state }) => state.type === "behind" && state.held === undefined);
 
 export const onTheWay = (files: FilesSent | undefined) =>
   files !== undefined && ["packing", "sending", "placing"].includes(files.state.type);

@@ -1,5 +1,6 @@
 //! The side that has the files.
 
+use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -17,8 +18,8 @@ use tokio::time::sleep;
 
 use super::take::is_inside;
 use super::{
-    Batch, Coming, Goal, MOST, Place, Placed, Sum, keep_same, lock, no_answer, project_with,
-    reachable,
+    Batch, Coming, Goal, MOST, Place, Placed, Sum, keep_same, lock, no_answer, picked_keys,
+    project_with, reachable,
 };
 use crate::devices::{Unreachable, note};
 use crate::moves::wire::{self, Answer, NotSent, Opening, Reply, STANDSTILL, one_line};
@@ -82,8 +83,17 @@ pub(crate) async fn send(core: &Arc<Core>, params: DeviceSendFilesParams) -> Res
         }
     };
     let root = project.as_ref().map(|it| PathBuf::from(&it.path));
+    let picked = match &project {
+        Some(project) => {
+            let (device, project) = (device_id.clone(), project.id.clone());
+            let picked = core.db(move |db| picked_keys(db, &device, &project, None));
+            picked.await?
+        }
+        None => BTreeSet::new(),
+    };
     let looking = move || {
-        let looked = files.into_iter().map(|file| look(file, root.as_deref()));
+        let looked = files.into_iter();
+        let looked = looked.map(|file| look(file, root.as_deref(), &picked));
         looked.collect::<Result<Vec<_>, String>>()
     };
     let looked = blocking(looking).await?.map_err(bad_request)?;
@@ -337,11 +347,16 @@ pub(crate) fn look_at(path: &str) -> Result<Coming, String> {
         path: path.to_owned(),
         replaces: None,
     };
-    look(file, None).map(|(coming, _)| coming)
+    look(file, None, &BTreeSet::new()).map(|(coming, _)| coming)
 }
 
-/// `root` is the project's folder. The error is a sentence for the owner.
-fn look(asked: FileToSend, root: Option<&Path>) -> Result<(Coming, Source), String> {
+/// `root` is the project's folder, and `picked` are the keys in it that the owner has picked. The
+/// error is a sentence for the owner.
+fn look(
+    asked: FileToSend,
+    root: Option<&Path>,
+    picked: &BTreeSet<String>,
+) -> Result<(Coming, Source), String> {
     let FileToSend { path, replaces } = asked;
     let (file, path) = match root {
         Some(root) => {
@@ -365,8 +380,15 @@ fn look(asked: FileToSend, root: Option<&Path>) -> Result<(Coming, Source), Stri
             (file, name)
         }
     };
-    if let Some(what) = never_sent(&file) {
-        return Err(format!("{path} is {what}, which is never sent."));
+    let key = never_sent(&file);
+    if let Some(what) = key
+        && !(root.is_some() && picked.contains(&path))
+    {
+        let how = match root {
+            Some(_) => "which goes only once it is picked",
+            None => "which is never sent",
+        };
+        return Err(format!("{path} is {what}, {how}."));
     }
     let about = match root {
         Some(_) => file.symlink_metadata(),
@@ -384,6 +406,7 @@ fn look(asked: FileToSend, root: Option<&Path>) -> Result<(Coming, Source), Stri
         bytes: about.len(),
         modified_ms: modified_ms(&about),
         replaces,
+        picked: key.is_some(),
     };
     let modified = about.modified().ok();
     Ok((coming, Source { file, modified }))
@@ -451,23 +474,27 @@ mod tests {
     #[test]
     fn keys_and_what_is_no_file_do_not_leave() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["a.txt", "app.key"] {
+        for name in ["a.txt", "app.key", "picked.key"] {
             std::fs::write(dir.path().join(name), "x").unwrap();
         }
         std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let full = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
         let ask = |path: &str, root| {
             let file = FileToSend {
                 path: path.into(),
                 replaces: None,
             };
-            look(file, root).map(|(coming, _)| (coming.path, coming.bytes))
+            let picked = BTreeSet::from(["picked.key".to_owned(), full("picked.key")]);
+            look(file, root, &picked).map(|(coming, _)| (coming.path, coming.picked))
         };
-        let full = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
-        assert_eq!(ask("a.txt", Some(dir.path())), Ok(("a.txt".into(), 1)));
-        assert_eq!(ask(&full("a.txt"), None), Ok(("a.txt".into(), 1)));
+        assert_eq!(ask("a.txt", Some(dir.path())), Ok(("a.txt".into(), false)));
+        assert_eq!(ask(&full("a.txt"), None), Ok(("a.txt".into(), false)));
+        let key = ask("picked.key", Some(dir.path()));
+        assert_eq!(key, Ok(("picked.key".into(), true)));
         for (path, root, why) in [
             ("app.key", Some(dir.path()), "a key or certificate"),
             (&*full("app.key"), None, "a key or certificate"),
+            (&*full("picked.key"), None, "a key or certificate"),
             ("sub", Some(dir.path()), "is not a file"),
             (&*full("sub"), None, "is not a file"),
             ("../a.txt", Some(dir.path()), "not a file of the project"),

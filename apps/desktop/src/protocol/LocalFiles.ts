@@ -25,4 +25,8 @@ folders: Array<string>,
 /**
  * The files that are never sent, each with why.
  */
-left_out: Array<string>, };
+left_out: Array<string>, 
+/**
+ * The files git does not carry that are there and not here.
+ */
+only_there: Array<string>, };

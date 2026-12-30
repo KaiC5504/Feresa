@@ -474,6 +474,7 @@ async fn bring(
         bytes: file.bytes,
         modified_ms: file.modified_ms,
         replaces: None,
+        picked: false,
     });
     let coming: Vec<Coming> = coming.collect();
     if let Some(ended) = lock(&core.phones.files.placed).get(&phone)

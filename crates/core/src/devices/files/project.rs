@@ -84,6 +84,7 @@ async fn pack_and_go(way: &OnItsWay, folder: &Path, new: NewProject) -> Result<(
                 bytes: about.len(),
                 modified_ms: None,
                 replaces: None,
+                picked: false,
             }],
         };
         let source = Source {

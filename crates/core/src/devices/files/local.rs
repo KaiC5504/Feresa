@@ -12,7 +12,7 @@ use feresa_protocol::{
 };
 
 use super::take::is_inside;
-use super::{Compare, MOST, are_same, keep_same, no_answer, project_with, reachable};
+use super::{Compare, MOST, are_same, keep_same, no_answer, picked_keys, project_with, reachable};
 use crate::Core;
 use crate::moves::wire::{Answer, Ask, Reply, one_line};
 use crate::moves::{
@@ -26,6 +26,8 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct Local {
     files: BTreeMap<String, u64>,
+    /// The keys and sign-in files, each with what it is.
+    keys: BTreeMap<String, (u64, &'static str)>,
     folders: Vec<String>,
     left_out: Vec<String>,
 }
@@ -37,6 +39,7 @@ async fn local(folder: &Path) -> anyhow::Result<Local> {
         .files
         .iter()
         .filter_map(|path| path.to_str().map(str::to_owned))
+        .chain(picked.keys)
         .collect();
     let args = [
         "-c",
@@ -53,8 +56,8 @@ async fn local(folder: &Path) -> anyhow::Result<Local> {
     paths.extend(listed.split_terminator('\0').map(str::to_owned));
 
     let (folder, mut left_out) = (folder.to_owned(), picked.left_out);
-    let (files, left_out) = tokio::task::spawn_blocking(move || {
-        let mut files = BTreeMap::new();
+    let (files, keys, left_out) = tokio::task::spawn_blocking(move || {
+        let (mut files, mut keys) = (BTreeMap::new(), BTreeMap::new());
         for path in paths {
             if path.split('/').next().is_some_and(is_waiting) {
                 continue;
@@ -62,8 +65,6 @@ async fn local(folder: &Path) -> anyhow::Result<Local> {
             // Git names a repository of its own as a folder.
             let why_not = if path.ends_with('/') {
                 "a repository of its own"
-            } else if let Some(what) = never_sent(&folder.join(&path)) {
-                what
             } else if !is_inside(&path) {
                 "a name that does not work everywhere"
             } else {
@@ -75,7 +76,10 @@ async fn local(folder: &Path) -> anyhow::Result<Local> {
                         "a link"
                     }
                     Ok(about) if about.is_file() => {
-                        files.insert(path, about.len());
+                        match never_sent(&folder.join(&path)) {
+                            Some(what) => drop(keys.insert(path, (about.len(), what))),
+                            None => drop(files.insert(path, about.len())),
+                        }
                         continue;
                     }
                     Ok(_) => continue,
@@ -85,11 +89,12 @@ async fn local(folder: &Path) -> anyhow::Result<Local> {
             };
             left_out.push(format!("{path} ({why_not})"));
         }
-        (files, left_out)
+        (files, keys, left_out)
     })
     .await?;
     Ok(Local {
         files,
+        keys,
         folders: picked.folders,
         left_out,
     })
@@ -118,6 +123,7 @@ pub(crate) async fn compare(
     let DeviceLocalFilesParams {
         device_id,
         project_id,
+        pick,
     } = params;
     let device = reachable(core, &device_id)?;
     let project = project_with(core, project_id.clone()).await?;
@@ -137,6 +143,7 @@ pub(crate) async fn compare(
     };
     let Local {
         files,
+        keys,
         folders,
         left_out,
     } = match local(&folder).await {
@@ -163,11 +170,18 @@ pub(crate) async fn compare(
         Ok(marks) => marks,
         Err(err) => return unread(err),
     };
+    let pick = pick.filter(|path| keys.contains_key(path));
+    let (to, project) = (device_id.clone(), project_id.clone());
+    let picked = core.db(move |db| picked_keys(db, &to, &project, pick));
+    let mut picked = picked.await?;
+    picked.retain(|path| keys.contains_key(path));
     let hashing = {
         let (core, folder) = (core.clone(), folder.clone());
         // Whether the project is there at all is asked with none of them.
-        let compared = if too_many { 0 } else { files.len() };
-        let paths: Vec<_> = files.keys().take(compared).cloned().collect();
+        let paths: Vec<_> = match too_many {
+            true => Vec::new(),
+            false => files.keys().chain(&picked).cloned().collect(),
+        };
         blocking(move || hashes(&core, &folder, paths.into_iter()))
     };
     let here = hashing.await?;
@@ -176,15 +190,17 @@ pub(crate) async fn compare(
         project: marks,
         files: here.clone(),
         knows_not_there: true,
+        picked: Some(picked.clone()),
     };
-    let there = match core.devices.ask(&device_id, Ask::Compare(asked)).await {
-        Ok(Answer::Compared(_)) if too_many => {
+    let (there, others) = match core.devices.ask(&device_id, Ask::Compare(asked)).await {
+        Ok(Answer::Compared(_) | Answer::ComparedAll { .. }) if too_many => {
             let count = files.len();
             return because(format!(
                 "Git leaves out {count} files here, too many to compare. Send them with Other files."
             ));
         }
-        Ok(Answer::Compared(there)) => there,
+        Ok(Answer::Compared(there)) => (there, None),
+        Ok(Answer::ComparedAll { files, others }) => (files, Some(others)),
         Ok(Answer::NotThere { folder: to }) => {
             return match history_bytes(&folder).await {
                 Ok(bytes) => Ok(LocalFiles {
@@ -206,16 +222,40 @@ pub(crate) async fn compare(
         .collect();
     let last = core.db(move |db| are_same(db, &device_id, &project_id, same));
     let last = last.await?;
-    let differs = here.iter().filter_map(|(path, hash)| {
+    let compared = |path: &String| state(here.get(path)?, there.get(path), last.get(path));
+    let differs = files.iter().filter_map(|(path, bytes)| {
         Some(LocalFile {
-            state: state(hash, there.get(path), last.get(path))?,
-            bytes: *files.get(path)?,
+            state: compared(path)?,
+            bytes: *bytes,
             there: there.get(path).cloned(),
             path: path.clone(),
+            key: None,
         })
     });
+    let secret = keys.iter().filter_map(|(path, (bytes, what))| {
+        Some(LocalFile {
+            state: if others.is_none() {
+                LocalFileState::Refused
+            } else if here.contains_key(path) {
+                compared(path)?
+            } else {
+                LocalFileState::NotCompared
+            },
+            bytes: *bytes,
+            there: there.get(path).cloned(),
+            path: path.clone(),
+            key: Some((*what).to_owned()),
+        })
+    });
+    let files = differs.chain(secret).collect();
+    let is_not_here = |path: &String| {
+        let missing = |err: std::io::Error| err.kind() == ErrorKind::NotFound;
+        is_inside(path) && folder.join(path).symlink_metadata().is_err_and(missing)
+    };
+    let others = others.unwrap_or_default().into_iter();
     Ok(LocalFiles {
-        files: differs.collect(),
+        files,
+        only_there: others.filter(is_not_here).collect(),
         ..nothing
     })
 }
@@ -257,13 +297,30 @@ pub(crate) async fn answer(core: &Arc<Core>, from: DeviceId, asked: Compare) -> 
     if sent.len() > MOST || !sent.keys().all(|path| is_inside(path)) {
         return Answer::Refused("These files cannot be compared.".into());
     }
+    let folder = PathBuf::from(&project.path);
+    let others = match &asked.picked {
+        None => None,
+        Some(_) => match local(&folder).await {
+            Ok(local) => {
+                let all = local.files.into_keys().chain(local.keys.into_keys());
+                let others = all.filter(|path| !sent.contains_key(path));
+                Some(others.take(MOST).collect())
+            }
+            Err(err) => {
+                tracing::warn!("cannot tell a project's local files: {err:#}");
+                return Answer::Refused(format!("Its files on {called} could not be read."));
+            }
+        },
+    };
+    let picked = asked.picked.unwrap_or_default();
     let hashing = {
-        let (core, folder) = (core.clone(), PathBuf::from(&project.path));
+        let core = core.clone();
         let paths: Vec<String> = sent.keys().cloned().collect();
         tokio::task::spawn_blocking(move || {
             let inside = |path: &String| {
                 let file = folder.join(path);
-                never_sent(&file).is_none() && matches!(link_on_the_way(&folder, path), Ok(None))
+                (never_sent(&file).is_none() || picked.contains(path))
+                    && matches!(link_on_the_way(&folder, path), Ok(None))
             };
             hashes(&core, &folder, paths.into_iter().filter(inside))
         })
@@ -280,7 +337,13 @@ pub(crate) async fn answer(core: &Arc<Core>, from: DeviceId, asked: Compare) -> 
         .filter(|(path, hash)| sent.get(path) == Some(hash))
         .collect();
     keep_same(core, from, project.id, same).await;
-    Answer::Compared(there)
+    match others {
+        Some(others) => Answer::ComparedAll {
+            files: there,
+            others,
+        },
+        None => Answer::Compared(there),
+    }
 }
 
 #[cfg(test)]

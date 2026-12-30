@@ -16,7 +16,10 @@ use std::pin::pin;
 use std::time::Duration;
 
 use feresa_link::{LINK_VERSION, Stream, frame};
-use feresa_protocol::{DeviceFolders, DeviceKind, GithubRepo, MoveId, SessionId, ThreadId};
+use feresa_protocol::{
+    DefaultBranch, DefaultBranchState, DeviceFolders, DeviceKind, GithubRepo, MoveId, SessionId,
+    ThreadId,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -69,6 +72,13 @@ pub enum Ask {
     Room,
     /// What a project there has of some files that git does not carry.
     Compare(Compare),
+    /// How the default branch of a project there compares with `origin`'s.
+    DefaultBranch {
+        called: String,
+        project: ProjectMarks,
+        /// Bring it up to date first.
+        update: bool,
+    },
     /// What is in a folder there, or in the owner's Downloads.
     Folders {
         path: Option<String>,
@@ -101,6 +111,13 @@ pub enum Answer {
     },
     /// Of the files asked about, those that are there.
     Compared(Hashes),
+    /// As `Compared`, for a device that has said which keys were picked.
+    ComparedAll {
+        files: Hashes,
+        /// The files git does not carry that the device did not ask about.
+        others: Vec<String>,
+    },
+    DefaultBranch(DefaultBranch),
     /// The project is not there, and would go into this folder.
     NotThere {
         folder: String,
@@ -415,6 +432,17 @@ pub(crate) async fn read_reply(stream: &mut Stream, device: &str) -> io::Result<
                 *latest = latest.as_deref().map(one_line);
             }
             Answer::Cancelled { left } => *left = lines(left),
+            Answer::DefaultBranch(it) => {
+                it.branch = it.branch.as_deref().map(one_line);
+                it.remote = one_line(&it.remote);
+                if let DefaultBranchState::Unchecked { why }
+                | DefaultBranchState::Behind {
+                    held: Some(why), ..
+                } = &mut it.state
+                {
+                    *why = one_line(why);
+                }
+            }
             _ => {}
         }
     }
