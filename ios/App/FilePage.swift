@@ -69,12 +69,15 @@ private struct DiffView: View {
                 .padding(.init(top: 14, leading: 16, bottom: 4, trailing: 16))
                 if let diff {
                     if diff.hunks.isEmpty { words("There is no text to show.") }
-                    ForEach(Array(diff.hunks.enumerated()), id: \.offset) { _, hunk in
-                        Text("Line \(hunk.newStart)")
-                            .type(13)
-                            .foregroundStyle(Color.text3)
-                            .padding(.init(top: 14, leading: 16, bottom: 6, trailing: 16))
-                        ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in DiffRow(line: line) }
+                    ForEach(Array(rows(diff).enumerated()), id: \.offset) { _, row in
+                        switch row {
+                        case .place(let line):
+                            Text("Line \(line)")
+                                .type(13)
+                                .foregroundStyle(Color.text3)
+                                .padding(.init(top: 14, leading: 16, bottom: 6, trailing: 16))
+                        case .line(let line): DiffRow(line: line)
+                        }
                     }
                     if diff.cut { words("The rest is too long for the phone.") }
                 } else {
@@ -90,6 +93,15 @@ private struct DiffView: View {
                 trouble = error.localizedDescription
             }
         }
+    }
+
+    private enum Piece {
+        case place(UInt32)
+        case line(DiffLine)
+    }
+
+    private func rows(_ diff: Diff) -> [Piece] {
+        diff.hunks.flatMap { hunk in [.place(hunk.newStart)] + hunk.lines.map(Piece.line) }
     }
 
     private func words(_ text: String) -> some View {

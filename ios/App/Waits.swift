@@ -123,11 +123,11 @@ private struct WaitCard: View {
     @Environment(Model.self) private var model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
             Button { model.path.append(.chat(thread: ask.threadId)) } label: { WaitWords(ask: ask) }
                 .buttonStyle(SurfaceButton())
                 .accessibilityHint("Opens the chat")
-            Spacer(minLength: 0)
+            Spacer(minLength: 14)
             if case .permission = ask.kind {
                 PermissionButtons(ask: ask, withSession: false)
             } else if ask.hasOwnPage {

@@ -14,6 +14,7 @@ struct SessionRow: View {
 
     var body: some View {
         let line = session.words
+        let hasLine = line != nil || device != nil
         Button { model.path.append(.chat(thread: session.threadId)) } label: {
             HStack(spacing: 14) {
                 mark.frame(width: 34)
@@ -24,9 +25,10 @@ struct SessionRow: View {
                             .lineLimit(size.isAccessibilitySize ? 3 : 1)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
+                        if !hasLine, let pull = session.pull { PullBadge(pull: pull) }
                         Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3)
                     }
-                    if line != nil || device != nil || session.pull != nil {
+                    if hasLine {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             if let line { Text(line).lineLimit(size.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading) }
                             if let device { DeviceLabel(device: device).fixedSize() }
@@ -40,7 +42,7 @@ struct SessionRow: View {
             }
             .padding(.vertical, 11)
             .padding(.horizontal, 16)
-            .frame(minHeight: line == nil && session.pull == nil ? 54 : 66)
+            .frame(minHeight: hasLine ? 66 : 54)
             .overlay(alignment: .top) {
                 if !isFirst { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, Self.text) }
             }
@@ -66,6 +68,7 @@ private extension HomeSession {
         guard let line, line != "Working" else {
             return plan.map { "\($0.done) of \($0.steps) steps done" }
         }
+        if group == .quiet, line == "Finished" { return nil }
         if mark == .finished, line.hasPrefix("Finished: ") { return String(line.dropFirst(10)).leading }
         return line
     }

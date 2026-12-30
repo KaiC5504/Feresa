@@ -31,7 +31,7 @@ final class ChatCheck: XCTestCase {
                 let name = "\(way)-\(wait)"
                 var faults: [String] = []
                 for round in 1...rounds {
-                    row(name).tap()
+                    open(name)
                     usleep(UInt32(wait + 1_100) * 1000)
                     if let fault = try fault(name, round) { faults.append(fault) }
                     back()
@@ -49,7 +49,7 @@ final class ChatCheck: XCTestCase {
         try launch()
         var tops: [Int] = []
         for wait in [0, 150, 600] {
-            row("new-\(wait)").tap()
+            open("new-\(wait)")
             usleep(UInt32(wait + 1_500) * 1000)
             let start = lines("The last reply.").first
             tops.append(start.map { Int($0.at.minY) } ?? -1)
@@ -86,7 +86,7 @@ final class ChatCheck: XCTestCase {
     @MainActor
     func testOlderRowsDoNotMoveWhatIsRead() throws {
         try launch(olderWait: 3_000)
-        row("again-0").tap()
+        open("again-0")
         sleep(1)
         var moves: [String] = []
         for _ in 0..<2 {
@@ -107,7 +107,7 @@ final class ChatCheck: XCTestCase {
     @MainActor
     func testIsNotEmptyWhenTheAppComesBack() throws {
         try launch()
-        row("again-0").tap()
+        open("again-0")
         sleep(1)
         app.coordinate(withNormalizedOffset: .init(dx: 0.15, dy: 0.02)).tap()
         sleep(3)
@@ -129,7 +129,7 @@ final class ChatCheck: XCTestCase {
     @MainActor
     func testFollowsAReplyOnlyFromTheEnd() throws {
         try launch()
-        row("stream-0").tap()
+        open("stream-0")
         sleep(2)
         let first = newest()
         sleep(4)
@@ -155,7 +155,7 @@ final class ChatCheck: XCTestCase {
         let next = app.staticTexts["Claude reads this next"].firstMatch
         let waits = app.staticTexts["Waiting for its turn"].firstMatch
         func press(_ name: String) throws {
-            row(name).tap()
+            open(name)
             XCTAssert(waits.waitForExistence(timeout: 5), "\(name) has no message that waits")
             try picture("send-now-\(name)-before")
             send.tap()
@@ -166,7 +166,7 @@ final class ChatCheck: XCTestCase {
 
         try press("queued-0")
         back()
-        row("queued-0").tap()
+        open("queued-0")
         XCTAssert(next.waitForExistence(timeout: 5), "forgotten after a visit to Home")
         XCTAssertFalse(send.exists)
         sleep(5)
@@ -201,6 +201,21 @@ final class ChatCheck: XCTestCase {
     @MainActor
     private func row(_ name: String) -> XCUIElement {
         app.buttons.containing(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+    }
+
+    /// The bar stands over the end of Home and would take the tap.
+    @MainActor
+    private func open(_ name: String) {
+        let row = row(name)
+        let bar = app.descendants(matching: .any)["bar"].firstMatch
+        func drag(_ from: Double, _ to: Double) {
+            app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: from)).press(
+                forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: to)),
+                withVelocity: 900, thenHoldForDuration: 0.2)
+        }
+        for _ in 0..<30 where row.frame.maxY > bar.frame.minY - 20 { drag(0.75, 0.4) }
+        for _ in 0..<30 where row.frame.minY < 140 { drag(0.4, 0.75) }
+        row.tap()
     }
 
     @MainActor

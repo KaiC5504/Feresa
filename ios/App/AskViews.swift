@@ -194,16 +194,16 @@ private struct QuestionForm: View {
                 VStack(alignment: .leading, spacing: 6) {
                     UnsentLine(ask: ask)
                     HStack(spacing: 10) {
-                        if at > 0 { Button("Back") { go(to: at - 1) }.buttonStyle(PillButton()) }
+                        if at > 0 { Button("Back") { go(to: at - 1) }.buttonStyle(WideButton()) }
                         if at < prompts.count - 1 {
                             Button("Next") { go(to: at + 1) }
-                                .buttonStyle(PillButton(main: true))
+                                .buttonStyle(WideButton(white: true))
                                 .disabled(answers[at].isEmpty)
                         } else {
                             Button(prompts.count > 1 ? "Send answers" : "Send answer") {
                                 Task { await model.answer(ask, .question(answers: answers)) }
                             }
-                            .buttonStyle(PillButton(main: true))
+                            .buttonStyle(WideButton(white: true))
                             .disabled(model.isAway(ask.threadId) || answers.contains(where: \.isEmpty))
                         }
                     }
@@ -349,9 +349,9 @@ private struct PlanForm: View {
                             let words = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
                             send(.plan(approve: false, feedback: words.isEmpty ? nil : words))
                         }
-                        .buttonStyle(PillButton())
+                        .buttonStyle(WideButton())
                         Button("Approve") { send(.plan(approve: true, feedback: nil)) }
-                            .buttonStyle(PillButton(main: true))
+                            .buttonStyle(WideButton(white: true))
                     }
                 }
                 .disabled(model.isAway(ask.threadId))

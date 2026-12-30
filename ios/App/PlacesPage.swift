@@ -24,6 +24,19 @@ struct PlacesPage: View {
         }
         .background(alignment: .top) { Sky().ignoresSafeArea(edges: .top) }
         .background { Color.page.ignoresSafeArea() }
+        .overlay {
+            // What scrolls melts away behind the bar.
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                LinearGradient(
+                    stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page, location: 0.72)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(height: 150)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
         .overlay { row }
         .knowsKeyboard($typing)
         .toolbar(.hidden, for: .navigationBar)
@@ -59,15 +72,6 @@ struct PlacesPage: View {
         .padding(.bottom, bar.edge)
         .opacity(typing ? 0 : 1)
         .accessibilityHidden(typing)
-        .background(alignment: .bottom) {
-            LinearGradient(
-                stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page, location: 0.72)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .frame(height: 130)
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-        }
         .frame(maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(.keyboard)
     }

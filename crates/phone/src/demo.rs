@@ -1026,7 +1026,10 @@ fn steps(id: &str, at_ms: i64, steps: &[(&str, Option<&str>, StepState)]) -> Row
                 detail: detail.map(Into::into),
                 state: *state,
                 thought: false,
-                kind: kind_of(title),
+                kind: match state {
+                    StepState::Background => StepKind::Agent,
+                    _ => kind_of(title),
+                },
             })
             .collect(),
     };
