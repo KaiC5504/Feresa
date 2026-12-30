@@ -11,8 +11,6 @@ use super::{text, tool};
 use crate::store::now_ms;
 
 pub const NAME: &str = "phone_log";
-/// Short, as Claude Code cuts a server's instructions off after 2048 characters.
-pub const LINE: &str = "- iPhone app problems: phone_log.\n";
 const LIMIT: u32 = 200;
 
 #[derive(Default, Deserialize)]

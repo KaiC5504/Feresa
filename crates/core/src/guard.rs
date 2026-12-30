@@ -9,6 +9,7 @@ mod instead;
 mod merge;
 mod on_mac;
 mod reader;
+mod servers;
 mod strangers;
 
 use std::cell::{Cell, RefCell};
@@ -29,6 +30,7 @@ use instead::Instead;
 use merge::Merges;
 pub(crate) use reader::Added;
 use reader::Reader;
+pub(crate) use servers::commands_in;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Whose {

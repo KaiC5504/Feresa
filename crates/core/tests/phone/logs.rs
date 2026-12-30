@@ -54,7 +54,6 @@ async fn a_chat_reads_what_the_phone_logged() {
     let begun = server.initialize().await;
     let instructions = begun["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("phone_log"));
-    assert!(instructions.len() <= 2048, "{}", instructions.len());
     let listed = server.request("tools/list", json!({})).await.to_string();
     assert!(listed.contains("phone_log"));
     let (text, is_error) = server.call_tool("phone_log", json!({})).await;

@@ -37,16 +37,21 @@ const BEFORE_WORK: &str = "before-work";
 const BEFORE_WEB: &str = "before-web";
 const AFTER_TOOL: &str = "after-tool";
 const AFTER_FAILURE: &str = "after-failure";
+const BEFORE_OTHER: &str = "before-other";
 const AGENT_START: &str = "agent-start";
 /// The tools that can start something heavy, and those that move the chat to another folder.
 const AFTER_TOOLS: &str = "Bash|PowerShell|Agent|Task|EnterWorktree|ExitWorktree";
 const WORK_TOOLS: &str = "Edit|MultiEdit|Write|NotebookEdit|Agent|Task|EnterWorktree";
+/// The tools of other servers whose names say that they may run a command.
+const OTHER_TOOLS: &str =
+    "mcp__(?!feresa__).*([Cc]ommand|[Ss]hell|[Bb]ash|[Tt]erminal|[Ee]xec|[Ss]equence).*";
 
 pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
     match callback_id {
         BEFORE_SHELL => Some(HookPoint::BeforeShell),
         BEFORE_WORK => Some(HookPoint::BeforeWork),
         BEFORE_WEB => Some(HookPoint::BeforeWeb),
+        BEFORE_OTHER => Some(HookPoint::BeforeOther),
         AFTER_TOOL => Some(HookPoint::AfterTool),
         AFTER_FAILURE => Some(HookPoint::AfterFailure),
         AGENT_START => Some(HookPoint::AgentStart),
@@ -57,7 +62,10 @@ pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
 /// The response to a hook request. A call that has run can no longer be refused.
 pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
     let event = match point {
-        HookPoint::BeforeShell | HookPoint::BeforeWork | HookPoint::BeforeWeb => "PreToolUse",
+        HookPoint::BeforeShell
+        | HookPoint::BeforeWork
+        | HookPoint::BeforeWeb
+        | HookPoint::BeforeOther => "PreToolUse",
         HookPoint::AfterTool => "PostToolUse",
         HookPoint::AfterFailure => "PostToolUseFailure",
         HookPoint::AgentStart => "SubagentStart",
@@ -143,6 +151,10 @@ pub fn initialize() -> Value {
             }, {
                 "matcher": "WebFetch",
                 "hookCallbackIds": [BEFORE_WEB],
+                "timeout": 30,
+            }, {
+                "matcher": OTHER_TOOLS,
+                "hookCallbackIds": [BEFORE_OTHER],
                 "timeout": 30,
             }],
             "PostToolUse": [{
