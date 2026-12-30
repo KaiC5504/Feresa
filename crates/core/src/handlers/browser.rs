@@ -1,3 +1,5 @@
+use std::future::ready;
+
 use feresa_protocol::{
     AppUse, BrowserAddDownload, BrowserAnswer, BrowserAnswerParams, BrowserBookmarks,
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserLooked, BrowserPicture, BrowserServe,
@@ -72,15 +74,16 @@ pub(super) fn register(router: &mut Router) {
         ctx.core.browser.answer(ctx.conn.id(), id, answer);
         Ok(Empty {})
     });
-    router.on::<BrowserLooked, _, _>(async |ctx, looked| {
+    // Both are taken in the order they came, which holds only for what is done before the future.
+    router.on::<BrowserLooked, _, _>(|ctx, looked| {
         let (browser, conn, id) = (&ctx.core.browser, ctx.conn.id(), looked.id);
         browser.looked(conn, id, Looked::Pages(looked));
-        Ok(Empty {})
+        ready(Ok(Empty {}))
     });
-    router.on::<BrowserPicture, _, _>(async |ctx, picture| {
+    router.on::<BrowserPicture, _, _>(|ctx, picture| {
         let (browser, conn, id) = (&ctx.core.browser, ctx.conn.id(), picture.id);
         browser.looked(conn, id, Looked::Picture(picture));
-        Ok(Empty {})
+        ready(Ok(Empty {}))
     });
     router.on::<SimulatorUse, _, _>(async |ctx, params| {
         browser_use::run_simulator(&ctx.core, params).await

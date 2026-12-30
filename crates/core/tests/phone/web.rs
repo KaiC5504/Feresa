@@ -136,6 +136,16 @@ async fn the_pages_come_first_and_then_one_picture_at_a_time() {
     let (_, number, data) = picture(&mut link).await;
     assert_eq!((number, data.as_str()), (2, "third"));
 
+    // The window sends nothing more of a page until it hears of the last picture.
+    let page_id = "a".into();
+    link.ask(Request::PictureSeen { page_id, number }).await;
+    draws(&mut lab.window, id, "b", "not shown").await;
+    let over = lab
+        .window
+        .event::<OnPageSeen>(|seen| seen.page == "b")
+        .await;
+    assert_eq!(over.id, id);
+
     link.ask(Request::Look { at: None }).await;
     lab.window
         .event::<OnPageLookOver>(|over| over.id == id)
