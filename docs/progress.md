@@ -222,7 +222,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 
 1. **The owner's hand checks**, where not done yet.
    - The PC and the laptop on the home Wi-Fi (§20): pair them, with the firewall question; move a scratch project with real Claude Code; shut the PC down once the card says so, and see the laptop carry on; move it back. While connected, look at the core's UDP traffic (Resource Monitor, Network): every remote address must be on the local network. If the Wi-Fi keeps the two apart, the relay on the VPS is next.
-   - The first version sent to the laptop (§14): its line on the Devices page while it is sent and while it waits, that it goes in there by itself, and once more with the laptop off when it is staged.
+   - The first version sent to the laptop (§14): its tile and box on the Devices page while it is sent and while it waits, that it goes in there by itself, and once more with the laptop off when it is staged.
    - Files sent to the laptop from the Devices page (§26): a project's `.env`, changed here and then on both, with the old one in the laptop's Recycle Bin, and a large file to a folder there with Cancel in the middle. Both devices need the update first.
    - The Screen tab (§27): its sound in the tab; "Save a picture"; the clipboard both ways, and a password copied from a password manager, which must stay here; Claude opening and using the screen; the tab once more after the laptop slept, and after unpairing.
    - A build sent to the laptop, with the strip over the message box: its load, the count, Stop, and the Wi-Fi turned off in the middle (§21). Both devices need the update first.

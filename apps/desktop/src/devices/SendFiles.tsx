@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
 import { ChatIcon } from "../chat/icons";
+import { count } from "../flows/losses";
 import { shownSize } from "../picker/listing";
 import { pick } from "../picker/request";
 import type { Device } from "../protocol/Device";
@@ -21,7 +22,7 @@ import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { foldersDisk } from "./foldersDisk";
-import { amountWords, canCancel, fileWords, filesWords, megabytes, onTheWay, settledWords, staysWords } from "./words";
+import { amountWords, canCancel, fileWords, filesWords, isUpToDate, megabytes, onTheWay, partOf, settledWords, staysWords } from "./words";
 import "../picker/FilePicker.css";
 import "./devices.css";
 
@@ -99,9 +100,17 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
       if (paths.length > 0) await send({ type: "folder", path: folder() }, paths.map((path) => ({ path })));
     });
 
+  const comparing = () => props.projects.filter((project) => found()[project.id] === undefined).length;
+  const settled = () => props.projects.filter((project) => found()[project.id] !== undefined && isUpToDate(found()[project.id]!));
+  const shown = () => props.projects.filter((project) => found()[project.id] !== undefined && !settled().includes(project));
+  const rest = () => {
+    if (comparing() > 0) return `Comparing ${count(comparing(), "project")}…`;
+    return settled().length === 0 ? "" : `${count(settled().length, "project")} up to date`;
+  };
+
   return (
     <div class="device-send" role="group" aria-label={`Send files to ${props.device.name}`}>
-      <For each={props.projects}>
+      <For each={shown()}>
         {(project) => {
           const listId = createUniqueId();
           const local = () => found()[project.id];
@@ -118,7 +127,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
                       {project.name}
                     </span>
                     <span class="send-about ui-cut" data-truncate>
-                      {local() === undefined ? "Comparing…" : settledWords(local()!, props.device.name)}
+                      {settledWords(local()!)}
                     </span>
                     <Show when={local()?.missing_project}>
                       <Button
@@ -205,11 +214,14 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
           );
         }}
       </For>
+      <p class="send-rest" role="status">
+        {rest()}
+      </p>
       <Show when={props.canPick}>
         <div class="send-row ui-row">
-          <span class="send-name send-other ui-cut ui-grow">Anything else on this PC, to any folder there</span>
-          <Button kind="ghost" size="sm" disabled={opening() || onTheWay(props.device.files)} onClick={() => void sendOthers()}>
-            {opening() ? "Opening…" : "Other files…"}
+          <span class="send-name ui-cut ui-grow">Other files</span>
+          <Button size="sm" label="Choose other files" disabled={opening() || onTheWay(props.device.files)} onClick={() => void sendOthers()}>
+            {opening() ? "Opening…" : "Choose…"}
           </Button>
         </div>
       </Show>
@@ -252,14 +264,8 @@ function MissingOffer(props: { name: string; missing: MissingProject; busy: bool
   );
 }
 
-/** How much of what goes to a device is there, while it is on its way. */
 export function SentBar(props: { state: DeviceUpdateState | FilesSentState }) {
-  const part = () => {
-    const at = props.state;
-    if (at.type === "placing") return 100;
-    if (at.type !== "sending") return undefined;
-    return at.total === 0 ? 0 : (at.sent / at.total) * 100;
-  };
+  const part = () => partOf(props.state);
   return (
     <Show when={part() !== undefined}>
       <span class="device-update-bar" aria-hidden="true">

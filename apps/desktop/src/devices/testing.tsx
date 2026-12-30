@@ -55,6 +55,18 @@ export const box = () => document.querySelector<HTMLTextAreaElement>(".composer-
 export const row = (view: ReturnType<typeof render>, name: RegExp) => view.getByRole("option", { name });
 export const SHUT_DOWN = /You can shut this PC down/;
 
+/** What each tile of the Devices page says. */
+export const tiles = () => [...document.querySelectorAll(".device-tile")].map((tile) => tile.textContent);
+/** Opens what is behind a device's tile. */
+export async function openDevice(name: string) {
+  const all = [...document.querySelectorAll<HTMLElement>(".device-tile")];
+  const tile = all.find((it) => it.querySelector(".device-name")!.textContent === name)!;
+  tile.focus();
+  fireEvent.click(tile);
+  await settle();
+  await settle();
+}
+
 export async function menuOf(view: ReturnType<typeof render>, name: RegExp) {
   fireEvent.contextMenu(row(view, name), { clientX: 5, clientY: 5 });
   await settle();

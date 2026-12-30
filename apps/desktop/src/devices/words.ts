@@ -1,7 +1,9 @@
 import { count } from "../flows/losses";
 import type { AtWork } from "../protocol/AtWork";
 import type { DeviceUpdate } from "../protocol/DeviceUpdate";
+import type { DeviceUpdateState } from "../protocol/DeviceUpdateState";
 import type { FilesSent } from "../protocol/FilesSent";
+import type { FilesSentState } from "../protocol/FilesSentState";
 import type { LocalFile } from "../protocol/LocalFile";
 import type { LocalFiles } from "../protocol/LocalFiles";
 import type { LocalFileState } from "../protocol/LocalFileState";
@@ -55,6 +57,24 @@ export function updateWords({ built_ms, state }: DeviceUpdate, now = Date.now())
   }
 }
 
+/** How much of what goes to a device is there, in percent, while it is on its way. */
+export function partOf(state: DeviceUpdateState | FilesSentState): number | undefined {
+  if (state.type === "placing") return 100;
+  if (state.type !== "sending") return undefined;
+  return state.total === 0 ? 0 : (state.sent / state.total) * 100;
+}
+
+/** What goes on with a device, in a word for its tile. */
+export type Doing = { text: string; part?: number; failed?: boolean };
+
+export function doing(files?: FilesSent, update?: DeviceUpdate): Doing | undefined {
+  if (files !== undefined && onTheWay(files)) return { text: "Sending", part: partOf(files.state) ?? 0 };
+  if (update?.state.type === "sending") return { text: "Updating", part: partOf(update.state) };
+  if (files?.state.type === "failed") return { text: "Files not sent", failed: true };
+  if (update?.state.type === "failed") return { text: "Update not sent", failed: true };
+  return undefined;
+}
+
 const FILE_STATES: Record<LocalFileState, string> = {
   new: "Not there yet",
   newer: "Newer here",
@@ -92,11 +112,15 @@ export function staysWords({ folders, left_out }: LocalFiles): string[] {
   ];
 }
 
-/** What a project says when none of its files need sending. */
-export function settledWords({ problem, missing_project, left_out }: LocalFiles, device: string): string {
+/** Whether a project has nothing to send and nothing to say. */
+export const isUpToDate = ({ files, problem, missing_project, left_out }: LocalFiles) =>
+  files.length === 0 && problem === undefined && missing_project === undefined && left_out.length === 0;
+
+/** What a project says when none of its files can be sent, but it is not up to date either. */
+export function settledWords({ problem, missing_project, left_out }: LocalFiles): string {
   if (problem !== undefined) return problem;
-  if (missing_project !== undefined) return `${device} does not have this project.`;
-  return left_out.length === 0 ? "Up to date" : `Nothing to send. ${staysWords({ files: [], folders: [], left_out })[0]}`;
+  if (missing_project !== undefined) return "Not there yet";
+  return `Nothing to send. ${staysWords({ files: [], folders: [], left_out })[0]}`;
 }
 
 export const onTheWay = (files: FilesSent | undefined) =>
