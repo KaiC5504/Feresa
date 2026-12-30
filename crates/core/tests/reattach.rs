@@ -636,14 +636,11 @@ async fn reattach_goes_on_counting_the_calls_without_a_list_of_steps() {
     .await
     .unwrap();
     b.until(&mut chat, idle).await;
-    let held = |item: &Item| match &item.body {
-        ItemBody::ToolStep(step) => match &step.result {
-            Some(ToolResult::Error { message }) => message.contains("has no list for it yet"),
-            _ => false,
-        },
+    let reminded = |item: &Item| match &item.body {
+        ItemBody::AssistantText { text, .. } => text.contains("has no list for it yet"),
         _ => false,
     };
-    assert!(chat.items.iter().any(held), "{:?}", chat.items);
+    assert!(chat.items.iter().any(reminded), "{:?}", chat.items);
     lab.finish(second).await;
 }
 
