@@ -184,7 +184,6 @@ final class ChatCheck: XCTestCase {
         XCTAssert(send.waitForExistence(timeout: 10), "a message its agent left unread can't be sent again")
         send.tap()
         XCTAssert(next.waitForExistence(timeout: 2), "the second press did nothing")
-        print("CHATS Send now showed at once, and came back when refused or left unread")
     }
 
     @MainActor
