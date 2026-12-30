@@ -55,6 +55,8 @@ enum Page: Hashable {
     var waiting: [String: [WaitingMessage]] = [:]
     /// Why the last thing asked of a chat did not work.
     var chatTrouble: [String: String] = [:]
+    /// Queued messages the agent was handed by Send now and has yet to read, by chat.
+    var sentNow: [String: Set<String>] = [:]
     @ObservationIgnored var rewinds: [String: PutBack] = [:]
     /// The picture that is open large.
     var shownPicture: PictureLink?
@@ -185,6 +187,7 @@ enum Page: Hashable {
         startOptions = [:]
         waiting = [:]
         chatTrouble = [:]
+        sentNow = [:]
         shownPicture = nil
         pictures.removeAllObjects()
         path = []
@@ -216,7 +219,7 @@ enum Page: Hashable {
         guard let phone else { return nil }
         readWaiting(thread)
         do {
-            chats[thread] = try await phone.openChat(threadId: thread)
+            take(try await phone.openChat(threadId: thread))
             return nil
         } catch PhoneError.OutOfReach {
             // The library opens it when the PC is back, and the page says so by itself.
@@ -388,15 +391,21 @@ enum Page: Hashable {
         if others { Task { await sendPush() } }
     }
 
+    private func take(_ page: ChatPage) {
+        settleSentNow(page, after: chats[page.threadId])
+        chats[page.threadId] = page
+    }
+
     fileprivate func chatChanged(_ page: ChatPage) {
         guard shows(page.threadId) else { return }
-        chats[page.threadId] = page
+        take(page)
         settleRewind(page)
         readWaiting(page.threadId)
     }
 
     fileprivate func chatGone(_ thread: String) {
         chats[thread] = nil
+        sentNow[thread] = nil
         path.removeAll { $0.isAbout(thread) }
     }
 
@@ -466,7 +475,7 @@ enum Page: Hashable {
 
     #if DEBUG
     @ObservationIgnored private(set) var demo: Demo?
-    @ObservationIgnored private var lateChats: LateChats?
+    @ObservationIgnored private(set) var lateChats: LateChats?
 
     func showLateChats() {
         lateChats = LateChats()
@@ -475,12 +484,13 @@ enum Page: Hashable {
     }
 
     private func open(_ thread: String, in late: LateChats) async -> String? {
-        chats[thread] = await late.open(thread) { grown in
+        let page = await late.open(thread) { grown in
             guard self.shows(thread), var page = self.chats[thread], let last = grown.rows.last else { return }
             if grown.rows.count > 1 { return self.chatChanged(grown) }
             page.rows[page.rows.count - 1] = last
             self.chatChanged(page)
         }
+        take(page)
         // The PC has the chat read by now and says so, which Home takes in with an animation.
         homeChanged(LateChats.home(read: [thread]))
         return nil

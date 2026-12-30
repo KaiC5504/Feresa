@@ -23,6 +23,9 @@ import SwiftUI
         case short
         /// As `saved`, ending in an answer the owner has not read, much taller than the screen.
         case new
+        /// As `late`, with a message behind the turn under way. The PC takes a Send now of it, or refuses it at
+        /// 150, or loses the agent right after at 600.
+        case queued
     }
 
     static let total = 500
@@ -31,6 +34,7 @@ import SwiftUI
     static let olderWait = UserDefaults.standard.object(forKey: "OlderWait") as? String ?? "80"
 
     @ObservationIgnored private var stream: Task<Void, Never>?
+    @ObservationIgnored private var changed: ((ChatPage) -> Void)?
     @ObservationIgnored private var timed: String?
 
     static func home(read: Set<String> = []) -> HomeView {
@@ -70,7 +74,7 @@ import SwiftUI
         return switch parts(thread).way {
         case .saved, .busy, .new: made(thread, 270..<470)
         case .same: made(thread, 300..<Self.total)
-        case .late, .stream, .tall, .again, .short: nil
+        case .late, .stream, .tall, .again, .short, .queued: nil
         }
     }
 
@@ -88,6 +92,8 @@ import SwiftUI
                 worked: Worked(ms: 5_000, sinceMs: nil, outcome: .completed))
             page.read = ReadMark(toMs: Int64(Self.total - 2), after: [])
         }
+        if way == .queued { page = withQueued(page) }
+        self.changed = changed
         time("the PC's page")
         stream?.cancel()
         if way == .again {
@@ -108,6 +114,29 @@ import SwiftUI
                 }
             }
         }
+        return page
+    }
+
+    /// Slow to answer, so that what shows before it is the app's own doing.
+    func sendNow(_ thread: String) async throws {
+        try await Task.sleep(for: .seconds(4))
+        let wait = parts(thread).wait
+        if wait == 150 { throw PhoneError.Failed(message: "Claude is still starting. Try again in a moment.") }
+        guard wait == 600 else { return }
+        try await Task.sleep(for: .seconds(2))
+        var page = withQueued(made(thread, (Self.total - Self.page)..<Self.total))
+        changed?(page)
+        page.about?.starting = true
+        changed?(page)
+    }
+
+    private func withQueued(_ page: ChatPage) -> ChatPage {
+        var page = page
+        let text = "Also write a line for the changelog"
+        page.rows.append(Row(
+            id: "queued", atMs: Int64(Self.total), title: text,
+            body: .you(text: text, pictures: 0, pictureIds: [], files: [], queued: true, worked: nil)))
+        page.about = demo(scene: "working").chat.about
         return page
     }
 
