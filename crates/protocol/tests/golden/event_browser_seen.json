@@ -1,0 +1,7 @@
+{
+  "event": "browser.seen",
+  "data": {
+    "id": 7,
+    "page": "p1"
+  }
+}

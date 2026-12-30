@@ -68,6 +68,9 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   const { change, goOn, inTurn } = works;
   const [picture, setPicture] = createSignal<{ page: string; src: string }>();
   const lastUsed = new Map<string, string>(carry("pages used last", (): [string, string][] => [...lastUsed]));
+  /** By session, whoever used it. */
+  const [usedLast, setUsedLast] = createSignal<Record<string, string>>(carry("pages used last here", (): Record<string, string> => usedLast()) ?? {});
+  const useLast = (session: string, page: string) => setUsedLast((all) => (all[session] === page ? all : { ...all, [session]: page }));
 
   function find(task: PageTask, thread: string, session: string): string {
     const open = state.pagesOf(session).filter(({ url }) => url !== "");
@@ -101,6 +104,7 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
     goOn(ask);
     return inTurn(page, ask, async () => {
       lastUsed.set(thread, page);
+      useLast(session, page);
       works.use(page, thread, session, doingIn(task));
       if (address === undefined) await pages.wake(page);
       else await pages.load(page, address);
@@ -152,6 +156,10 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
     previewed,
     picture: () => picture()?.src,
     watch,
+    usedLast: (session: string): string | undefined => usedLast()[session],
+    useLast,
+    /** From the phone: the keyboard of the PC stays where it is. */
+    takeOverAfar: works.forOwner.takeOver,
     takeOver(page: string) {
       works.forOwner.takeOver(page);
       pages.focusFront();

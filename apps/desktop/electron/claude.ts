@@ -25,6 +25,8 @@ export class Claude {
   /** The one page the interface wants pictures of. */
   private pictured: string | undefined;
   readonly focus: Focus;
+  /** Hears where Claude points in a page. */
+  pointed: (page: OpenPage, at: { x: number; y: number }) => void = () => {};
 
   constructor(
     readonly shell: Shell,
@@ -56,11 +58,9 @@ export class Claude {
     if (page.claude) return;
     page.claude = true;
     page.wake();
-    const { contents, cdp } = page;
     workOf(page).kept.turnOn(true);
     this.listen(page);
-    contents.setBackgroundThrottling(false);
-    cdp.tell("Emulation.setFocusEmulationEnabled", { enabled: true });
+    page.staysLive("claude", true);
     this.tools.setMouse(page.id);
     page.tell();
     this.picture(page.id);
@@ -88,10 +88,9 @@ export class Claude {
     page.work.release = () => {
       kept.turnOn(false);
       if (!contents.isDestroyed()) {
-        contents.setBackgroundThrottling(true);
         cdp.tell("Page.stopScreencast");
         cdp.tell("Page.setInterceptFileChooserDialog", { enabled: false });
-        cdp.tell("Emulation.setFocusEmulationEnabled", { enabled: false });
+        page.staysLive("claude", false);
       }
       for (const end of ends) end();
       life.end();

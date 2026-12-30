@@ -1,0 +1,127 @@
+[?25l[8;40;250t[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[H[?25h]133;A;4de9a871f18fd5a870053999;1798643268312;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\000000000000\.tmpAXKfiI> ]133;B;4de9a871f18fd5a870053999;1798643268401;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[?25l[93mecho [37mone; [93mcmd [37m/c exit [97m3
+[?25h[m]133;C;4de9a871f18fd5a870053999;1798643268497;ZWNobyBvbmU7IGNtZCAvYyBleGl0IDM=one
+]133;A;4de9a871f18fd5a870053999;1798643268589;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\000000000000\.tmpAXKfiI> ]133;D;3;4de9a871f18fd5a870053999;1798643268594;]133;B;4de9a871f18fd5a870053999;1798643268595;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[93mGet-Item [37mnothere
+]133;C;4de9a871f18fd5a870053999;1798643268616;R2V0LUl0ZW0gbm90aGVyZQ==[m[31m[1mGet-Item: Cannot find path 'C:\Users\User\AppData\Local\Temp\feresa-sessions\000000000000\.tmpAXKfiI\nothere' because it does not exist.
+[m]133;A;4de9a871f18fd5a870053999;1798643268745;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\000000000000\.tmpAXKfiI> ]133;D;1;4de9a871f18fd5a870053999;1798643268751;]133;B;4de9a871f18fd5a870053999;1798643268752;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[93mcmd [37m/c [36m'exit 3'[37m; [93mGet-Item [37mnoth[?25l[m[93m[10;18Hcmd [37m/c [36m'exit 3'[37m; [93mGet-Item [37mnothere
+[?25h]133;C;4de9a871f18fd5a870053999;1798643268780;Y21kIC9jICdleGl0IDMnOyBHZXQtSXRlbSBub3RoZXJl[m[31m[1mGet-Item: Cannot find path 'C:\Users\User\AppData\Local\Temp\feresa-sessions\000000000000\.tmpAXKfiI\nothere' because it does not exist.
+[m]133;A;4de9a871f18fd5a870053999;1798643268856;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\000000000000\.tmpAXKfiI> ]133;D;1;4de9a871f18fd5a870053999;1798643268859;]133;B;4de9a871f18fd5a870053999;1798643268859;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[93mcmd [37m/c exit [97m3[20X
+]133;C;4de9a871f18fd5a870053999;1798643268882;Y21kIC9jIGV4aXQgMw==[m]133;A;4de9a871f18fd5a870053999;1798643268928;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\000000000000\.tmpAXKfiI> ]133;D;3;4de9a871f18fd5a870053999;1798643268929;]133;B;4de9a871f18fd5a870053999;1798643268930;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[?25l[97m1[2m[3m..3 | % { Write-Host -NoNewline "`rstep $_"; Start-Sleep -m 50 }; ''[17;19H[?25h[m[97m1[90m..[97m3 [37m| [93m% [37m{ [93mWrite-Host [90m-NoNewline [36m"`rstep [92m$_[36m"[37m; [93mStart-Sleep [90m-m [97m50 [37m}; [36m''
+]133;C;4de9a871f18fd5a870053999;1798643268975;MS4uMyB8ICUgeyBXcml0ZS1Ib3N0IC1Ob05ld2xpbmUgImByc3RlcCAkXyI7IFN0YXJ0LVNsZWVwIC1tIDUwIH07ICcn[mstep 1step 2step 3
+]133;A;4de9a871f18fd5a870053999;1798643269173;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\00000000
+[19;60H00000\.tmpAXKfiI>[1C]133;D;0;4de9a871f18fd5a870053999;1798643269174;]133;B;4de9a871f18fd5a870053999;1798643269175;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[93mW[97m[2m[3mrite-Host -ForegroundColor Red ('x' * 200)[20;19H[m[93mWrite-Host [90m-ForegroundColor [37mRed ([36m'x' [90m* [97m200[37m)[?25l[m
+[93m[19;18HWrite-Host [90m-ForegroundColor [37mRed ([36m'x' [90m* [97m200[37m); [36m'y' [90m* [97m60[37m; [36m'é中�[K[43C[m[93m[19;18HWrite-Host [90m-ForegroundColor [37mRed ([36m'x' [90m* [97m200[37m); [36m'y' [90m* [97m60[37m; [36m'é中😀'[?25h[m
+]133;C;4de9a871f18fd5a870053999;1798643269219;V3JpdGUtSG9zdCAtRm9yZWdyb3VuZENvbG9yIFJlZCAoJ3gnICogMjAwKTsgJ3knICogNjA7ICfDqeS4rfCfmIAn[38;5;9mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[m
+[38;5;9m[19;60Hxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[m
+[38;5;9m[19;60Hxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[m
+[38;5;9m[19;60Hxxxxxxxxxxxxxxxxxxxxx[m
+yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy[20;1H
+é中😀
+]133;A;4de9a871f18fd5a870053999;1798643269247;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\00000000
+[19;60H00000\.tmpAXKfiI>[1C]133;D;0;4de9a871f18fd5a870053999;1798643269248;]133;B;4de9a871f18fd5a870053999;1798643269249;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[92mif [37m([97m1[37m) {[?25l[m
+[37m>> [36m'a'[K[54C[m
+[37m>> }[?25h[m
+]133;C;4de9a871f18fd5a870053999;1798643269281;aWYgKDEpIHsKJ2EnCn0=a
+]133;A;4de9a871f18fd5a870053999;1798643269287;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\00000000
+[19;60H00000\.tmpAXKfiI>[1C]133;D;0;4de9a871f18fd5a870053999;1798643269288;]133;B;4de9a871f18fd5a870053999;1798643269288;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[97m1[2m[3m..3 | % { Write-Host -NoNewline "`rstep $_[?25l[m
+[97m[19;18H1[90m..[97m30                                      [m
+[?25h]133;C;4de9a871f18fd5a870053999;1798643269301;MS4uMzA=1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+]133;A;4de9a871f18fd5a870053999;1798643269325;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\00000000
+[19;60H00000\.tmpAXKfiI>[1C]133;D;0;4de9a871f18fd5a870053999;1798643269326;]133;B;4de9a871f18fd5a870053999;1798643269326;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[36m'open http://localhost:5173/ now'[37m; [93mWrite-Ho[?25l[m
+[36m[19;18H'open http://localhost:5173/ now'[37m; [93mWrite-Host [90m-NoNewline [36m'no[K[43C[m[36m[19;18H'open http://localhost:5173/ now'[37m; [93mWrite-Host [90m-NoNewline [36m'no end'[?25h[m
+]133;C;4de9a871f18fd5a870053999;1798643269362;J29wZW4gaHR0cDovL2xvY2FsaG9zdDo1MTczLyBub3cnOyBXcml0ZS1Ib3N0IC1Ob05ld2xpbmUgJ25vIGVuZCc=open http://localhost:5173/ now
+no end
+]133;A;4de9a871f18fd5a870053999;1798643269383;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\00000000
+[19;60H00000\.tmpAXKfiI>[1C]133;D;0;4de9a871f18fd5a870053999;1798643269384;]133;B;4de9a871f18fd5a870053999;1798643269384;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[93mcls[10X[m
+]133;C;4de9a871f18fd5a870053999;1798643269394;Y2xz[?25l[H[?25h[?25l[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[93m
+[K[m
+[K
+[K
+[K
+[K
+[K[H[?25h[?25l[3J[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[H[?25h]133;A;4de9a871f18fd5a870053999;1798643269409;PS C:\Users\User\AppData\Local\Temp\feresa-sessions\000000000000\.tmpAXKfiI> ]133;D;0;4de9a871f18fd5a870053999;1798643269410;]133;B;4de9a871f18fd5a870053999;1798643269411;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[?25l[93mf[97m[2m[3munction prompt { 'new> ' }[2;19H[?25h[m[92mfunction [37mprompt { [36m"new [92m$? $LASTEXITCODE[36m> " [37m}
+]133;C;4de9a871f18fd5a870053999;1798643269451;ZnVuY3Rpb24gcHJvbXB0IHsgIm5ldyAkPyAkTEFTVEVYSVRDT0RFPiAiIH0=[mnew True 3> ]133;D;0;4de9a871f18fd5a870053999;1798643269474;]133;B;4de9a871f18fd5a870053999;1798643269475;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[93mcmd [37m/c exit [97m5
+]133;C;4de9a871f18fd5a870053999;1798643269496;Y21kIC9jIGV4aXQgNQ==[m]133;A;4de9a871f18fd5a870053999;1798643269552;new False 5> ]133;D;5;4de9a871f18fd5a870053999;1798643269553;]133;B;4de9a871f18fd5a870053999;1798643269554;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[36m'last' [37m; [92m$?[K[m
+[18X]133;C;4de9a871f18fd5a870053999;1798643269574;J2xhc3QnIDsgJD8=last
+True
+]133;A;4de9a871f18fd5a870053999;1798643269578;new True 5> ]133;D;0;4de9a871f18fd5a870053999;1798643269579;]133;B;4de9a871f18fd5a870053999;1798643269580;QzpcVXNlcnNcVXNlclxBcHBEYXRhXExvY2FsXFRlbXBcZmVyZXNhLXNlc3Npb25zXDAwMDAwMDAwMDAwMFwudG1wQVhLZmlJ[92mexit [97m4[17X
+]133;C;4de9a871f18fd5a870053999;1798643269601;ZXhpdCA0[m[?9001l[?1004l]133;D;4;4de9a871f18fd5a870053999;1798643269898;

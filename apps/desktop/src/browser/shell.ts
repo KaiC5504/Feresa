@@ -1,3 +1,6 @@
+import type { OwnerDeed } from "../protocol/OwnerDeed";
+import type { PageFieldKind } from "../protocol/PageFieldKind";
+import type { PageSpot } from "../protocol/PageSpot";
 import type { PageTask } from "../protocol/PageTask";
 
 /** CSS pixels from the window's top left. */
@@ -81,6 +84,15 @@ export type ToolLevel = "off" | "errors" | "all";
 export type ToolEvent = { page: string; event: string; told: unknown };
 /** A phone's or a tablet's, in CSS pixels, with `density` of its own to each. */
 export type Screen = { width: number; height: number; density: number };
+
+/** The size a phone sees a page at, and the pixels of its picture to each of those. */
+export type LiveView = { width: number; height: number; scale: number };
+/** How much larger than that size the page is drawn in its element, and how much smaller that shows in the window. */
+export type LiveDrawn = { scale: number; shrinks: number };
+/** What a picture does not say of the page. `pointer` is where Claude points. */
+export type LiveTold = { id: string; field?: PageFieldKind; pointer?: PageSpot };
+/** What the owner does with their finger and keys on the phone. */
+export type OwnerTouch = Extract<OwnerDeed, { deed: "tap" | "scroll" | "type" | "press" }>;
 
 /** How many of Chrome's cookies are in the browser now, and how many are not. */
 export type Copied = { came: number; missed: number };
@@ -166,6 +178,20 @@ export interface BrowserShell {
   tool(id: string, method: string, params: Record<string, unknown>): Promise<unknown>;
   /** Shows the page as on this screen, drawn as large as its area; null is the window's own. */
   screen(id: string, screen: Screen | null): Promise<void>;
+  /**
+   * Lays the page out for a phone and sends pictures of it, in view or not; null gives it back the size it had. After
+   * each picture the next waits for `liveSeen`.
+   */
+  live(id: string, view: LiveView | null): Promise<void>;
+  liveSeen(id: string): Promise<void>;
+  /** Only in a page that is `live`. */
+  touch(id: string, touch: OwnerTouch): Promise<void>;
+  /** The web address of what was typed, or of the search for it; refused when it is of a file. */
+  webAddress(typed: string): Promise<string>;
+  onLive(handler: (picture: PagePicture & { id: string }) => void): () => void;
+  onLiveTold(handler: (told: LiveTold) => void): () => void;
+  /** An update ended them all, and they are to be asked for again. */
+  onLiveOver(handler: () => void): () => void;
   onTool(handler: (event: ToolEvent) => void): () => void;
   onState(handler: (state: PageState) => void): () => void;
   /** The shell makes a pop-up's id, unique across restarts; the interface makes every other page's. */

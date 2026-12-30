@@ -1,43 +1,144 @@
 import XCTest
 
-/// Home scrolled to its end and back, a chat written in and left with a swipe. Run by `scripts/mac.py sim --home`.
+/// Home and its places, a session and its bar, a chat written in and left with a swipe. Run by `scripts/mac.py sim --home`.
 final class HomeCheck: XCTestCase {
     @MainActor
-    func testTheTitleStaysAndTheSectionFollows() throws {
+    func testThePlacesStayAsTheyWereLeft() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-Screen", "home"]
         app.launch()
         let title = app.staticTexts["Feresa"].firstMatch
-        let section = app.descendants(matching: .any)["section"].firstMatch
         XCTAssert(title.waitForExistence(timeout: 20), "Home did not show")
-        for name in ["Files", "New session", "Settings"] {
-            XCTAssert(app.buttons[name].firstMatch.exists, "VoiceOver has no name for \(name)")
+        for name in ["Home", "Files", "Devices", "New session"] {
+            let button = app.buttons[name].firstMatch
+            XCTAssert(button.isHittable, "\(name) is not there")
+            XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 44, "\(name) is too small to touch")
         }
-        let more = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Show '")).firstMatch
-        let place = title.frame
-        let row = app.buttons["Deny"].firstMatch
-        let rowAt = row.frame
-        var seen = [section.label]
+        XCTAssertEqual(app.buttons["Home"].firstMatch.value as? String, "2 waiting for you")
 
+        let first = app.staticTexts["Retry failed uploads"].firstMatch, second = app.staticTexts["Move the settings page"].firstMatch
+        XCTAssertFalse(second.isHittable, "both cards show at once")
+        first.swipeLeft()
+        sleep(1)
+        XCTAssert(second.isHittable, "a swipe did not bring the second card")
+
+        let place = title.frame
+        let row = app.staticTexts["Faster search"].firstMatch
+        let rowAt = row.frame.minY
+        @MainActor func drag(from: Double, to: Double) {
+            app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: from)).press(
+                forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: to)),
+                withVelocity: 260, thenHoldForDuration: 0.4)
+            XCTAssertEqual(title.frame, place, "the title moved")
+        }
+        let old = app.staticTexts["Old logs"].firstMatch
+        XCTAssertFalse(old.exists, "old sessions are not folded away")
+        drag(from: 0.7, to: 0.5)
+        XCTAssertLessThan(row.frame.minY, rowAt - 60, "nothing scrolled")
+        for _ in 0..<3 { drag(from: 0.7, to: 0.3) }
+        let more = app.buttons.matching(NSPredicate(format: "label MATCHES 'Show [0-9]+ more'"))
+        more.element(boundBy: more.count - 1).tap()
+        XCTAssert(old.waitForExistence(timeout: 5), "the old sessions did not come")
+        for _ in 0..<5 { drag(from: 0.7, to: 0.3) }
+        let last = app.staticTexts["First sketch"].firstMatch
+        XCTAssertLessThan(last.frame.maxY, app.descendants(matching: .any)["bar"].firstMatch.frame.minY, "the bar covers the last session")
+
+        let left = last.frame.minY
+        app.buttons["Devices"].firstMatch.tap()
+        XCTAssert(app.staticTexts["Notifications"].firstMatch.waitForExistence(timeout: 5), "no settings in Devices")
+        app.buttons["Files"].firstMatch.tap()
+        XCTAssert(app.staticTexts["Sent and received"].firstMatch.waitForExistence(timeout: 5), "Files did not show")
+        app.buttons["Home"].firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(last.frame.minY, left, accuracy: 1, "Home is not where it was left")
+        app.buttons["Home"].firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(row.frame.minY, rowAt, accuracy: 1, "a press on Home did not go to its top")
+    }
+
+    @MainActor
+    func testWhatWaitsComesUpOnce() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "waits"]
+        app.launch()
+        let sheet = app.descendants(matching: .any)["waits"].firstMatch
+        XCTAssert(sheet.waitForExistence(timeout: 20), "nothing came up")
+        for name in ["Retry failed uploads", "Move the settings page"] {
+            XCTAssert(sheet.staticTexts[name].waitForExistence(timeout: 5), "\(name) did not come up")
+            // It takes no press until it has come to rest.
+            sleep(1)
+            for button in ["Allow", "Deny"] {
+                XCTAssertGreaterThanOrEqual(sheet.buttons[button].frame.height, 50)
+                XCTAssert(sheet.buttons[button].isHittable)
+            }
+            let title = sheet.staticTexts[name]
+            title.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.98)))
+            XCTAssert(title.waitForNonExistence(timeout: 5), "a swipe down left it there")
+        }
+        app.buttons["Devices"].firstMatch.tap()
+        XCTAssertFalse(sheet.waitForExistence(timeout: 2), "it came back")
+        XCTAssertEqual(app.buttons["Home"].firstMatch.value as? String, "2 waiting for you", "the count went")
+    }
+
+    @MainActor
+    func testTheBarFoldsWhileReadingDown() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "chats", "-Chat", "saved-0"]
+        app.launch()
+        let bar = app.descendants(matching: .any)["bar"].firstMatch
+        XCTAssert(bar.waitForExistence(timeout: 20), "no bar")
+        sleep(2)
+        let folded = app.buttons["Places"].firstMatch
+        let box = app.descendants(matching: .any)["message box"].firstMatch
+        let open = box.frame
         @MainActor func drag(from: Double, to: Double) {
             app.coordinate(withNormalizedOffset: .init(dx: 0.02, dy: from)).press(
                 forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.02, dy: to)),
-                withVelocity: 260, thenHoldForDuration: 0.4)
-            XCTAssertEqual(title.frame, place, "the title moved")
-            if section.label != seen.last { seen.append(section.label) }
+                withVelocity: 700, thenHoldForDuration: 0.3)
         }
+        XCTAssertFalse(folded.exists, "folded at the end of the chat")
+        for _ in 0..<4 { drag(from: 0.3, to: 0.7) }
+        XCTAssertFalse(folded.exists, "folded on the way up")
+        drag(from: 0.6, to: 0.35)
+        XCTAssert(folded.waitForExistence(timeout: 2), "not folded on the way down")
+        sleep(1)
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "bar-folded.png"))
+        XCTAssertEqual(folded.frame.width, folded.frame.height, accuracy: 1)
+        XCTAssertEqual(folded.frame.midY, box.frame.maxY - 28, accuracy: 1, "the button is not beside the box")
+        XCTAssertGreaterThan(box.frame.minY, open.minY + 50, "the box did not come down")
+        drag(from: 0.4, to: 0.5)
+        XCTAssert(folded.waitForNonExistence(timeout: 2), "still folded on the way up")
+        drag(from: 0.6, to: 0.4)
+        XCTAssert(folded.waitForExistence(timeout: 2))
+        folded.tap()
+        XCTAssert(folded.waitForNonExistence(timeout: 2), "a tap did not unfold it")
+        for _ in 0..<12 where bar.exists { drag(from: 0.7, to: 0.2) }
+        sleep(1)
+        XCTAssertFalse(folded.exists, "folded at the end")
+        let last = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Newest line'"))
+        XCTAssertLessThan(last.element(boundBy: last.count - 1).frame.maxY, box.frame.minY + 1, "the box covers the last line")
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "bar-end.png"))
+    }
 
-        drag(from: 0.75, to: 0.6)
-        XCTAssertNotEqual(row.frame, rowAt, "nothing scrolled")
-        for _ in 0..<4 { drag(from: 0.8, to: 0.4) }
-        if more.exists, more.isHittable { more.tap() }
-        for _ in 0..<4 { drag(from: 0.8, to: 0.4) }
-        for _ in 0..<9 { drag(from: 0.4, to: 0.85) }
-        print("HOME sections: \(seen.joined(separator: ", "))")
-        let down = ["Needs you", "Working", "Since you last looked", "Quiet"]
-        XCTAssertEqual(Array(seen.prefix(4)), down)
-        // A drag can pass a short section whole, so not each of them is met on the way back.
-        XCTAssertEqual(seen.last, "Needs you")
+    @MainActor
+    func testTheChangesOpenOneByOne() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "chat"]
+        app.launch()
+        let changes = app.buttons["Changes"].firstMatch
+        XCTAssert(changes.waitForExistence(timeout: 20), "no bar")
+        changes.tap()
+        let first = app.buttons.containing(NSPredicate(format: "label CONTAINS 'queue.rs'")).firstMatch
+        XCTAssert(first.waitForExistence(timeout: 5), "no files")
+        first.tap()
+        XCTAssert(app.staticTexts["1 of 4"].waitForExistence(timeout: 5) || app.staticTexts["File 1 of 4"].exists, "the file did not open")
+        app.swipeLeft()
+        XCTAssert(app.staticTexts["File 2 of 4"].waitForExistence(timeout: 5), "a swipe did not go to the next file")
+        swipeEdge(app)
+        XCTAssert(changes.waitForExistence(timeout: 5) && changes.isSelected, "back did not go to the files")
+        swipeBack(app)
     }
 
     @MainActor
@@ -179,10 +280,15 @@ final class HomeCheck: XCTestCase {
     }
 
     @MainActor
-    private func swipeBack(_ app: XCUIApplication) {
+    private func swipeEdge(_ app: XCUIApplication) {
         sleep(1)
         app.coordinate(withNormalizedOffset: .init(dx: 0.002, dy: 0.5)).press(
             forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.85, dy: 0.5)))
+    }
+
+    @MainActor
+    private func swipeBack(_ app: XCUIApplication) {
+        swipeEdge(app)
         XCTAssert(app.buttons["Back"].firstMatch.waitForNonExistence(timeout: 5), "the swipe did not go back")
         XCTAssert(app.staticTexts["Feresa"].firstMatch.isHittable, "Home is not there")
     }

@@ -14,6 +14,24 @@ nonisolated enum Keys {
         "\(escape)[\(ctrl ? "1;5" : "")\(arrow.rawValue)"
     }
 
+    /// What a paste comes to: Return between its lines, and in parts as large as the PC takes at once.
+    static func parts(_ text: String, most: Int = 60_000) -> [String] {
+        let text = text.replacingOccurrences(of: "\r\n", with: enter).replacingOccurrences(of: "\n", with: enter)
+        guard text.utf8.count > most else { return text.isEmpty ? [] : [text] }
+        var parts = [""]
+        var size = 0
+        for letter in text.unicodeScalars {
+            let its = UTF8.width(letter)
+            if size + its > most {
+                parts.append("")
+                size = 0
+            }
+            parts[parts.count - 1].unicodeScalars.append(letter)
+            size += its
+        }
+        return parts
+    }
+
     /// A key pressed with Ctrl held, or the key itself where a terminal has no such code.
     static func withCtrl(_ key: String) -> String {
         guard key.unicodeScalars.count == 1, let code = key.unicodeScalars.first?.value else { return key }

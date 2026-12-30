@@ -434,6 +434,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<u64>,
         commands: Vec<Command>,
+        /// The folder the shell is in from now on; absent when it is still the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
     /// For `TerminalPage::take_lines`.
     CommandLines {

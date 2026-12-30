@@ -7,7 +7,8 @@
     mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
     mac.py sim --chats --only TEST
                               one of ChatCheck's tests
-    mac.py sim --home [TEST]  scrolls Home, writes in a chat and a new session, and films it (home.mp4)
+    mac.py sim --home [TEST]  goes through Home, a session and what waits, writes in a chat and a new session, and
+                              films it (home.mp4)
     mac.py sim --live [TEST]  types, taps, drags and swipes in a session's terminal and browser
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
     mac.py sim --pc-files CODE FOLDER
@@ -34,8 +35,9 @@ ROOT = Path(__file__).resolve().parent.parent
 HOME = ".mac-dev/feresa"
 REMOTE = f"mac:{HOME}/Feresa.git"
 APP_ID = "com.kaichuan.feresa.dev"
-SIMULATOR = "Feresa iPhone"
-DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+# The largest iPhone, and the smallest with its home button.
+SIMULATOR = ("Feresa iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max")
+SMALL = ("Feresa small iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation")
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
 SCREENS = ["home", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
@@ -233,8 +235,9 @@ check PcFilesCheck "a picture came from the PC and went back"
 """
 
 STOP = r"""
-udid=$(xcrun simctl list devices | sed -nE "s/^ *__SIMULATOR__ \(([0-9A-F-]+)\) \(Booted\).*/\1/p" | head -1)
-if [ -n "$udid" ]; then xcrun simctl shutdown "$udid" && echo "simulator shut down"; else echo "not running"; fi
+running=$(xcrun simctl list devices | sed -nE "s/^ *Feresa (small )?iPhone \(([0-9A-F-]+)\) \(Booted\).*/\2/p")
+[ -n "$running" ] || echo "not running"
+for udid in $running; do xcrun simctl shutdown "$udid" && echo "simulator shut down"; done
 """
 
 
@@ -254,8 +257,8 @@ def push() -> None:
     subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT, check=True)
 
 
-def on_mac(kind: str, script: str) -> int:
-    for name, value in {"__APP_ID__": APP_ID, "__SIMULATOR__": SIMULATOR, "__DEVICE__": DEVICE}.items():
+def on_mac(kind: str, script: str, simulator: tuple[str, str] = SIMULATOR) -> int:
+    for name, value in {"__APP_ID__": APP_ID, "__SIMULATOR__": simulator[0], "__DEVICE__": simulator[1]}.items():
         script = script.replace(name, value)
     # Bytes, not text: on Windows a text pipe sends \r\n, and bash then reads `set -e\r`.
     ssh = ["ssh", "-o", "BatchMode=yes", "mac", "~/.mac-dev/bin/mac-run", kind]
@@ -273,6 +276,7 @@ def main() -> None:
     sim = commands.add_parser("sim")
     sim.add_argument("screens", nargs="*", metavar="screen", help=", ".join(SCREENS))
     sim.add_argument("--text-size", default="large", help="a simctl content size, such as accessibility-large")
+    sim.add_argument("--small", action="store_true", help="on the smallest iPhone in place of the largest")
     sim.add_argument("--pair", metavar="CODE")
     sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
     sim.add_argument("--only", metavar="TEST", help="with --chats, only this one of ChatCheck's tests")
@@ -317,7 +321,7 @@ def main() -> None:
         steps += "[ $never = 0 ] || exit __CHECK_FAILED__\n"
     script = BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps
     script = script.replace("__CHECK_FAILED__", str(CHECK_FAILED))
-    code = on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + script)
+    code = on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + script, SMALL if args.small else SIMULATOR)
     if code not in (0, CHECK_FAILED):
         sys.exit(code)
     shots = ROOT / "ios" / "build"

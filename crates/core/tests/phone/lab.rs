@@ -483,6 +483,28 @@ impl Link {
         }
     }
 
+    /// Sends each of `requests` and has `hear` told all the PC says, until there are no more.
+    pub async fn worked_by(
+        self,
+        mut requests: mpsc::UnboundedReceiver<Value>,
+        hear: impl Fn(PcFrame) + Send + 'static,
+    ) {
+        let Link {
+            conn, tx, mut rx, ..
+        } = self;
+        let hearing = tokio::spawn(async move {
+            while let Some(body) = read_body(&mut rx).await {
+                hear(decode(&body).unwrap());
+            }
+        });
+        let mut tx = tx;
+        while let Some(frame) = requests.recv().await {
+            tx.write_all(&encode(&frame).unwrap()).await.unwrap();
+        }
+        hearing.abort();
+        conn.close(0u32.into(), b"");
+    }
+
     async fn read(&mut self) {
         let body = within("the PC says nothing", read_body(&mut self.rx)).await;
         match decode(&body.expect("the PC closed the stream")).unwrap() {

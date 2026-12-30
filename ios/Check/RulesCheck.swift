@@ -8,6 +8,12 @@ final class RulesCheck: XCTestCase {
         XCTAssertEqual(Keys.arrow(.left, ctrl: true), "\u{1b}[1;5D")
     }
 
+    func testPastes() {
+        XCTAssertEqual(Keys.parts("one\ntwo\r\nthree"), ["one\rtwo\rthree"])
+        XCTAssertEqual(Keys.parts("aa\u{e9}\u{e9}b", most: 4), ["aa\u{e9}", "\u{e9}b"])
+        XCTAssertEqual(Keys.parts(""), [])
+    }
+
     func testEdits() {
         func edit(_ old: String, _ new: String) -> [String] {
             let edit = TextEdit(from: old, to: new)

@@ -96,6 +96,11 @@ private struct SwipeBack: UIViewControllerRepresentable {
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             (pages?.viewControllers.count ?? 0) > 1 && pages?.transitionCoordinator == nil
         }
+
+        /// A page that itself scrolls sideways would take the swipe.
+        func gestureRecognizer(
+            _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool { other.view is UIScrollView }
     }
 }
 
@@ -104,19 +109,17 @@ extension View {
     func fadesUnderTitle() -> some View {
         scrollEdgeEffectHidden(true, for: .top)
             .overlay(alignment: .top) {
-                Color.clear.frame(height: 10)
-                    .background {
-                        VStack(spacing: 0) {
-                            Color.page
-                            LinearGradient(
-                                stops: [.init(color: .page, location: 0), .init(color: .page.opacity(0.86), location: 0.5),
-                                        .init(color: .page.opacity(0), location: 1)],
-                                startPoint: .top, endPoint: .bottom)
-                                .frame(height: ChatBar.height + 10)
-                        }
-                        .ignoresSafeArea(edges: .top)
-                    }
-                    .allowsHitTesting(false)
+                VStack(spacing: 0) {
+                    // As far up as any iPhone's clock.
+                    Color.page.frame(height: 80)
+                    LinearGradient(
+                        stops: [.init(color: .page, location: 0), .init(color: .page.opacity(0.86), location: 0.5),
+                                .init(color: .page.opacity(0), location: 1)],
+                        startPoint: .top, endPoint: .bottom)
+                        .frame(height: ChatBar.height + 10)
+                }
+                .frame(height: 10, alignment: .bottom)
+                .allowsHitTesting(false)
             }
     }
 }

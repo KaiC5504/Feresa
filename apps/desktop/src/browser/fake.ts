@@ -1,4 +1,4 @@
-import type { BrowserShell, Copied, Download, OpenedPage, PageAsk, PageKey, PageState, ToolEvent } from "./shell";
+import type { BrowserShell, Copied, Download, LiveTold, OpenedPage, PageAsk, PageKey, PagePicture, PageState, ToolEvent } from "./shell";
 import { isLocal } from "./site";
 
 export type FakeBrowser = BrowserShell & {
@@ -19,6 +19,9 @@ export type FakeBrowser = BrowserShell & {
     notice(text: string): void;
     copied(copied: Copied): void;
     picture(picture: { id: string; data: string }): void;
+    live(picture: PagePicture & { id: string }): void;
+    liveTold(told: LiveTold): void;
+    liveOver(): void;
     tool(event: ToolEvent): void;
   };
 };
@@ -66,6 +69,9 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
   const notice = channel<string>();
   const copied = channel<Copied>();
   const picture = channel<{ id: string; data: string }>();
+  const live = channel<PagePicture & { id: string }>();
+  const liveTold = channel<LiveTold>();
+  const liveOver = channel<void>();
   const tool = channel<ToolEvent>();
   const answers: FakeBrowser["answers"] = {};
 
@@ -105,6 +111,9 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
       notice: notice.emit,
       copied: copied.emit,
       picture: picture.emit,
+      live: live.emit,
+      liveTold: liveTold.emit,
+      liveOver: liveOver.emit,
       tool: tool.emit,
     },
     async open(...args) {
@@ -214,6 +223,22 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     async screen(...args) {
       calls.push(["screen", ...args]);
     },
+    async live(...args) {
+      calls.push(["live", ...args]);
+    },
+    async liveSeen(...args) {
+      calls.push(["liveSeen", ...args]);
+    },
+    async touch(...args) {
+      calls.push(["touch", ...args]);
+    },
+    async webAddress(...args) {
+      calls.push(["webAddress", ...args]);
+      return args[0];
+    },
+    onLive: live.on,
+    onLiveTold: liveTold.on,
+    onLiveOver: (handler) => liveOver.on(() => handler()),
     onTool: tool.on,
     onState: state.on,
     onOpened: opened.on,

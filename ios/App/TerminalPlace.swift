@@ -23,6 +23,8 @@ struct TerminalPlace: View {
     @State private var room = CGSize.zero
     @State private var rowHeight: CGFloat = Bar.button
     @State private var line: OneByOne<Typed>?
+    /// The terminal whose screen shows. A shell that starts has one for a moment too.
+    @State private var onScreen: String?
 
     private struct Shown: Identifiable { let id: UInt64 }
     private struct Typed {
@@ -35,6 +37,10 @@ struct TerminalPlace: View {
     private var away: Bool { model.isAway(thread) }
     /// Not the one turned away from.
     private var page: TerminalPage? { view?.shown.flatMap { chosen == nil || chosen == $0.terminalId ? $0 : nil } }
+    private var screen: TerminalScreen? {
+        guard let page, let screen = page.screen, onScreen == page.terminalId || running != nil else { return nil }
+        return screen
+    }
     private var tab: TerminalTab? { tabs.first { $0.id == chosen ?? page?.terminalId } }
     private var running: Command? { page?.commands.last.flatMap { $0.runs ? $0 : nil } }
     private var canType: Bool { !away && page != nil && tab?.ended != true }
@@ -47,7 +53,7 @@ struct TerminalPlace: View {
                 }
                 .overlay(alignment: .top) { note }
                 .padding(.bottom, bar.room)
-            } else if let screen = page?.screen {
+            } else if let screen {
                 PlainScreen(screen: screen) { typing = canType }
                     .opacity(away ? 0.5 : 1)
                     .overlay(alignment: .bottom) { note.padding(.bottom, 8) }
@@ -59,7 +65,7 @@ struct TerminalPlace: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { if !tabs.isEmpty { switcher } }
         .overlay(alignment: .bottom) {
-            if page != nil { bottom.overBar(fades: page?.screen == nil) }
+            if page != nil { bottom.overBar(fades: screen == nil) }
         }
         .background(Color.page.ignoresSafeArea())
         .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0 }
@@ -80,13 +86,19 @@ struct TerminalPlace: View {
         .onChange(of: page?.commands.filter(\.runs).compactMap(\.page) ?? [], initial: true) { _, served in
             if page != nil { LiveLook.served[thread] = served }
         }
-        .task(id: page?.screen == nil) {
-            guard page?.screen != nil else { return }
+        .task(id: page?.screen == nil ? nil : page?.terminalId) {
+            onScreen = nil
+            guard let page, page.screen != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            onScreen = page.terminalId
+        }
+        .task(id: screen == nil) {
+            guard screen != nil else { return }
             // The screen takes all the room there is, once the session has set its bar for this place.
             await Task.yield()
             withAnimation(still ? nil : .glide) { barFolded = true }
         }
-        .onChange(of: page?.screen == nil) { _, plain in if plain { typing = false } }
+        .onChange(of: screen == nil) { _, plain in if plain { typing = false } }
         .onChange(of: tabs.map(\.id)) { _, ids in if let chosen, !ids.contains(chosen), !starting { self.chosen = nil } }
     }
 
@@ -105,7 +117,7 @@ struct TerminalPlace: View {
                     )
                     .equatable()
                 }
-                if let page, page.commands.isEmpty { quiet(page) }
+                if let page, page.commands.isEmpty, page.screen == nil { quiet(page) }
                 if tab?.ended == true { Text("This terminal has ended.").type(15).foregroundStyle(Color.text3).padding(.top, 6) }
             }
             .padding(.horizontal, 16)
@@ -231,7 +243,7 @@ struct TerminalPlace: View {
         Task {
             do {
                 chosen = try await model.startTerminal(
-                    in: thread, cols: cols(in: room.width - 64), rows: max(12, Int(room.height / (22 * scale))))
+                    in: thread, cols: min(max(cols(in: room.width - 64), 60), 400), rows: min(max(Int(room.height / (22 * scale)), 12), 200))
                 trouble = nil
             } catch {
                 trouble = error.localizedDescription
@@ -247,7 +259,7 @@ struct TerminalPlace: View {
 
     private var bottom: some View {
         VStack(spacing: 8) {
-            if page?.screen != nil {
+            if screen != nil {
                 TerminalKeys(ctrl: $ctrl, press: send).padding(.horizontal, -12)
                 HStack(alignment: .bottom, spacing: 10) {
                     PlaceButton()
@@ -263,6 +275,7 @@ struct TerminalPlace: View {
                         .contentShape(.capsule)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu { Button("Paste") { if let text = UIPasteboard.general.string { send(text) } } }
                 }
             } else {
                 if !again.isEmpty, running == nil || typing == false { chips }
@@ -365,13 +378,13 @@ struct TerminalPlace: View {
 
     private func send(_ data: String) {
         guard let terminal = page?.terminalId else { return }
-        line?.add(Typed(terminal: terminal, data: data))
+        for part in Keys.parts(data) { line?.add(Typed(terminal: terminal, data: part)) }
     }
 
     private func open() {
         guard line == nil else { return }
         line = OneByOne { one, next in
-            one.terminal == next.terminal ? Typed(terminal: one.terminal, data: one.data + next.data) : nil
+            one.terminal == next.terminal && one.data.utf8.count + next.data.utf8.count <= 60_000 ? Typed(terminal: one.terminal, data: one.data + next.data) : nil
         } send: { [model, thread] typed in
             let said = await model.pass(typed.data, to: typed.terminal, of: thread)
             if said != trouble { withAnimation(.glide) { trouble = said } }

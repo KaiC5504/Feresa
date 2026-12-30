@@ -132,10 +132,10 @@ struct PlaceButton: View {
     @Environment(\.bar) private var bar
 
     var body: some View {
-        Color.clear
-            .frame(width: bar.isButton ? Bar.button : 0, height: Bar.button)
-            .padding(.trailing, bar.isButton ? 0 : -10)
-            .accessibilityHidden(true)
+        // Gone and not just narrow, so that the row's spacing goes with it.
+        if bar.isButton {
+            Color.clear.frame(width: Bar.button, height: Bar.button).transition(.identity).accessibilityHidden(true)
+        }
     }
 }
 
@@ -151,7 +151,7 @@ private struct OverBar: ViewModifier {
             .background {
                 if fades {
                     LinearGradient(
-                        stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page, location: 0.45)],
+                        stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page, location: 0.16)],
                         startPoint: .top, endPoint: .bottom
                     )
                     .ignoresSafeArea()

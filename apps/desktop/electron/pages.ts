@@ -317,7 +317,8 @@ export class Pages {
       }
       const { button, modifiers = [] } = input as Electron.MouseInputEvent;
       page.press = { button: button ?? "left", ctrl: modifiers.includes("control"), shift: modifiers.includes("shift"), at: Date.now() };
-      shell.emit("feresa://browser/pressed", null);
+      if (!page.pressedAfar) shell.emit("feresa://browser/pressed", null);
+      page.pressedAfar = false;
     });
     if (this.popups.has(page) || !isInDocument)
       heard.on("focus", () => {
@@ -531,6 +532,11 @@ export class Pages {
       return this.open(this.get(id), url, false, scroll);
     },
     browser_go: async ({ id, typed }: { id: string; typed: string }) => this.open(this.get(id), await native.addressTyped(typed), true),
+    browser_web_address: async ({ typed }: { typed: string }) => {
+      const url = await native.addressTyped(typed);
+      if (!/^https?:/i.test(url)) throw new Error("Only web addresses can be opened from the iPhone.");
+      return url;
+    },
     browser_act: ({ id, action }: { id: string; action: PageAction }) => {
       const page = this.find(id);
       if (page !== undefined) this.act(page, action);

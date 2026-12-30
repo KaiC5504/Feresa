@@ -45,6 +45,10 @@ export class OpenPage implements PagePlain {
   claude = false;
   /** What Claude's tools keep of it. `presses`, `clicks`: the key or the press of the mouse that comes is Claude's. */
   work: PagePlain["work"] & { release?: () => void; presses?: boolean; clicks?: boolean } = { turn: 0, nextRef: 1 };
+  /** Who has it go on wherever it is, as if it were in view. */
+  private readonly live = new Set<"claude" | "phone">();
+  /** The press of the mouse that comes is the owner's, from their phone. */
+  pressedAfar = false;
   readonly files: PageFiles;
   readonly trips: PageTrips;
   /** Those whose path the owner typed here, the only ones it may load files from. */
@@ -126,6 +130,7 @@ export class OpenPage implements PagePlain {
     this.files = new rust.PageFiles(kept?.files);
     this.trips = new rust.PageTrips(kept?.trips);
     if (kept !== undefined) Object.assign(this, kept.plain);
+    if (this.claude) this.live.add("claude");
     this.cdp.turnOn("Page");
     if (kept === undefined) listen(this.cdp);
     // The scripts for new documents went with the line.
@@ -412,8 +417,18 @@ export class OpenPage implements PagePlain {
     return !this.silent && (this.watched.playing || this.contents.isCurrentlyAudible());
   }
 
+  staysLive(who: "claude" | "phone", on: boolean) {
+    const before = this.live.size > 0;
+    if (on) this.live.add(who);
+    else this.live.delete(who);
+    const now = this.live.size > 0;
+    if (now === before) return;
+    this.contents.setBackgroundThrottling(!now);
+    this.cdp.tell("Emulation.setFocusEmulationEnabled", { enabled: now });
+  }
+
   sleepIfForgotten() {
-    if (this.inFront || this.asleep || this.claude || this.gone || this.downloading || this.plays) return;
+    if (this.inFront || this.asleep || this.live.size > 0 || this.gone || this.downloading || this.plays) return;
     if (Date.now() - this.hiddenSince < SLEEPS_AFTER) return;
     this.asleep = true;
     // Only a silent one can be playing.

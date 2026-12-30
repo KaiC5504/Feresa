@@ -1,6 +1,6 @@
 import type { WebviewTag } from "electron";
 import { createSignal } from "solid-js";
-import type { Area, BrowserShell, Hole, OpenedPage, PageSound, PagesElsewhere } from "../browser/shell";
+import type { Area, BrowserShell, Hole, LiveDrawn, LiveView, OpenedPage, PageSound, PagesElsewhere } from "../browser/shell";
 import { setPagesFocused } from "./focus";
 import { freeOf } from "./freeOf";
 import { carry, takeCarried } from "./carry";
@@ -26,6 +26,8 @@ export async function askForPages() {
 }
 
 const WAKES_WITHIN = 1_000;
+/** Out of view a page takes in no new size, so one that a phone showed is drawn for this much longer. */
+const SIZES_BACK_WITHIN = 800;
 
 type Kept = { box: HTMLElement; /** None for a page in a view of its own. */ view?: WebviewTag; ready: Promise<void> };
 
@@ -92,6 +94,10 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     const { page } = box.dataset;
     if (page !== undefined) pages.set(page, { box, view: box.querySelector("webview") ?? undefined, ready: Promise.resolve() });
   }
+  /** The pages a phone sees, and what the shell last heard of how they are drawn. */
+  const live = new Map<string, { view: LiveView; told: string }>();
+  let isSeen = true;
+  for (const [id, { box }] of pages) if (box.dataset.base !== undefined) void endLive(id).catch(() => {});
   let focused: Element | null = null;
   bridge.listen<{ ask: number; page: string; how: "look" | "give" | "check" }>("feresa://browser/focus", async ({ ask, page, how }) => {
     const view = pages.get(page)?.view;
@@ -138,6 +144,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     if (box !== undefined) endCopy(box);
     box?.remove();
     pages.delete(id);
+    live.delete(id);
     onScreens.delete(id);
     sounds.delete(id);
   }
@@ -235,13 +242,68 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     return ready;
   }
 
-  function lay({ style }: HTMLElement, area: Area | undefined) {
+  /** One that a phone sees takes its place in the interface once that is over. */
+  function lay(box: HTMLElement, area: Area | undefined) {
     if (area === undefined) return;
+    const isLive = box.dataset.base !== undefined;
+    const { style } = isLive ? document.createElement("div") : box;
     style.left = `${area.x}px`;
     style.top = `${area.y}px`;
     style.width = `${area.width}px`;
     style.height = `${area.height}px`;
     style.borderRadius = area.screen ? `${area.radius}px` : `0 0 ${area.joined ? 0 : area.radius}px ${area.radius}px`;
+    if (isLive) box.dataset.base = style.cssText;
+  }
+
+  /**
+   * A phone's page is laid out as many real pixels large as its picture has, however small it shows: Chromium draws a
+   * page no larger than its element. In view it fills the phone's shape in its tab. Out of view it is as large as the
+   * window lets Chromium draw it, which is nearly a third more than what fits.
+   */
+  async function layLive(id: string) {
+    const kept = pages.get(id);
+    const one = live.get(id);
+    if (kept === undefined || one === undefined) return;
+    const { style } = kept.box;
+    const scale = one.view.scale / devicePixelRatio;
+    const [width, height] = [one.view.width * scale, one.view.height * scale];
+    const area = id === front && isSeen ? last : undefined;
+    const shrinks = area === undefined
+      ? Math.min(1, (1.25 * innerWidth) / width, (1.25 * innerHeight) / height)
+      : Math.min(area.width / width, area.height / height);
+    style.left = `${area?.x ?? 0}px`;
+    style.top = `${area?.y ?? 0}px`;
+    style.width = `${width}px`;
+    style.height = `${height}px`;
+    style.borderRadius = `${(area?.radius ?? 0) / shrinks}px`;
+    style.transform = `scale(${shrinks})`;
+    const drawn: LiveDrawn = { scale, shrinks };
+    const told = JSON.stringify(drawn);
+    if (told === one.told) return;
+    one.told = told;
+    await bridge.invoke("browser_live_view", { id, view: one.view, drawn });
+  }
+  const layAllLive = () => {
+    for (const id of live.keys()) void layLive(id).catch(() => {});
+  };
+  window.addEventListener("resize", layAllLive);
+  void bridge.invoke<boolean>("window_is_seen").then((seen) => {
+    isSeen = seen;
+  }, () => {});
+  bridge.listen<boolean>("seen", (seen) => {
+    isSeen = seen;
+    layAllLive();
+  });
+
+  function endLive(id: string) {
+    live.delete(id);
+    const box = pages.get(id)?.box;
+    if (box?.dataset.base !== undefined) {
+      box.style.cssText = box.dataset.base;
+      delete box.dataset.base;
+      setTimeout(() => live.has(id) || box.classList.remove("is-afar"), SIZES_BACK_WITHIN);
+    }
+    return shell.live(id, null);
   }
 
   return {
@@ -266,6 +328,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
         // One on a phone's screen keeps the size it is drawn in.
         if (of === front || !onScreens.has(of)) lay(box, last);
       }
+      layAllLive();
       await tellPlace();
       if (id !== null && area?.screen) {
         const { x, y, width, height } = area;
@@ -297,6 +360,16 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     async close(id) {
       remove(id);
       await shell.close(id);
+    },
+    async live(id, view) {
+      if (view === null) return endLive(id);
+      const box = pages.get(id)?.box;
+      if (box === undefined) throw new Error("This page is closed.");
+      if (isNative(id)) throw new Error("This window of a page can only be used on the PC.");
+      box.dataset.base ??= box.style.cssText;
+      box.classList.add("is-afar");
+      live.set(id, { view, told: "" });
+      await layLive(id);
     },
     use(id, task) {
       pages.get(id)?.box.classList.add("is-live");
