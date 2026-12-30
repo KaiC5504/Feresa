@@ -29,7 +29,7 @@ use crate::engine::{check, owned};
 /// The helper holds every instance the pipe allows for its whole life. A core checks the
 /// server's pid, and Windows reports whoever made the first instance on every instance, so an
 /// instance some other program added would pass that check.
-const INSTANCES: usize = 2;
+const INSTANCES: usize = 3;
 
 /// The descriptor `D:P(A;;GA;;;<current user>)`, for every instance of the pipe.
 pub(super) struct PipeSecurity(PSECURITY_DESCRIPTOR);

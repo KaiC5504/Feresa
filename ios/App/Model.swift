@@ -172,12 +172,12 @@ import UserNotifications
         pcNotTold = !told
     }
 
-    /// New keys too: a PC that was not told goes on sending, and this phone must no longer be able to read it.
+    /// A new push key too: a PC that was not told goes on sending, and this phone must no longer be able to read it.
+    /// The link key stays, as it is what a PC knows this iPhone by: with another it would be listed a second time.
     private func forget() {
         guard paired else { return }
         paired = false
         UIApplication.shared.unregisterForRemoteNotifications()
-        Secrets.remove("link")
         Secrets.remove("push")
         Secrets.stopSharingWithCard()
         refusals = [:]

@@ -7,8 +7,8 @@ use feresa_agents::driver::HookAnswer;
 use feresa_protocol::*;
 use lab::{Agent, Lab};
 
-async fn call(agent: &mut Agent, id: &str) -> HookAnswer {
-    let step = ToolStep {
+fn command_step() -> ToolStep {
+    ToolStep {
         kind: ToolKind::Command,
         title: "ls".into(),
         detail: None,
@@ -17,8 +17,11 @@ async fn call(agent: &mut Agent, id: &str) -> HookAnswer {
         result: None,
         duration_ms: None,
         elapsed_s: None,
-    };
-    shows(agent, id, ItemBody::ToolStep(step)).await;
+    }
+}
+
+async fn call(agent: &mut Agent, id: &str) -> HookAnswer {
+    shows(agent, id, ItemBody::ToolStep(command_step())).await;
     agent.begin("ls").await.1
 }
 
@@ -45,6 +48,46 @@ async fn server(agent: &Agent, status: &str) {
     agent.emit(ThreadEvent::Meta { meta }).await;
 }
 
+#[tokio::test]
+async fn claude_is_reminded_of_its_steps_before_a_call_is_held() {
+    let mut lab = Lab::new().await;
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let session = client.session(&project, false).await;
+    let (chat, mut agent) = lab.chat(&mut client, &session).await;
+    server(&agent, "connected").await;
+    let mut reminded = Vec::new();
+    for n in 1..=5 {
+        let id = format!("a{n}");
+        shows(&agent, &id, ItemBody::ToolStep(command_step())).await;
+        assert_eq!(agent.edits(Some("agent-1")).await, HookAnswer::Nothing);
+        if is_reminder(&agent.ran(&id, "ls").await) {
+            reminded.push(n);
+        }
+    }
+    assert_eq!(reminded, [4]);
+    assert!(held(&call(&mut agent, "a6").await));
+
+    // After tools that nobody is asked about, the reminder comes with the first call that would
+    // else be held.
+    let message = client.send(&chat).await;
+    agent.takes(message).await;
+    for n in 1..=8 {
+        let step = ToolStep {
+            kind: ToolKind::Read,
+            ..command_step()
+        };
+        shows(&agent, &format!("b{n}"), ItemBody::ToolStep(step)).await;
+    }
+    assert!(is_reminder(&agent.edits(None).await));
+    assert!(held(&agent.edits(None).await));
+    lab.stop().await;
+}
+
+fn is_reminder(answer: &HookAnswer) -> bool {
+    matches!(answer, HookAnswer::Tell(text) if text.contains("set_progress"))
+}
+
 fn held(answer: &HookAnswer) -> bool {
     matches!(answer, HookAnswer::Refuse(why) if why.contains("set_progress"))
 }
@@ -59,10 +102,9 @@ async fn a_message_that_makes_work_needs_its_own_list_of_steps() {
     assert!(agent.spec.sets_progress);
     server(&agent, "connected").await;
     for n in 1..=5 {
-        assert_eq!(
-            call(&mut agent, &format!("a{n}")).await,
-            HookAnswer::Nothing
-        );
+        let answer = call(&mut agent, &format!("a{n}")).await;
+        assert_eq!(is_reminder(&answer), n == 4, "{answer:?}");
+        assert!(!held(&answer));
     }
     assert!(held(&call(&mut agent, "a6").await));
     assert!(held(&agent.edits(None).await));
@@ -86,10 +128,9 @@ async fn a_message_that_makes_work_needs_its_own_list_of_steps() {
     let message = client.send(&chat).await;
     agent.takes(message).await;
     for n in 1..=5 {
-        assert_eq!(
-            call(&mut agent, &format!("c{n}")).await,
-            HookAnswer::Nothing
-        );
+        let answer = call(&mut agent, &format!("c{n}")).await;
+        assert_eq!(is_reminder(&answer), n == 4, "{answer:?}");
+        assert!(!held(&answer));
     }
     assert!(held(&call(&mut agent, "c6").await));
 

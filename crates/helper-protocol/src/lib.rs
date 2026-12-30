@@ -25,7 +25,7 @@ pub use tape::{TAPE_FORMAT, Tape, TapeError, TapeWriter, read_tape};
 
 pub const MAGIC: &str = "feresa-helper";
 /// The protocol versions this build speaks, `[min, max]`.
-pub const PROTOCOL: [u32; 2] = [1, 2];
+pub const PROTOCOL: [u32; 2] = [1, 3];
 
 /// The most a frame's length field may say: the kind, the child and the body.
 pub const MAX_FRAME: usize = 1 << 20;

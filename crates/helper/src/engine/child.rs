@@ -45,6 +45,16 @@ pub(super) struct Reader {
     reading: bool,
 }
 
+impl Reader {
+    /// Ends its read if that waits on an empty pipe. It has then taken nothing.
+    fn cancel(&self) {
+        if let Some(thread) = &self.thread {
+            // SAFETY: the thread's handle is open. With no read under way it fails.
+            unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
+        }
+    }
+}
+
 pub(super) fn run(inner: &Arc<Inner>, id: u64) -> io::Result<()> {
     let (stdin, stderr) = {
         let state = inner.lock();
@@ -110,6 +120,23 @@ fn peek(pipe: &File, buffer: &mut [u8]) -> io::Result<usize> {
         )
     })?;
     Ok(read as usize)
+}
+
+/// How much the pipe holds.
+fn held(pipe: &File) -> io::Result<usize> {
+    let mut held = 0;
+    // SAFETY: as in `peek`.
+    check(unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut held,
+            std::ptr::null_mut(),
+        )
+    })?;
+    Ok(held as usize)
 }
 
 /// Takes exactly `count` bytes that are known to be there off the pipe.
@@ -184,12 +211,33 @@ fn read_stdout(inner: &Inner, id: u64) {
     inner.changed.notify_all();
 }
 
-/// Reads stderr to its end so the child never blocks on it, keeping only the tail.
+/// Reads stderr to its end so the child never blocks on it, keeping only the tail. Once the child
+/// has exited, all it wrote is in the pipe, and the end is where that has been read: a process
+/// outside the tree can hold the pipe open, and write to it, long after.
 fn read_stderr(inner: &Inner, id: u64) {
     let limit = inner.limits.stderr_tail;
     let mut buffer = vec![0; 8 << 10];
+    let mut left = usize::MAX;
     while let Some((pipe, _)) = inner.may_read(id, ERR) {
-        let found = read(&pipe, &mut buffer);
+        let ending = inner
+            .lock()
+            .children
+            .get(&id)
+            .is_some_and(|it| it.stderr_ending);
+        let found = if ending {
+            held(&pipe).and_then(|held| {
+                left = left.min(held);
+                match left {
+                    0 => Err(io::ErrorKind::UnexpectedEof.into()),
+                    _ => read(&pipe, &mut buffer),
+                }
+            })
+        } else {
+            read(&pipe, &mut buffer)
+        };
+        if ending && let Ok(count) = found {
+            left = left.saturating_sub(count);
+        }
         let mut state = inner.lock();
         if let Ok(count @ 1..) = found {
             state.tell(|| Pass::Stderr(id, buffer[..count].to_vec()));
@@ -312,7 +360,7 @@ fn wait_exit(inner: &Inner, id: u64) {
             !child.exited && !(child.stdout_done && child.stdin_done && !child.held_back)
         })
     }));
-    inner.wait_for(id, settle, |child| child.stderr_done);
+    inner.finish_errors(id);
     let Some(mut state) = inner.holding(id) else {
         return;
     };
@@ -385,10 +433,7 @@ impl Inner {
             for reader in state.children.values().flat_map(|child| &child.readers) {
                 if reader.reading {
                     reading = true;
-                    if let Some(thread) = &reader.thread {
-                        // SAFETY: the thread's handle is open. With no read under way it fails.
-                        unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
-                    }
+                    reader.cancel();
                 }
             }
             if !reading {
@@ -412,6 +457,25 @@ impl Inner {
         let alive = |state: &State| state.children.get(&id).is_some_and(|child| !child.exited);
         let state = self.wait_while(self.lock(), |state| state.parked && alive(state));
         alive(&state).then_some(state)
+    }
+
+    /// Returns once all that a child that has exited wrote to its stderr is in the tail, or the
+    /// child is gone. The cancel only wakes the reader: what it has left to read it finds out from
+    /// the pipe, as a read can also have been cancelled by `park`, before the child exited.
+    fn finish_errors(&self, id: u64) {
+        while let Some(mut state) = self.holding(id) {
+            let Some(child) = state.children.get_mut(&id) else {
+                return;
+            };
+            if child.stderr_done {
+                return;
+            }
+            child.stderr_ending = true;
+            if child.readers[ERR].reading {
+                child.readers[ERR].cancel();
+            }
+            drop(self.changed.wait_timeout(state, PARK_AGAIN));
+        }
     }
 
     /// Waits at most `limit` until `done`, or until the child is gone.
@@ -481,7 +545,97 @@ impl Tail {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use feresa_helper_protocol::{Mode, Spawn};
+    use feresa_testing::{pause, until};
+
+    use super::super::{Limits, spawn};
     use super::*;
+
+    /// Child 1 that runs `line`, with none of its threads.
+    fn unread(line: &str) -> Arc<Inner> {
+        let handles = spawn::start(&Spawn {
+            key: String::new(),
+            mode: Mode::Piped,
+            exe: "cmd.exe".to_string(),
+            args: ["/d", "/c", line].map(str::to_string).to_vec(),
+            cwd: String::new(),
+            env: std::env::vars().collect(),
+            input: Vec::new(),
+            tag: String::new(),
+        })
+        .unwrap()
+        .1;
+        let child = ChildState {
+            handles: Some(handles),
+            stdin_done: true,
+            ..ChildState::default()
+        };
+        let inner = Inner {
+            limits: Limits {
+                settle: Duration::ZERO,
+                ..Limits::default()
+            },
+            state: Default::default(),
+            changed: Default::default(),
+        };
+        inner.lock().children.insert(1, child);
+        Arc::new(inner)
+    }
+
+    #[tokio::test]
+    async fn the_exit_has_all_errors_however_late_they_are_read() {
+        let inner = unread("echo why it stopped>&2&exit 7");
+        start(&inner, "child stdout", |inner| read_stdout(inner, 1)).unwrap();
+        start(&inner, "child exit", |inner| wait_exit(inner, 1)).unwrap();
+        until("its tree has ended", || {
+            inner.lock().children[&1].tree_ended
+        })
+        .await;
+        let late = "the exit waits for the reader, which has not begun";
+        pause(Duration::from_millis(300), late).await;
+        start(&inner, "child stderr", |inner| read_stderr(inner, 1)).unwrap();
+
+        until("the exit is recorded", || inner.lock().children[&1].exited).await;
+        let state = inner.lock();
+        let (last, _) = state.children[&1].kept.back().unwrap();
+        let RecordBody::Exit { code, stderr_tail } = &last.body else {
+            panic!("not the exit: {last:?}");
+        };
+        assert_eq!((*code, stderr_tail.trim()), (Some(7), "why it stopped"));
+    }
+
+    #[tokio::test]
+    async fn errors_written_after_the_exit_are_not_read_without_end() {
+        // Nearly as much as the pipe takes, so it is hardly ever empty.
+        const PIECE: usize = 60 << 10;
+        let inner = unread("exit");
+        let (errors, writer) = spawn::pipe().unwrap();
+        {
+            let mut state = inner.lock();
+            let child = state.children.get_mut(&1).unwrap();
+            child.handles.as_mut().unwrap().stderr = Some(Arc::new(errors.into()));
+            child.stderr_ending = true;
+        }
+        let written = Arc::new(AtomicUsize::new(0));
+        let count = written.clone();
+        let writing = thread::spawn(move || {
+            let mut writer = File::from(writer);
+            while writer.write_all(&[b'x'; PIECE]).is_ok() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        until("the pipe is full", || written.load(Ordering::SeqCst) > 0).await;
+
+        read_stderr(&inner, 1);
+        assert!(inner.lock().children[&1].stderr_done);
+        // What the pipe held at first, one piece that waited, and what then fits again.
+        let written = written.load(Ordering::SeqCst);
+        assert!(written <= 4, "{written} pieces");
+        inner.lock().children.clear();
+        until("the writer ends", || writing.is_finished()).await;
+    }
 
     #[test]
     fn the_stderr_tail_drops_a_character_cut_in_half() {

@@ -1017,9 +1017,18 @@ async fn records_round_trip() {
         whose: Some(whose),
         written: "mika@example.com 1".into(),
     }];
-    let its = commits.clone();
+    let printed = outside::Printed {
+        pull: outside::Pull {
+            number: 8,
+            here: false,
+            ..code.clone()
+        },
+        by: Some("call-1".into()),
+    };
+    let (its, prints) = (commits.clone(), printed.clone());
     let mark = move |db: &mut rusqlite::Connection| {
         outside::keep_commits(db, &its)?;
+        outside::print_code(db, &reader, &prints)?;
         outside::take_code(db, &reader, &taken)
     };
     pc.call(mark).await.unwrap();
@@ -1028,6 +1037,7 @@ async fn records_round_trip() {
     assert_eq!(marked.outside_commits, commits);
     (sent.read_outside, sent.outside_code) = (marked.read_outside, marked.outside_code);
     sent.outside_commits = marked.outside_commits;
+    sent.outside_printed = marked.outside_printed;
     assert_eq!(sent.threads.len(), 2);
     assert!(sent.threads.iter().all(|thread| thread.cut_off));
     assert_eq!(sent.drafts.len(), 2);
@@ -1077,6 +1087,7 @@ async fn records_round_trip() {
     assert!(there.read_outside, "it read a stranger's text before");
     assert_eq!(there.outside_code, sent.outside_code);
     assert_eq!(there.outside_commits, commits);
+    assert_eq!(there.outside_printed, [printed]);
     for draft in &mut there.drafts {
         assert_eq!(draft.project_id, project);
         draft.project_id = pc_project.clone();

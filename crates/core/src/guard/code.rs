@@ -60,6 +60,8 @@ pub(crate) struct Code {
     pub remotes: RefCell<Vec<String>>,
     /// Patches are applied, so that what was only printed lands too.
     pub applies: Cell<bool>,
+    /// A program after that could run them. `patch` itself is none.
+    pub runs_applied: Cell<bool>,
     pub named: RefCell<Vec<Named>>,
     /// A `git pull` that names no branch.
     pub pulls: Cell<bool>,
@@ -175,6 +177,9 @@ impl Reader<'_> {
         code.runs.set(code.runs.get().max(runs));
         if runs == Runs::Hooks {
             code.moves.set(true);
+        }
+        if runs == Runs::Code && program != "patch" && code.applies.get() {
+            code.runs_applied.set(true);
         }
         match program {
             "gh" if rest.first().is_some_and(|word| word.text == "co") => {

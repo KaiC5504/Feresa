@@ -24,8 +24,8 @@ const seed = {
   },
 };
 
-async function open(project = "Feresa") {
-  const conn = createFakeConnection(seed);
+async function open(project = "Feresa", projects = seed.projects) {
+  const conn = createFakeConnection({ ...seed, projects });
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <App />
@@ -73,6 +73,20 @@ describe("start settings", () => {
     fireEvent.click(again.getByRole("button", { name: "Save" }));
     await settle();
     expect(saved()[1]).toEqual({ project_id: "feresa", files: ["CLAUDE.md", ".claude/"] });
+  });
+
+  it("a_folder_without_git_has_only_the_skill_and_keeps_its_files", async () => {
+    const plain = seed.projects.map((p) => (p.id === "feresa" ? { ...p, is_git: false } : p));
+    const { dialog, saved } = await open("Feresa", plain);
+    expect(dialog.queryByText("Copy into new worktrees")).toBeNull();
+    expect(dialog.queryByRole("button", { name: "Add files" })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Skill to start issues with /efficient" }));
+    fireEvent.click(dialog.getByRole("option", { name: /^\/ship/ }));
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(saved()).toEqual([
+      { project_id: "feresa", skill: "ship", files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/"] },
+    ]);
   });
 
   it("escape_closes_the_skill_list_before_the_dialog", async () => {

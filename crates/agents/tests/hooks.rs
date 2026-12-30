@@ -285,6 +285,10 @@ fn edits_and_subagents_are_asked_about_before_they_start() {
     }
     assert_eq!(asks("Bash"), Some(json!("before-shell")));
     assert_eq!(asks("WebFetch"), Some(json!("before-web")));
+    let other = hooks.as_array().unwrap().iter();
+    let mut other = other.filter(|hook| hook["hookCallbackIds"][0] == "before-other");
+    let matcher = other.next().unwrap()["matcher"].as_str().unwrap();
+    assert!(matcher.starts_with("mcp__(?!feresa__)"), "{matcher}");
     assert_eq!(asks("Read"), None);
 }
 

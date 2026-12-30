@@ -127,6 +127,27 @@ struct Core {
     streams: Vec<Stream>,
 }
 
+/// As a core that waits for its turn: the connection, and the helper that was started for it.
+async fn prepare(place: &Place) -> (NamedPipeClient, u32) {
+    let data = place.data.path();
+    let hello = ToHelper::Prepare(Hello {
+        magic: MAGIC.to_string(),
+        versions: PROTOCOL,
+        token: HelperFile::read(data).unwrap().token,
+        data_dir: data.to_string_lossy().into_owned(),
+    });
+    let mut pipe = ClientOptions::new().open(Slot::Main.pipe(data)).unwrap();
+    write_frame_async(&mut pipe, &hello.to_frame())
+        .await
+        .unwrap();
+    let answer = timeout(WAIT, read_frame_async(&mut pipe)).await.unwrap();
+    let answer = FromHelper::from_frame(answer.unwrap()).unwrap();
+    assert_eq!(answer, FromHelper::Prepared);
+    let log = place.log();
+    let (_, started) = log.rsplit_once("started the helper ").unwrap();
+    (pipe, started.split(' ').next().unwrap().parse().unwrap())
+}
+
 async fn reach(data: &Path) -> (NamedPipeClient, Welcome) {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -394,6 +415,45 @@ async fn many_hand_overs_in_a_row_lose_double_and_move_nothing() {
 }
 
 #[tokio::test]
+async fn a_helper_started_ahead_is_given_the_children() {
+    let place = Place::new("").await;
+    let mut core = Core::new(&place).await;
+    core.spawn(&["stream", "20"], false).await;
+    core.spawn(&["stream", "5"], true).await;
+    for _ in 0..3 {
+        let (_next, ahead) = prepare(&place).await;
+        // On the same connection: the core that is there is not replaced by the one that waits.
+        core.more(3).await;
+        assert_eq!(core.hand_over().await, None);
+        assert_eq!(core.helper, ahead, "{}", place.log());
+    }
+    core.more(3).await;
+    core.check().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_helper_started_ahead_and_not_needed_ends() {
+    let place = Place::new("").await;
+    let mut core = Core::new(&place).await;
+    let first = core.helper;
+    core.spawn(&["stream", "20"], false).await;
+
+    let (next, ahead) = prepare(&place).await;
+    let ahead = Process::open(ahead);
+    assert!(ahead.alive());
+    drop(next);
+    until("it ends with the core it was for", || !ahead.alive()).await;
+    core.more(3).await;
+
+    let (_next, dead) = prepare(&place).await;
+    Process::open(dead).end();
+    assert_eq!(core.hand_over().await, None);
+    assert!(![first, dead].contains(&core.helper), "{}", place.log());
+    core.more(3).await;
+    core.check().await.unwrap();
+}
+
+#[tokio::test]
 async fn output_lost_in_a_hand_over_is_noticed() {
     let place = Place::new("drop").await;
     let mut core = Core::new(&place).await;
@@ -432,7 +492,8 @@ async fn input_under_way_arrives_whole_and_once() {
 async fn a_child_that_ends_meanwhile_keeps_its_last_words_and_exit_code() {
     let place = Place::new("").await;
     let mut core = Core::new(&place).await;
-    let piped = core.spawn(&["stream", "20", "exit", "7"], false).await;
+    let args = ["stream", "20", "stderr", "5000", "exit", "7"];
+    let piped = core.spawn(&args, false).await;
     let console = core.spawn(&["stream", "5", "exit", "8"], true).await;
     core.more(3).await;
     core.write(piped, b"stop\r\n").await;
@@ -442,6 +503,12 @@ async fn a_child_that_ends_meanwhile_keeps_its_last_words_and_exit_code() {
         .await;
     assert_eq!(exit_of(&core.streams[piped]), Some(Some(7)));
     assert_eq!(exit_of(&core.streams[console]), Some(Some(8)));
+    let last = &core.streams[piped].records.last().unwrap().body;
+    let RecordBody::Exit { stderr_tail, .. } = last else {
+        unreachable!()
+    };
+    let errors: String = (1..=5000).map(|i| format!("err {i}\n")).collect();
+    assert!(*stderr_tail == errors, "{} bytes", stderr_tail.len());
     core.streams
         .iter()
         .for_each(|it| numbers_run_on(it).unwrap());

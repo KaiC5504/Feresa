@@ -172,3 +172,8 @@
 .file-editor .ed-struck {
   text-decoration: line-through;
 }
+
+/* The editor draws a cursor of its own, whose blink the library sets on the element itself. */
+.file-editor .cm-editor .cm-content[data-caret="still"] ~ .cm-cursorLayer {
+  animation: none !important;
+}

@@ -30,13 +30,33 @@
   stroke-width: 2.8;
 }
 
-.issue-mark-checks-pending > :not(.issue-mark-light) {
+.issue-mark-checks-pending {
+  position: relative;
+  display: inline-block;
+}
+
+.issue-mark-checks-pending > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.issue-mark-checks-pending > svg > * {
   opacity: 0.5;
 }
 
-/* Kept still, the light rests on the branch's end. */
 .issue-mark-light {
-  animation: issue-mark-travel 1.9s linear infinite;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.issue-mark-places {
+  display: block;
+  height: 100%;
+  /* Kept still, the light rests on the branch's end: its tenth place. */
+  transform: translateX(calc(-100% * 9 / 38));
+  animation: issue-mark-travel 1.9s steps(38) infinite;
   stroke: #eaf6ff;
   stroke-dasharray: 3.4 20;
   stroke-width: 3.4;
@@ -44,10 +64,10 @@
 
 @keyframes issue-mark-travel {
   from {
-    stroke-dashoffset: 3.4;
+    transform: none;
   }
   to {
-    stroke-dashoffset: -10;
+    transform: translateX(-100%);
   }
 }
 

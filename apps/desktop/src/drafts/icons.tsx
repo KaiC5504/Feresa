@@ -1,6 +1,7 @@
-import type { JSX } from "solid-js";
+import { type JSX, Show } from "solid-js";
 import type { CheckState } from "../protocol/CheckState";
 import type { GithubState } from "../protocol/GithubState";
+import { fallIn } from "../ui/fallIn";
 import "../ui/Icon.css";
 import "./drafts.css";
 
@@ -59,6 +60,57 @@ export const checkWords: Record<CheckState, string> = {
   neutral: "Checks done",
 };
 
+const Branch = () => (
+  <>
+    <circle cx="6" cy="6" r="2.2" />
+    <circle cx="6" cy="18" r="2.2" />
+    <circle cx="18" cy="18" r="2.2" />
+    <path d="M6 8.2v7.6M18 15.8V10a3 3 0 0 0-3-3h-4" />
+    <path d="m13 4.5-2.5 2.5L13 9.5" />
+  </>
+);
+
+/** The light's places along the branch: 1.9 s in steps of 50 ms. */
+const PLACES = Array.from({ length: 38 }, (_, i) => i);
+/** From one place to the next in the strip. At the mark's 18 px it is 24 px, whole device pixels at 125 and 175 % too. */
+const PITCH = 32;
+
+/**
+ * The branch with a light running along it. The light is a strip of its places that steps past a window over the mark:
+ * the compositor moves that alone, while a light moved along its line has the page drawn again for each frame.
+ */
+function ChecksRunning(props: { label?: string }) {
+  return (
+    <span
+      class="icon issue-mark issue-mark-checks-pending"
+      role={props.label === undefined ? undefined : "img"}
+      aria-label={props.label}
+      aria-hidden={props.label === undefined ? "true" : undefined}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <Branch />
+      </svg>
+      <span class="issue-mark-light">
+        <svg
+          class="issue-mark-places calm"
+          viewBox={`0 0 ${PITCH * PLACES.length} 24`}
+          aria-hidden="true"
+          onAnimationStart={(event) => void fallIn(event.currentTarget)}
+        >
+          {PLACES.map((place) => (
+            <path
+              pathLength="10"
+              stroke-dashoffset={3.4 - (13.4 * (place + 0.5)) / PLACES.length}
+              transform={`translate(${PITCH * place})`}
+              d="M18 20.4V10a3 3 0 0 0-3-3H6v13.4"
+            />
+          ))}
+        </svg>
+      </span>
+    </span>
+  );
+}
+
 /** With `checks`, its colour and lines say how they go: a light runs along it, it is white, or its end is a cross. */
 export function PullMark(props: {
   state: GithubState;
@@ -74,35 +126,31 @@ export function PullMark(props: {
         ? "draft"
         : props.state;
   return (
-    <Mark class={`issue-mark issue-mark-${tone()}`} label={props.label}>
-      {props.state === "merged" ? (
-        <>
-          <circle cx="6" cy="6" r="2.2" />
-          <circle cx="6" cy="18" r="2.2" />
-          <circle cx="18" cy="12" r="2.2" />
-          <path d="M6 8.2v7.6M8 7.5c1.5 3 4.5 4.5 7.8 4.5" />
-        </>
-      ) : props.checks === "failure" ? (
-        <>
-          <circle cx="6" cy="6" r="2.4" />
-          <circle cx="6" cy="18" r="2.4" />
-          <path d="M6 8.4v7.2M18 10.4V10a3 3 0 0 0-3-3h-4" />
-          <path d="m13 4.5-2.5 2.5L13 9.5" />
-          <path class="issue-mark-cross" d="m15 15 6 6M21 15l-6 6" />
-        </>
-      ) : (
-        <>
-          <circle cx="6" cy="6" r="2.2" />
-          <circle cx="6" cy="18" r="2.2" />
-          <circle cx="18" cy="18" r="2.2" />
-          <path d="M6 8.2v7.6M18 15.8V10a3 3 0 0 0-3-3h-4" />
-          <path d="m13 4.5-2.5 2.5L13 9.5" />
-          {props.checks === "pending" && (
-            <path class="issue-mark-light calm" pathLength="10" d="M18 20.4V10a3 3 0 0 0-3-3H6v13.4" />
-          )}
-        </>
-      )}
-    </Mark>
+    <Show
+      when={props.checks !== "pending"}
+      fallback={<ChecksRunning label={props.label} />}
+    >
+      <Mark class={`issue-mark issue-mark-${tone()}`} label={props.label}>
+        {props.state === "merged" ? (
+          <>
+            <circle cx="6" cy="6" r="2.2" />
+            <circle cx="6" cy="18" r="2.2" />
+            <circle cx="18" cy="12" r="2.2" />
+            <path d="M6 8.2v7.6M8 7.5c1.5 3 4.5 4.5 7.8 4.5" />
+          </>
+        ) : props.checks === "failure" ? (
+          <>
+            <circle cx="6" cy="6" r="2.4" />
+            <circle cx="6" cy="18" r="2.4" />
+            <path d="M6 8.4v7.2M18 10.4V10a3 3 0 0 0-3-3h-4" />
+            <path d="m13 4.5-2.5 2.5L13 9.5" />
+            <path class="issue-mark-cross" d="m15 15 6 6M21 15l-6 6" />
+          </>
+        ) : (
+          <Branch />
+        )}
+      </Mark>
+    </Show>
   );
 }
 

@@ -36,9 +36,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::areas::{self, Here};
 use crate::browser_use::COMES_BACK_WITHIN;
 use crate::drafts::BEING_POSTED;
-use crate::issue_rules::{CATEGORIES, follows, is_low, is_rare, issue_rules, reasoned, with_rare};
+use crate::issue_rules::{CATEGORIES, follows, is_low, is_rare, reasoned, with_rare};
 use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
@@ -47,23 +48,10 @@ use crate::store::now_ms;
 pub const NO_PROJECT: &str = "--no-project";
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
-/// Which tool to use when. Claude Code keeps this and `RULES` as a conversation first got them until
-/// it is compacted, so a chat from before an update goes on with the older texts.
-const INSTRUCTIONS: &str = include_str!("guides/instructions.md");
-/// What holds in every chat, whatever its agent; given to the agent as it starts.
+/// What holds in every chat, whatever its agent; given to the agent as it starts. Claude Code keeps
+/// this and `areas::list` as a conversation first got them until it is compacted, so a chat from
+/// before an update goes on with the older texts.
 pub(crate) const RULES: &str = include_str!("guides/rules.md");
-/// What holds for the agents a chat's agent starts, which are given neither of the texts above;
-/// told to each as it starts.
-pub(crate) const AGENT_RULES: &str = include_str!("guides/agents.md");
-const GUIDES: [(&str, &str); 4] = [
-    ("browser", include_str!("guides/browser.md")),
-    (
-        "issues",
-        concat!(include_str!("guides/issues.md"), issue_rules!()),
-    ),
-    ("finish", include_str!("guides/finish.md")),
-    ("devices", include_str!("guides/devices.md")),
-];
 /// Where a guide has the start of the command line that runs a command on another device.
 const RUN_ELSEWHERE: &str = "{run}";
 /// How many steps the owner wants to see.
@@ -71,9 +59,6 @@ const STEPS: RangeInclusive<usize> = 3..=7;
 const STEP_LONGEST: usize = 120;
 /// What `open_file` tells the owner stands under one line of the file.
 const ASK_LONGEST: usize = 240;
-const SKILL_LINE: &str = "- Installing or updating a skill: propose_skill.\n";
-/// The line `SKILL_LINE` goes before.
-const MOVE_LINE: &str = "- Moving this session to another device";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
@@ -156,7 +141,9 @@ impl Server {
         let result = match method {
             "initialize" => Ok(initialized(params, self.has_phone())),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools(self.has_phone(), self.no_project) })),
+            "tools/list" => {
+                Ok(json!({ "tools": tools(has_skill_lock(), self.has_phone(), self.no_project) }))
+            }
             "tools/call" => self.call_tool(params),
             _ => Err((METHOD_NOT_FOUND, format!("Unknown method {method}."))),
         };
@@ -795,16 +782,16 @@ fn set_progress(arguments: Value) -> Result<String, String> {
 
 fn guide(arguments: Value, data_dir: &Path) -> Result<String, String> {
     let args: GuideArgs = parse("guide", arguments)?;
-    let guide = GUIDES.iter().find(|(topic, _)| *topic == args.topic);
-    let Some((_, text)) = guide else {
-        let topics: Vec<_> = GUIDES.iter().map(|(topic, _)| *topic).collect();
+    let guide = areas::guides().find(|guide| guide.topic == args.topic);
+    let Some(text) = guide.map(|guide| guide.text) else {
+        let topics: Vec<_> = areas::guides().map(|guide| guide.topic).collect();
         return Err(format!(
             "There is no such guide. Topics: {}.",
             topics.join(", ")
         ));
     };
     if !text.contains(RUN_ELSEWHERE) {
-        return Ok((*text).into());
+        return Ok(text.into());
     }
     let run = spelled(data_dir, "<device>").ok_or("Feresa cannot find its own program.")?;
     Ok(text.replace(RUN_ELSEWHERE, &run))
@@ -823,19 +810,18 @@ fn has_skill_lock() -> bool {
     SystemSkillLock::of_this_pc().is_some_and(|lock| lock.is_here())
 }
 
-fn instructions(has_skill_lock: bool, has_phone: bool) -> String {
-    let skill = if has_skill_lock { SKILL_LINE } else { "" };
-    let phone = if has_phone { phone_log::LINE } else { "" };
-    INSTRUCTIONS.replacen(MOVE_LINE, &format!("{skill}{phone}{MOVE_LINE}"), 1)
-}
-
 fn initialized(params: &Value, has_phone: bool) -> Value {
     let version = params["protocolVersion"].as_str().unwrap_or(LATEST_VERSION);
+    let here = Here {
+        skill_lock: has_skill_lock(),
+        phone: has_phone,
+        ..Here::default()
+    };
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": MCP_SERVER, "version": env!("CARGO_PKG_VERSION")},
-        "instructions": instructions(has_skill_lock(), has_phone),
+        "instructions": areas::list(here),
     })
 }
 
@@ -880,7 +866,7 @@ fn text(description: &str) -> Value {
     json!({"type": "string", "description": description})
 }
 
-fn tools(has_phone: bool, no_project: bool) -> Vec<Value> {
+pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> Vec<Value> {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
         "Always one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. Feresa adds the label of the title's category and \"rare\" itself, so leave those out. On GitHub any others must exist in the repository.",
@@ -897,7 +883,14 @@ fn tools(has_phone: bool, no_project: bool) -> Vec<Value> {
     );
     let assignees = strings("GitHub logins.");
     let draft = text("The draft's id, as draft_issue answered it (d-…).");
-    let topics = GUIDES.map(|(topic, _)| topic);
+    let topics: Vec<_> = areas::guides().map(|guide| guide.topic).collect();
+    let about: Vec<_> = areas::guides()
+        .map(|guide| format!("{}: {}.", guide.topic, guide.about))
+        .collect();
+    let guide = format!(
+        "How to do longer work with Feresa's tools well. {} Read devices before the first command there, issues before the first issue you write in a chat, a single one too, and the others once before work of several steps, not for a single one.",
+        about.join(" ")
+    );
     let page = text("A page's id; default the last one used.");
     let paged = |name, description| tool(name, description, json!({"page": page}), &[]);
     let mut tools = vec![
@@ -950,7 +943,7 @@ fn tools(has_phone: bool, no_project: bool) -> Vec<Value> {
             json!({
                 "number": {"type": "integer", "minimum": 1},
                 "kind": {"type": "string", "enum": ["issue", "pull"], "description": "issue unless given."},
-                "from": {"type": "integer", "minimum": 0, "description": "The line to go on from."},
+                "from": {"type": "integer", "minimum": 0, "description": "The line to go on from. The newest comments are the last lines."},
             }),
             &["number"],
         ),
@@ -991,7 +984,7 @@ fn tools(has_phone: bool, no_project: bool) -> Vec<Value> {
             &["issues", "reason"],
         ),
     ];
-    if has_skill_lock() {
+    if has_skill_lock {
         tools.push(tool(
             "propose_skill",
             "Ask the owner to approve a new or changed agent skill, when they asked for one. Put its files in ~/.claude/skill-quarantine/<name> first, without running any of them. It shows in the chat as a card with the files, Feresa's scan and the review of a separate Claude; only the owner's approval there installs it. Call it again after the files changed.",
@@ -1225,7 +1218,7 @@ fn tools(has_phone: bool, no_project: bool) -> Vec<Value> {
         ),
         tool(
             "guide",
-            "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read devices before the first command there, issues before the first issue you write in a chat, a single one too, and the others once before work of several steps, not for a single one.",
+            &guide,
             json!({"topic": {"type": "string", "enum": topics}}),
             &["topic"],
         ),
@@ -1246,23 +1239,6 @@ mod tests {
     use super::*;
     use crate::router::Router;
     use crate::{CoreConfig, start};
-
-    /// Claude Code cuts a server's instructions off after this many characters.
-    const KEPT: usize = 2048;
-
-    #[test]
-    fn claude_code_keeps_the_longest_list_whole() {
-        let longest = instructions(true, true);
-        for line in [SKILL_LINE, phone_log::LINE] {
-            assert!(longest.contains(line), "{longest}");
-        }
-        assert!(
-            longest.len() <= KEPT,
-            "the list of what to use when has {} characters of {KEPT}: how to do one kind of work \
-             goes in a guide, and what a tool does in its description (docs/decisions.md §3)",
-            longest.len()
-        );
-    }
 
     /// A core that takes a move and never says so.
     fn silent_about_moves() -> Router {

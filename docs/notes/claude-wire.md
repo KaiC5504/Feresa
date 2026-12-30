@@ -508,6 +508,14 @@ Two texts: `--append-system-prompt`, and the `instructions` of an MCP server's `
 request and sent as recorded until a compaction. With `off`, changed texts had 5,600 and 8,500 of
 26,000 tokens written to the prompt cache again; with `on`, about 200.
 
+A server's `instructions` are cut after 4,096 characters, `… [truncated]` included [obs, 2.1.358,
+against a pretend API that kept the request, so without tokens]; before 2.1.296 after 2,048, and a
+tool's description that is loaded by search after 16,384 [docs]. A hook's `matcher` may be a regular
+expression with a lookahead: `mcp__(?!feresa__).*[Cc]ommand.*` fired for another server's
+`run_command` and `execute_sequence`, not for its `click_element` nor for Feresa's. A `PreToolUse`
+hook's `additionalContext` reaches the model beside the call's result, and the call runs [obs, the
+same way].
+
 ## Slash commands [obs, `slash.jsonl`]
 
 Local commands answer without a model call: a synthetic `assistant` message with

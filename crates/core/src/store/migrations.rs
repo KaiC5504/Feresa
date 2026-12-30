@@ -360,6 +360,17 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (session_id, repo, number)
     );
     ",
+    // 26: when the code of others came, in seconds, and what of it was only printed
+    "
+    ALTER TABLE outside_code ADD COLUMN came_at INTEGER;
+    CREATE TABLE outside_printed (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (session_id, repo, number)
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -445,7 +456,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24] {
+        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25] {
             moves_up_from(schema).await;
         }
     }

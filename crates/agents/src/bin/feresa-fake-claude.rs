@@ -1517,7 +1517,14 @@ impl Fake {
             return;
         };
         let output = answer.map(|answer| &answer["hookSpecificOutput"]);
-        match std::mem::replace(&mut count.ask, Ask::Answered) {
+        let told = output.and_then(|o| o["additionalContext"].as_str());
+        let told = told.map(|text| format!("told: {text}\n"));
+        count.text.extend(told.as_deref());
+        let ask = std::mem::replace(&mut count.ask, Ask::Answered);
+        if let Some(told) = &told {
+            self.delta(told);
+        }
+        match ask {
             Ask::BeforeCommand {
                 tool_use_id, input, ..
             } => match output {
@@ -1532,14 +1539,9 @@ impl Fake {
                 }
             },
             Ask::AfterCommand { .. } => {
-                if let Some(text) = output.and_then(|o| o["additionalContext"].as_str()) {
-                    let told = format!("told: {text}\n");
-                    count.text.push_str(&told);
-                    self.delta(&told);
-                }
                 self.command_over();
             }
-            ask => count.ask = ask,
+            ask => self.set_ask(ask),
         }
     }
 

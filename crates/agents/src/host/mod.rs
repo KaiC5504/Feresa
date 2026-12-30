@@ -26,7 +26,9 @@ use self::delivery::Delivery;
 use self::helper::Outbox;
 
 pub use feresa_helper_protocol::{ChildInfo, Mode, Record, RecordBody};
-pub use helper::{HelperHost, HelperOptions, TakenOver, connect_or_start, helper_build, take_over};
+pub use helper::{
+    HelperHost, HelperOptions, NextHelper, TakenOver, connect_or_start, helper_build, take_over,
+};
 pub use local::LocalHost;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

@@ -1198,6 +1198,7 @@ export function App(props: {
       ask((onClose) => (
         <StartSettingsDialog
           project={project.name}
+          worktrees={project.is_git}
           settings={settings}
           commands={commands}
           pickFiles={() => pickUntracked(project, (folder) => conn.request("project.untracked", { project_id: project.id, folder }))}
@@ -1233,7 +1234,7 @@ export function App(props: {
       label: project.name,
       entries: [
         { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
-        ...(project.is_git ? [{ label: "Start settings", onSelect: () => void openStartSettings(project) }] : []),
+        { label: "Start settings", onSelect: () => void openStartSettings(project) },
         { label: "Remove project", onSelect: () => askRemove(project) },
       ],
     });

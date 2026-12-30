@@ -44,7 +44,10 @@ fn page(lines: &[String], from: usize) -> String {
     let mut text = String::new();
     for (at, line) in lines.iter().enumerate().skip(from) {
         if !text.is_empty() && text.len() + line.len() > MOST {
-            text.push_str(&format!("[More: read on with from {at}.]"));
+            let left = lines.len() - at;
+            text.push_str(&format!(
+                "[More: {left} lines are left, the newest last. Read on with from {at}.]"
+            ));
             return text;
         }
         text.push_str(line);
@@ -152,8 +155,34 @@ fn whole_text(whole: &Whole, said: &mut Said) {
             ));
         }
     }
+    let missing = whole.left_out().map(|it| {
+        // GitHub's count for a pull request has replies in it that it never lists.
+        let up_to = match summary.kind {
+            GithubKind::Issue => "",
+            GithubKind::Pull => "up to ",
+        };
+        let entries = if it.count == 1 { "entry" } else { "entries" };
+        let count = format!("{up_to}{} {entries} (comments and events)", it.count);
+        (it.after as usize, count)
+    });
+    if let Some((_, count)) = &missing {
+        said.line(format!(
+            "[Very long: {count} left out below, where it says so.]"
+        ));
+    }
     said.text("Description", &summary.author, description, around);
-    for entry in whole.timeline() {
+    let gap = |at: usize, said: &mut Said| {
+        if let Some((_, count)) = missing.as_ref().filter(|(after, _)| *after == at) {
+            let newest_failed = at == whole.timeline().len();
+            said.line("");
+            said.line(match newest_failed {
+                true => format!("[Left out here: {count}, the newest. GitHub did not give them just now: read it again.]"),
+                false => format!("[Left out here: {count}. What follows is not an answer to what stands above.]"),
+            });
+        }
+    };
+    for (at, entry) in whole.timeline().iter().enumerate() {
+        gap(at, said);
         match entry {
             TimelineEntry::Comment(it) => {
                 let markdown = it.markdown.as_deref().unwrap_or_default();
@@ -184,6 +213,7 @@ fn whole_text(whole: &Whole, said: &mut Said) {
             TimelineEntry::Event(_) => {}
         }
     }
+    gap(whole.timeline().len(), said);
     let cut = match whole {
         Whole::Issue(it) => it.more_on_github,
         Whole::Pull(it) => it.more_on_github,

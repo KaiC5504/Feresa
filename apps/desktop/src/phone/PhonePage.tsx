@@ -1,8 +1,5 @@
 import { createSignal, onCleanup, Show } from "solid-js";
-import { ConfirmDialog } from "../flows/Dialog";
-import { ago } from "../github/format";
 import type { PairedPhone } from "../protocol/PairedPhone";
-import type { PhoneLink } from "../protocol/PhoneLink";
 import { useNow } from "../state/clock";
 import { Button } from "../ui/Button";
 import { Each, idOf } from "../ui/Each";
@@ -10,17 +7,13 @@ import { Icon } from "../ui/Icon";
 import { Skeleton } from "../ui/Skeleton";
 import { AddPhone } from "./AddPhone";
 import { PushKeyCard } from "./PushKeyCard";
+import { RemovePhone } from "./RemovePhone";
 import type { PhoneStore } from "./store";
 import { whyNot } from "./trouble";
+import { linkWords } from "./words";
 import "../flows/flows.css";
 import "../ui/Card.css";
 import "./PhonePage.css";
-
-const LINKS: Record<Exclude<PhoneLink, "away">, string> = {
-  same_network: "Connected now, same network",
-  internet: "Connected now, over the internet",
-  relay: "Connected now, through a relay",
-};
 
 /** Where an iPhone is paired with this PC, and the key that lets the PC notify it. */
 export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
@@ -32,14 +25,6 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
 
   store.open();
   onCleanup(store.close);
-
-  const linkOf = (phone: PairedPhone) => {
-    // With the core away nobody knows whether it is still connected.
-    if (phone.link !== "away" && !store.away()) return LINKS[phone.link];
-    return phone.last_seen_ms === undefined
-      ? `Paired ${ago(phone.paired_ms, now())}, not seen since`
-      : `Last seen ${ago(phone.last_seen_ms, now())}`;
-  };
 
   const unknown = () => (
     <Show when={store.away() || store.problem() !== undefined} fallback={<Skeleton width="60%" />}>
@@ -80,7 +65,7 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
                           <Icon name="phone" />
                           <div class="phone-row-text ui-grow">
                             <span class="phone-name">{phone().name}</span>
-                            <small>{linkOf(phone())}</small>
+                            <small>{linkWords(phone(), store.away(), now())}</small>
                             <Show when={!store.away() && phone().notify_trouble}>
                               {(trouble) => <small classList={{ "phone-warn": trouble() !== "switched_off" }}>{whyNot(trouble())}</small>}
                             </Show>
@@ -112,11 +97,9 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
       </div>
       <Show when={removing()} keyed>
         {(phone) => (
-          <ConfirmDialog
-            title={`Remove “${phone.name}”?`}
-            body="It can no longer reach this device or any of your others. To use it again, scan a new code."
-            action="Remove"
-            onConfirm={() => store.remove(phone.id)}
+          <RemovePhone
+            phone={phone}
+            store={store}
             onClose={() => {
               setRemoving();
               // The button that asked went with its phone.

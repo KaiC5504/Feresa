@@ -12,7 +12,6 @@ mod tools;
 
 use feresa_agents::driver::{HookAnswer, Output};
 use feresa_protocol::*;
-use serde_json::{Value, json};
 
 use lab::{Agent, Lab, git};
 use tools::Server;
@@ -20,9 +19,7 @@ use tools::Server;
 const RULES: &str = include_str!("../src/guides/rules.md");
 /// These go along in every chat, so they stay short.
 const RULES_LONGEST: usize = 1200;
-const AGENT_RULES: &str = include_str!("../src/guides/agents.md");
-/// And these with every subagent.
-const AGENT_RULES_LONGEST: usize = 800;
+const AGENT_RULES: &str = include_str!("told/agents.md");
 
 /// The rules and the server's instructions a chat was started with.
 async fn told(lab: &Lab, thread: &ThreadId, agent: &Agent) -> (String, String) {
@@ -104,75 +101,28 @@ async fn every_subagent_is_told_its_rules_as_it_starts() {
         let told = agent.starts_agent(name).await;
         assert_eq!(told, HookAnswer::Tell(AGENT_RULES.into()));
     }
+    std::fs::write(lab.repo().join("project.godot"), "").unwrap();
+    let HookAnswer::Tell(told) = agent.starts_agent("agent-3").await else {
+        panic!("its rules");
+    };
+    let more: Vec<&str> = told
+        .lines()
+        .filter(|line| !AGENT_RULES.contains(line))
+        .collect();
+    assert!(
+        matches!(more[..], [line] if line.contains("app_open")),
+        "{more:?}"
+    );
     lab.stop().await;
 }
 
 #[test]
 fn the_rules_stay_short() {
     assert!(
-        AGENT_RULES.len() <= AGENT_RULES_LONGEST,
-        "agents.md has {} characters of {AGENT_RULES_LONGEST}. Only what most subagents need goes \
-         there (docs/decisions.md §3)",
-        AGENT_RULES.len()
-    );
-    assert!(
         RULES.len() <= RULES_LONGEST,
         "rules.md has {} characters of {RULES_LONGEST}. Only what every chat needs goes there: \
-         which tool to use when goes in instructions.md, how to do one kind of work in a guide, \
-         and what must never be forgotten in a check (docs/decisions.md §3)",
+         which tool to use when goes in its area's line (`areas.rs`), how to do one kind of work \
+         in a guide, and what must never be forgotten in a check (docs/decisions.md §3)",
         RULES.len()
     );
-}
-
-#[tokio::test]
-async fn every_tool_and_guide_is_named_where_claude_sees_it() {
-    let dir = feresa_testing::tempdir().unwrap();
-    let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
-    let reply = server.initialize().await;
-    let listed = reply["result"]["instructions"].as_str().unwrap();
-    let words: Vec<&str> = [RULES, listed]
-        .iter()
-        .flat_map(|text| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
-        .collect();
-    let reply = server.request("tools/list", json!({})).await;
-    let tools = reply["result"]["tools"].as_array().unwrap();
-    let names: Vec<&str> = tools.iter().filter_map(|it| it["name"].as_str()).collect();
-    for name in &names {
-        let told = match *name {
-            // Their own tools lead to these.
-            "update_draft_issue" | "change_issue" => words.contains(&"draft_issue"),
-            name if name.starts_with("browser_") => words.contains(&"browser_"),
-            name => words.contains(&name),
-        };
-        assert!(
-            told,
-            "neither the rules nor the list say when to use {name}"
-        );
-    }
-    let of_agents = AGENT_RULES.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
-    for word in words.iter().copied().chain(of_agents) {
-        if !word.contains('_') {
-            continue;
-        }
-        assert!(
-            word == "browser_" || names.contains(&word),
-            "no tool {word}"
-        );
-    }
-    let guide = tools.iter().find(|it| it["name"] == "guide").unwrap();
-    let topics: &Value = &guide["inputSchema"]["properties"]["topic"]["enum"];
-    let description = guide["description"].as_str().unwrap();
-    let named = listed
-        .lines()
-        .find_map(|line| line.strip_prefix("Guides: "));
-    let named: Vec<&str> = named
-        .expect("a line that names the guides")
-        .trim_end_matches('.')
-        .split(", ")
-        .collect();
-    assert_eq!(json!(named), *topics);
-    for topic in topics.as_array().unwrap() {
-        let topic = topic.as_str().unwrap();
-        assert!(description.contains(&format!("{topic}: ")), "{description}");
-    }
 }
