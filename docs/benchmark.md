@@ -47,13 +47,13 @@ Against the targets:
 | Typing while 5 stream under 45 ms | 10 ms at the 95th percentile | met |
 | Typing never above Claude Code alone | 7 ms against 1 ms at the median, 10 ms against 18 ms at the 95th percentile | open: its terminal's drawing is not counted |
 | A chat of 2,000 messages under 60 ms | 33 ms | met |
-| Idle CPU under 0.2 % | 8 %; under 1 % since the load rings no longer ease (a test of its own: 11.5 % before, 0.9 % after, on a busy PC) | missed (#366) |
+| Idle CPU under 0.2 % | 8 %; 0.26 % on a quiet PC once Feresa is left alone for a minute, 0.4 to 0.6 % on a busy one (`node tools/electron.mjs rest 60`, a test of its own) | just missed (#366): before that minute is over, each new reading of the load redraws the window every 2 s |
 | Under 3 MB for each extra chat | 0.7 MB | met |
 | Lighter than every web-built app | 137 MB, the next one 474 MB | met |
 | Agent killed, network cut: goes on by itself | both; after a kill it is the only one that does | met |
 | Every follow-up arrives, the box never locks | 3 of 3, never | met |
 
-No target covers it, but the CPU while chats stream was high too: about one core, most of it for the stars that twinkle beside working sessions. Since #320 it is 17 to 26 %, against 87 % before in the same short run (five chats streaming for 15 s, twelve stars), and 6 % with the stars standing still.
+No target covers it, but the CPU while chats stream was high too: about one core, most of it for the stars that twinkle beside working sessions. Since #320 it is 17 to 26 %, against 87 % before in the same short run (five chats streaming for 15 s, twelve stars), and 6 % with the stars standing still. The light on a pull request's running checks and the pulsar of what runs were the same (#363): in headless Chrome with one light, the window took 34 % of a core and takes 5 %, with five pulsars 17 % and 6 %, against 2 % with everything still.
 
 ## Beside ADEMark's own table
 

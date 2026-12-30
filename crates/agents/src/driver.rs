@@ -61,6 +61,8 @@ pub enum HookPoint {
     BeforeWork,
     /// Before a web page is fetched.
     BeforeWeb,
+    /// Before a tool of another server that may run a shell command; no answer in time blocks it.
+    BeforeOther,
     /// After a shell command, an agent call or a move to or from such a worktree; no answer in time changes nothing.
     AfterTool,
     /// The same, for one that failed.

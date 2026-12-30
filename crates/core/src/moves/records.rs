@@ -48,6 +48,8 @@ pub struct Records {
     pub outside_code: Vec<outside::Pull>,
     #[serde(default)]
     pub outside_commits: Vec<outside::Known>,
+    #[serde(default)]
+    pub outside_printed: Vec<outside::Printed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,6 +133,7 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
         read_outside: outside::is_reader(db, id)?,
         outside_code: outside::code_of(db, id)?,
         outside_commits: outside::commits_in(db, id)?,
+        outside_printed: outside::printed(db, id)?,
         session,
     })
 }
@@ -251,6 +254,9 @@ pub fn write(
     }
     for pull in &records.outside_code {
         outside::take_code(tx, &sent.id, pull)?;
+    }
+    for printed in &records.outside_printed {
+        outside::print_code(tx, &sent.id, printed)?;
     }
     outside::keep_commits(tx, &records.outside_commits)?;
     for record in &records.threads {

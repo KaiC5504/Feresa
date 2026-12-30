@@ -10,9 +10,9 @@ mod risky;
 mod signs;
 
 use feresa_protocol::{
-    Empty, GithubAround, GithubItemParams, GithubKind, GithubLink, GithubRepo, GithubSummary,
-    Outside, OutsideAllowParams, OutsideChoice, OutsideOpinion, OutsideRow, OutsideState,
-    OutsideTextParams, Project, RpcError, SessionId, TimelineEntry,
+    Empty, GithubAround, GithubItemParams, GithubKind, GithubLeftOut, GithubLink, GithubRepo,
+    GithubSummary, Outside, OutsideAllowParams, OutsideChoice, OutsideOpinion, OutsideRow,
+    OutsideState, OutsideTextParams, Project, RpcError, SessionId, TimelineEntry,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -314,6 +314,13 @@ impl Whole {
         match self {
             Whole::Issue(it) => &it.timeline,
             Whole::Pull(it) => &it.timeline,
+        }
+    }
+
+    pub fn left_out(&self) -> Option<GithubLeftOut> {
+        match self {
+            Whole::Issue(it) => it.left_out,
+            Whole::Pull(it) => it.left_out,
         }
     }
 

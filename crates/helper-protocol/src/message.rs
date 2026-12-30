@@ -30,6 +30,8 @@ pub mod kind {
     pub const EXIT: u16 = 17;
     pub const HAND_OVER: u16 = 18;
     pub const TAKE_MAIN_NAME: u16 = 19;
+    pub const PREPARE: u16 = 20;
+    pub const PREPARED: u16 = 21;
 
     pub const FIRST_BINARY: u16 = 256;
     pub const WRITE: u16 = 256;
@@ -153,6 +155,10 @@ pub enum ToHelper {
     HandOver,
     /// Since version 2: the helper that had the data folder's main name is gone, so take it.
     TakeMainName,
+    /// Since version 3, instead of Hello, from a core that waits for its turn: start the helper
+    /// file now, for the HandOver to come. The core that is connected stays. The new helper ends
+    /// with this connection, unless it has the children by then.
+    Prepare(Hello),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +181,8 @@ pub enum FromHelper {
     },
     /// Another core connected; this connection ends.
     Replaced,
+    /// The answer to Prepare; an Error `not_handed_over` when it failed.
+    Prepared,
     Record {
         child: u64,
         record: Record,
@@ -287,6 +295,7 @@ impl ToHelper {
             ToHelper::Shutdown => empty_frame(kind::SHUTDOWN, 0),
             ToHelper::HandOver => empty_frame(kind::HAND_OVER, 0),
             ToHelper::TakeMainName => empty_frame(kind::TAKE_MAIN_NAME, 0),
+            ToHelper::Prepare(ref hello) => json_frame(kind::PREPARE, 0, hello),
         }
     }
 
@@ -341,6 +350,7 @@ impl ToHelper {
             kind::SHUTDOWN => ToHelper::Shutdown,
             kind::HAND_OVER => ToHelper::HandOver,
             kind::TAKE_MAIN_NAME => ToHelper::TakeMainName,
+            kind::PREPARE => ToHelper::Prepare(parse_json(kind, &body)?),
             other => return Err(MessageError::UnknownKind(other)),
         })
     }
@@ -382,6 +392,7 @@ impl FromHelper {
                 },
             ),
             FromHelper::Replaced => empty_frame(kind::REPLACED, 0),
+            FromHelper::Prepared => empty_frame(kind::PREPARED, 0),
             FromHelper::Record { child, ref record } => record::encode(child, record),
         }
     }
@@ -426,6 +437,7 @@ impl FromHelper {
                 }
             }
             kind::REPLACED => FromHelper::Replaced,
+            kind::PREPARED => FromHelper::Prepared,
             other => return Err(MessageError::UnknownKind(other)),
         })
     }

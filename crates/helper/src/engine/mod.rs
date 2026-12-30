@@ -32,7 +32,7 @@ use self::console::Pty;
 
 pub use self::child::Tail;
 pub use self::job::Job;
-pub use self::pass::{StoodBy, Successor, Taken, take_from_predecessor};
+pub use self::pass::{Prepared, StoodBy, Successor, Taken, take_from_predecessor};
 pub use self::spawn::{check, owned, start_alone};
 
 /// What a record weighs against the limits on top of its bytes, so empty ones count too.
@@ -199,6 +199,8 @@ struct ChildState {
     recorded: Option<Vec<u8>>,
     stdout_done: bool,
     stderr_done: bool,
+    /// The program has exited, so its stderr is read only as far as the pipe holds something.
+    stderr_ending: bool,
     stderr: child::Tail,
     /// The root exited and the job was ended; the writer stops once its queue is empty.
     tree_ended: bool,
@@ -425,7 +427,8 @@ impl Engine {
             | ToHelper::Detach
             | ToHelper::Shutdown
             | ToHelper::HandOver
-            | ToHelper::TakeMainName => Ok(()),
+            | ToHelper::TakeMainName
+            | ToHelper::Prepare(_) => Ok(()),
         };
         done.map_err(|err| (child, err))
     }

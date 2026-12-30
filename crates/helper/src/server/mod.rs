@@ -8,7 +8,7 @@ mod files;
 
 use std::fs::{self, File};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -26,7 +26,7 @@ pub use self::auth::image_path;
 pub use self::core_watch::RestartRule;
 use self::core_watch::{CoreWatch, start_core};
 use self::files::Log;
-use crate::engine::{Engine, Limits, Outlet, StoodBy, Successor, take_from_predecessor};
+use crate::engine::{Engine, Limits, Outlet, Prepared, StoodBy, Successor, take_from_predecessor};
 
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// How long a last frame gets to be read before the instance is disconnected, which would
@@ -102,6 +102,10 @@ struct Shared {
     slot: Mutex<Slot>,
     /// A core asked this helper to take the main name.
     take_main_name: Notify,
+    dev: bool,
+    successor: PathBuf,
+    /// The new helper that a core had started ahead of the hand-over.
+    prepared: Mutex<Option<Prepared>>,
 }
 
 impl Shared {
@@ -111,6 +115,56 @@ impl Shared {
 
     fn remove_file(&self) {
         let _ = HelperFile::remove_in(&self.data_dir, self.slot());
+    }
+
+    fn prepared(&self) -> MutexGuard<'_, Option<Prepared>> {
+        self.prepared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn successor_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--data-dir".to_string(),
+            self.data_dir.to_string_lossy().into_owned(),
+            "--successor".to_string(),
+        ];
+        if self.dev {
+            args.push("--dev".to_string());
+        }
+        if self.slot() == Slot::Second {
+            args.push("--second".to_string());
+        }
+        if let Trust::Exe(exe) = &self.trust {
+            args.extend(["--trust".to_string(), exe.to_string_lossy().into_owned()]);
+        }
+        args
+    }
+
+    fn hand_over(&self) -> Result<Successor, String> {
+        let ahead = self.prepared().take();
+        if let Some(ahead) = ahead {
+            match self.engine.hand_over(ahead, &self.token) {
+                Ok(successor) => return Ok(successor),
+                Err(why) => self.log.line(format_args!(
+                    "the helper started ahead cannot take over, so another is started: {why}"
+                )),
+            }
+        }
+        let fresh = Prepared::start(&self.successor, &self.successor_args())?;
+        self.engine.hand_over(fresh, &self.token)
+    }
+}
+
+/// Ends the new helper that waits for a hand-over which does not come.
+struct Waiting {
+    shared: Arc<Shared>,
+    pid: Option<u32>,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let ours = |it: &mut Prepared| it.pid() == self.pid;
+        let unused = self.shared.prepared().take_if(ours);
+        drop(unused);
     }
 }
 
@@ -241,6 +295,9 @@ async fn run(
         log,
         slot: Mutex::new(names.slot),
         take_main_name: Notify::new(),
+        dev: cfg.dev,
+        successor: cfg.successor.clone(),
+        prepared: Mutex::new(None),
     });
     let mut core_is_due = took_over;
     let mut is_first = true;
@@ -308,24 +365,6 @@ impl Shared {
     }
 }
 
-fn successor_args(cfg: &ServerConfig, slot: Slot) -> Vec<String> {
-    let mut args = vec![
-        "--data-dir".to_string(),
-        cfg.data_dir.to_string_lossy().into_owned(),
-        "--successor".to_string(),
-    ];
-    if cfg.dev {
-        args.push("--dev".to_string());
-    }
-    if slot == Slot::Second {
-        args.push("--second".to_string());
-    }
-    if let Trust::Exe(exe) = &cfg.trust {
-        args.extend(["--trust".to_string(), exe.to_string_lossy().into_owned()]);
-    }
-    args
-}
-
 /// Has a task wait for a client on each free instance of `names`.
 fn listen_on(
     names: &mut Names,
@@ -389,12 +428,8 @@ async fn serve_cores(
                         return Ok(None);
                     }
                     Outcome::Ended(id, End::HandOver, mut instance) => {
-                        let exe = cfg.successor.clone();
-                        let args = successor_args(cfg, names.slot);
                         let of = shared.clone();
-                        let passed = tokio::task::spawn_blocking(move || {
-                            of.engine.hand_over(&exe, &args, &of.token)
-                        });
+                        let passed = tokio::task::spawn_blocking(move || of.hand_over());
                         match passed.await? {
                             Ok(successor) => {
                                 tasks.shutdown().await;
@@ -483,7 +518,11 @@ async fn listen(shared: Arc<Shared>, mut instance: Instance) -> Outcome {
         return Outcome::Free(instance);
     }
     match greet(&shared, pipe).await {
-        Ok(version) => Outcome::Accepted(instance, version),
+        Ok(Caller::Core(version)) => Outcome::Accepted(instance, version),
+        Ok(Caller::NextCore) => {
+            prepare(shared, pipe).await;
+            Outcome::Free(instance)
+        }
         Err((code, why)) => {
             shared.log.line(format_args!("refused a connection: {why}"));
             let message = if code == codes::VERSION {
@@ -497,8 +536,47 @@ async fn listen(shared: Arc<Shared>, mut instance: Instance) -> Outcome {
     }
 }
 
-/// The agreed protocol version, or the Error code and why.
-async fn greet(shared: &Shared, pipe: &mut NamedPipeServer) -> Result<u32, (&'static str, String)> {
+/// Starts the new helper for a core that waits for its turn, and keeps it until that one goes.
+async fn prepare(shared: Arc<Shared>, pipe: &mut NamedPipeServer) {
+    let (exe, args) = (shared.successor.clone(), shared.successor_args());
+    let started = tokio::task::spawn_blocking(move || Prepared::start(&exe, &args)).await;
+    let prepared = match started.unwrap_or_else(|err| Err(err.to_string())) {
+        Ok(prepared) => prepared,
+        Err(why) => {
+            shared
+                .log
+                .line(format_args!("cannot start the next helper: {why}"));
+            return send_last(pipe, &error(None, codes::NOT_HANDED_OVER, why)).await;
+        }
+    };
+    shared.log.line(format_args!(
+        "started the helper {} for a hand-over to come",
+        prepared.pid().unwrap_or_default()
+    ));
+    let _waiting = Waiting {
+        pid: prepared.pid(),
+        shared: shared.clone(),
+    };
+    let before = shared.prepared().replace(prepared);
+    drop(before);
+    if send(pipe, &FromHelper::Prepared).await.is_ok() {
+        let mut sink = [0; 64];
+        while matches!(pipe.read(&mut sink).await, Ok(n) if n > 0) {}
+    }
+}
+
+enum Caller {
+    /// With the agreed protocol version.
+    Core(u32),
+    /// One that waits for its turn beside the core that is connected.
+    NextCore,
+}
+
+/// Who it is, or the Error code and why it is refused.
+async fn greet(
+    shared: &Shared,
+    pipe: &mut NamedPipeServer,
+) -> Result<Caller, (&'static str, String)> {
     let refused = |why: String| (codes::REFUSED, why);
     if let Some(why) = auth::refuse_caller(&shared.trust, &shared.core_exe, pipe) {
         return Err(refused(why));
@@ -507,21 +585,25 @@ async fn greet(shared: &Shared, pipe: &mut NamedPipeServer) -> Result<u32, (&'st
         .await
         .map_err(|_| refused("no Hello in time".to_string()))?
         .map_err(|err| refused(format!("no Hello: {err}")))?;
-    let Ok(ToHelper::Hello(hello)) = ToHelper::from_frame(frame) else {
-        return Err(refused("the first frame was not a Hello".to_string()));
+    let (hello, is_next) = match ToHelper::from_frame(frame) {
+        Ok(ToHelper::Hello(hello)) => (hello, false),
+        Ok(ToHelper::Prepare(hello)) => (hello, true),
+        _ => return Err(refused("the first frame was not a Hello".to_string())),
     };
     if hello.magic != MAGIC || hello.token != shared.token {
         return Err(refused("a wrong magic or token".to_string()));
     }
-    negotiate(hello.versions, shared.protocol).ok_or_else(|| {
-        (
+    match negotiate(hello.versions, shared.protocol) {
+        Some(_) if is_next => Ok(Caller::NextCore),
+        Some(version) => Ok(Caller::Core(version)),
+        None => Err((
             codes::VERSION,
             format!(
                 "the core speaks {:?}, the helper {:?}",
                 hello.versions, shared.protocol
             ),
-        )
-    })
+        )),
+    }
 }
 
 async fn send(pipe: &mut NamedPipeServer, message: &FromHelper) -> std::io::Result<()> {
@@ -626,7 +708,7 @@ impl Session {
                 };
                 Some(error((child != 0).then_some(child), code, err.to_string()))
             }
-            Ok(ToHelper::Hello(_)) => {
+            Ok(ToHelper::Hello(_) | ToHelper::Prepare(_)) => {
                 let why = "a second Hello".to_string();
                 Some(error(None, codes::BAD_MESSAGE, why))
             }

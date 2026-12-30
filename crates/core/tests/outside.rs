@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use feresa_agents::driver::HookAnswer;
-use feresa_core::github::FakeGh;
+use feresa_core::github::{FakeGh, GhError};
 use feresa_core::outside::{Advice, OutsideAdvisor};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
@@ -89,8 +89,7 @@ fn text(id: &str, by: &str, body: &str) -> Value {
     })
 }
 
-/// Issue 5 on GitHub from now on, by itself and in the list.
-fn github_has(by: &str, body: &str, comments: &[Value]) {
+fn issue_five(by: &str, body: &str, comments: &[Value]) -> Value {
     let mut issue = text("I_5", by, body);
     let own = json!({
         "__typename": "Issue",
@@ -119,6 +118,12 @@ fn github_has(by: &str, body: &str, comments: &[Value]) {
         .as_object_mut()
         .unwrap()
         .extend(own.as_object().unwrap().clone());
+    issue
+}
+
+/// Issue 5 on GitHub from now on, by itself and in the list.
+fn github_has(by: &str, body: &str, comments: &[Value]) {
+    let issue = issue_five(by, body, comments);
     let one = json!({"data": {"repository": {"nameWithOwner": "o/app", "issue": issue}}});
     gh().reply("query Issue(", one.to_string());
     let page = json!({"hasNextPage": false, "endCursor": null});
@@ -276,6 +281,143 @@ async fn an_agent_gets_a_strangers_text_only_as_the_owner_allowed_it() {
     desk.allow("C_1", OutsideChoice::Nothing).await;
     let given = read(&mut tools).await;
     assert!(!given.contains("plum"), "taken back: {given}");
+    desk.lab.stop().await;
+}
+
+/// One answer about `item`'s timeline, of 100 entries GitHub would give at most.
+fn part(item: &str, total: u32, info: Value, comments: &[Value]) -> String {
+    let timeline = json!({"totalCount": total, "pageInfo": info, "nodes": comments});
+    json!({"data": {"repository": {item: {"timelineItems": timeline}}}}).to_string()
+}
+
+fn comment(day: u32, body: &str) -> Value {
+    let mut comment = text(&format!("C_{day}"), "owner", body);
+    comment["createdAt"] = format!("2026-12-{day:02}T00:00:00Z").into();
+    comment
+}
+
+/// Issue 5 with `total` entries, of which GitHub first gives only the oldest.
+fn github_has_long(total: u32, oldest: &[Value]) {
+    let mut issue = issue_five("owner", "It stops at once.", oldest);
+    issue["timelineItems"]["totalCount"] = total.into();
+    issue["timelineItems"]["pageInfo"] = json!({"hasNextPage": true, "endCursor": "oldest"});
+    let one = json!({"data": {"repository": {"nameWithOwner": "o/app", "issue": issue}}});
+    gh().reply("query Issue(", one.to_string());
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_newest_of_a_long_issue_and_how_much_is_left_out() {
+    let mut desk = Desk::new().await;
+    let (_agent, mut tools) = desk.chat().await;
+
+    github_has_long(4, &[comment(1, "First apple.")]);
+    let info = json!({"hasPreviousPage": true, "startCursor": "c3"});
+    let newest = [comment(3, "Third cherry."), comment(4, "Fourth date.")];
+    gh().reply("query MoreIssueTimeline(", part("issue", 4, info, &newest));
+    let info = json!({"hasPreviousPage": false, "startCursor": "c2"});
+    let middle = [comment(2, "Second banana.")];
+    gh().reply("before=c3", part("issue", 4, info, &middle));
+    let given = read(&mut tools).await;
+    let places: Vec<_> = ["apple", "banana", "cherry", "date"]
+        .iter()
+        .map(|word| {
+            given
+                .find(word)
+                .unwrap_or_else(|| panic!("{word}: {given}"))
+        })
+        .collect();
+    assert!(places.is_sorted(), "{given}");
+    assert!(!given.contains("left out"), "{given}");
+    let calls = gh().calls();
+    let mut more = calls.iter().map(|call| call.line());
+    let first = more.find(|line| line.contains("query MoreIssueTimeline("));
+    let first = first.unwrap();
+    assert!(first.contains("after=oldest"), "{first}");
+    assert!(first.contains("last=100"), "{first}");
+
+    // One so long that Feresa does not read all of it.
+    github_has_long(900, &[comment(1, "First apple.")]);
+    let info = json!({"hasPreviousPage": true, "startCursor": "c10"});
+    let stranger = text("C_11", "Mika", "Mine stops at plum.");
+    let newest = [comment(10, "Last elderberry."), stranger];
+    let newest = part("issue", 900, info, &newest);
+    gh().reply("query MoreIssueTimeline(", newest);
+    for (before, day, start) in [("c10", 9, "c9"), ("c9", 8, "c8"), ("c8", 7, "c7")] {
+        let info = json!({"hasPreviousPage": true, "startCursor": start});
+        let page = [comment(day, "One of the newer.")];
+        gh().reply(&format!("before={before}"), part("issue", 900, info, &page));
+    }
+    let given = read(&mut tools).await;
+    assert!(given.contains("First apple."), "{given}");
+    assert!(given.contains("Last elderberry."), "{given}");
+    let gap = given.find("[Left out here: 894 entries").unwrap();
+    assert!(given.find("First apple.").unwrap() < gap, "{given}");
+    assert!(gap < given.find("One of the newer.").unwrap(), "{given}");
+    assert!(!given.contains("plum"), "{given}");
+    assert!(given.contains("Held back"), "{given}");
+
+    // GitHub fails for the newest: the rest is given, and says so.
+    gh().fail("query MoreIssueTimeline(", GhError::TimedOut);
+    let given = read(&mut tools).await;
+    let gap = given.find("[Left out here: 899 entries").unwrap();
+    assert!(given.find("First apple.").unwrap() < gap, "{given}");
+    assert!(given.contains("read it again"), "{given}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_newest_of_a_long_pull_request() {
+    let mut desk = Desk::new().await;
+    let (_agent, mut tools) = desk.chat().await;
+    let mut pull = recorded_pull();
+    let timeline = &mut pull["data"]["repository"]["pullRequest"]["timelineItems"];
+    timeline["pageInfo"] = json!({"hasNextPage": true, "endCursor": "oldest"});
+    for query in ["query Pull(", "query PullCommits("] {
+        gh().reply(query, pull.to_string());
+    }
+    let info = json!({"hasPreviousPage": false, "startCursor": "c2"});
+    let newest = [comment(30, "Last elderberry.")];
+    gh().reply(
+        "query MorePullTimeline(",
+        part("pullRequest", 300, info, &newest),
+    );
+    let asked = json!({"number": 15178, "kind": "pull"});
+    let (given, is_error) = tools.call_tool("read_issue", asked).await;
+    assert!(!is_error, "{given}");
+    assert!(given.contains("Last elderberry."), "{given}");
+    assert!(!given.contains("left out"), "{given}");
+
+    let info = json!({"hasPreviousPage": true, "startCursor": "c2"});
+    gh().reply(
+        "query MorePullTimeline(",
+        part("pullRequest", 300, info, &newest),
+    );
+    let asked = json!({"number": 15178, "kind": "pull"});
+    let (given, _) = tools.call_tool("read_issue", asked).await;
+    assert!(given.contains("[Left out here: up to "), "{given}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_long_answer_says_how_many_lines_are_left() {
+    let mut desk = Desk::new().await;
+    let (_agent, mut tools) = desk.chat().await;
+    let long = "Many plums stop here.\n".repeat(3000);
+    github_has("owner", &long, &[comment(2, "Last elderberry.")]);
+    let given = read(&mut tools).await;
+    assert!(!given.contains("elderberry"), "it fits one answer");
+    let (_, more) = given.split_once("[More: ").unwrap();
+    let numbers: Vec<usize> = more
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    let [left, from] = numbers[..] else {
+        panic!("{more}");
+    };
+    let asked = json!({"number": 5, "from": from + left - 1});
+    let (last, is_error) = tools.call_tool("read_issue", asked).await;
+    assert!(!is_error, "{last}");
+    assert_eq!(last.trim_end(), "Last elderberry.");
     desk.lab.stop().await;
 }
 
@@ -896,6 +1038,147 @@ async fn code_the_owner_fetched_in_a_terminal_is_a_strangers_too() {
 }
 
 #[tokio::test]
+async fn a_strangers_commits_squashed_into_one_are_theirs_in_every_session() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let app = desk.lab.repo();
+    let git = |args: &[&str]| {
+        lab::git(&app, args);
+    };
+    let writes = |branch: &str, file: &str| {
+        git(&["checkout", "-q", "-b", branch, "main"]);
+        std::fs::write(app.join(file), "own\n").unwrap();
+        git(&["add", "-A"]);
+    };
+    // The owner's from before the stranger's code came, on a file that one changes too.
+    writes("earlier", "package.json");
+    let commits = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    let commits = std::process::Command::new("git")
+        .args(commits)
+        .args(["commit", "-q", "-m", "own"])
+        .current_dir(&app)
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .status();
+    assert!(commits.unwrap().success());
+    git(&["checkout", "-q", "main"]);
+
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    desk.mikas_pull(&["package.json", "src/a.js"]);
+    let checks_out = || desk.checks_out_pull();
+    agent.shell("gh pr checkout 7", checks_out).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+
+    let merges = "git checkout -b merged main && git merge --squash pr-7 && git commit -m x";
+    let runs = || {
+        git(&["checkout", "-q", "-b", "merged", "main"]);
+        git(&["merge", "-q", "--squash", "pr-7"]);
+        git(&["commit", "-q", "-m", "x"]);
+    };
+    agent.shell(merges, runs).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "it is allowed here");
+    let runs = || git(&["commit", "-q", "--amend", "-m", "x2"]);
+    agent.shell("git commit --amend -m x2", runs).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "amended");
+    let runs = || {
+        git(&["checkout", "-q", "-b", "picked", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "other"]);
+        git(&["cherry-pick", "pr-7"]);
+    };
+    agent.shell("git cherry-pick pr-7", runs).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "picked");
+    // With the owner's own changes to it.
+    let resets = "git checkout -b reset pr-7 && git reset --soft main && git commit -am y";
+    let runs = || {
+        git(&["checkout", "-q", "-b", "reset", "pr-7"]);
+        git(&["reset", "-q", "--soft", "main"]);
+        for file in ["package.json", "src/a.js"] {
+            std::fs::write(app.join(file), "x\nchanged\n").unwrap();
+        }
+        git(&["commit", "-q", "-a", "-m", "y"]);
+    };
+    agent.shell(resets, runs).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "nor here");
+    // One of its files under another name.
+    let moves = "git checkout pr-7 -- src/a.js && git mv src/a.js b.js && git commit -m z";
+    let runs = || {
+        git(&["checkout", "-q", "-b", "renamed", "main"]);
+        git(&["checkout", "pr-7", "--", "src/a.js"]);
+        git(&["mv", "src/a.js", "b.js"]);
+        git(&["commit", "-q", "-m", "z"]);
+    };
+    agent.shell(moves, runs).await;
+    let runs = || {
+        writes("own", "own.js");
+        git(&["commit", "-q", "-m", "own"]);
+    };
+    agent.shell("git commit -m own", runs).await;
+    // What else is in such a commit, and one written in the same second, stays the owner's.
+    for (branch, file) in [("mixed", "package.json"), ("beside", "lib.js")] {
+        let runs = || {
+            writes(branch, file);
+            std::fs::write(app.join("lib.js"), branch).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "--date=@1800000000", "-m", "own"]);
+        };
+        agent.shell("git commit -m own", runs).await;
+    }
+
+    for (branch, is_mikas) in [
+        ("merged", true),
+        ("reset", true),
+        ("renamed", true),
+        ("mixed", true),
+        ("own", false),
+        ("beside", false),
+        ("earlier", false),
+    ] {
+        let session = desk.client.session(&desk.project, true).await;
+        let (_, mut other) = desk.lab.chat(&mut desk.client, &session).await;
+        assert_eq!(held(&mut other, "npm ci").await, None);
+        lab::git(Path::new(&session.workdir), &["merge", "-q", branch]);
+        let why = held(&mut other, "npm ci").await;
+        let names = why.map(|why| why.contains("Mika"));
+        assert_eq!(names, is_mikas.then_some(true), "{branch}");
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_squash_elsewhere_and_before_github_can_say_is_theirs_too() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let commit = desk.mika_pushes("main", &["package.json"], PULL);
+    gh().reply("query Head(", "nothing to read");
+    let checks_out = || desk.checks_out_pull();
+    agent.shell_held("gh pr checkout 7", checks_out).await;
+    let aside = desk.lab.folders.path().join("aside");
+    let there = aside.to_str().unwrap().replace('\\', "/");
+    let squashes = format!(
+        "git worktree add -b squashed {there} main && cd {there} && git merge --squash pr-7 && git commit -m x"
+    );
+    let (call, _) = agent.begin(&squashes).await;
+    let adds = ["worktree", "add", "-q", "-b", "squashed", &there, "main"];
+    desk.lab.git(&adds);
+    lab::git(&aside, &["merge", "-q", "--squash", "pr-7"]);
+    lab::git(&aside, &["commit", "-q", "-m", "x"]);
+    agent.ran(&call, &squashes).await;
+    github_has_pull("Mika", &commit, &["package.json"]);
+    let builds = format!("cd {there} && npm ci");
+    let why = agent.shell_held(&builds, || ()).await;
+    assert!(why.contains("Mika"), "{why}");
+
+    let session = desk.client.session(&desk.project, true).await;
+    let (_, mut other) = desk.lab.chat(&mut desk.client, &session).await;
+    lab::git(Path::new(&session.workdir), &["merge", "-q", "squashed"]);
+    let why = held(&mut other, "npm ci").await.unwrap();
+    assert!(why.contains("Mika"), "{why}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
 async fn an_ok_for_one_branch_does_not_cover_another() {
     let mut desk = Desk::new().await;
     desk.github();
@@ -1030,6 +1313,79 @@ async fn a_diff_only_read_counts_as_text_until_it_is_applied() {
     assert_eq!(held(&mut agent, "npm ci").await, None, "it never ran");
     agent.shell(applies, || ()).await;
     assert!(held(&mut agent, "npm ci").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_ok_does_not_cover_a_diff_that_can_be_newer() {
+    let mut desk = Desk::new().await;
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let (prints, applies) = ("gh pr diff 7 > x.diff", "git apply x.diff");
+    let both = "gh pr diff 7 | git apply";
+    let pushes = |commit, file| move || github_has_pull("Mika", commit, &[file]);
+    pushes("a1", "package.json")();
+    agent.shell(prints, || ()).await;
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    for command in [prints, applies, both] {
+        agent.shell(command, || ()).await;
+        assert_eq!(held(&mut agent, "npm ci").await, None, "{command}");
+    }
+
+    // Pushed while it was printed, before that, and while one command did both.
+    agent.shell(prints, pushes("a2", "build.rs")).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "it is only printed");
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("build.rs"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    pushes("a3", "setup.py")();
+    agent.shell(prints, || ()).await;
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("setup.py"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    agent.shell(both, pushes("a4", "Makefile")).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("Makefile"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+
+    // The end of one in the background tells nothing, and GitHub may not say.
+    let (call, _) = agent.begin(prints).await;
+    agent.left_running(&call, prints).await;
+    pushes("a5", "go.mod")();
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("go.mod"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    let fails = || gh().reply("query Head(", "nothing to read");
+    agent.shell(both, fails).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    let (call, _) = agent.begin(prints).await;
+    agent.left_running(&call, prints).await;
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+
+    // Once it says again, nothing is asked twice.
+    agent.shell(prints, pushes("a5", "go.mod")).await;
+    for command in [applies, prints, applies, "patch -p1 < own.diff"] {
+        let (call, _) = agent.begin(command).await;
+        agent.ran(&call, command).await;
+        assert_eq!(held(&mut agent, "npm ci").await, None, "{command}");
+    }
+    for command in [
+        "gh pr diff 7 | git apply && npm ci",
+        "gh pr diff 7 | patch -p1 && npm ci",
+    ] {
+        let answer = agent.begin(command).await.1;
+        assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
+    }
     desk.lab.stop().await;
 }
 

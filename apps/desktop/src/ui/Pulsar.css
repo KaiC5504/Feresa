@@ -1,21 +1,73 @@
 .pulsar {
+  position: relative;
+  display: inline-block;
   flex: none;
   width: 14px;
   height: 14px;
+}
+
+.pulsar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
   overflow: visible;
   fill: var(--accent-text);
 }
 
 .pulsar-ring {
+  position: absolute;
+  inset: 0;
+  animation: pulsar 2.2s infinite;
+  /* cubic-bezier(0.22, 1, 0.36, 1) in 44 steps: a smooth one has the window drawn at the full rate of the monitor. */
+  animation-timing-function: linear(
+    0 0% 2.27%,
+    0.101 2.27% 4.55%,
+    0.197 4.55% 6.82%,
+    0.286 6.82% 9.09%,
+    0.37 9.09% 11.36%,
+    0.446 11.36% 13.64%,
+    0.516 13.64% 15.91%,
+    0.578 15.91% 18.18%,
+    0.634 18.18% 20.45%,
+    0.683 20.45% 22.73%,
+    0.727 22.73% 25%,
+    0.765 25% 27.27%,
+    0.798 27.27% 29.55%,
+    0.827 29.55% 31.82%,
+    0.852 31.82% 34.09%,
+    0.874 34.09% 36.36%,
+    0.892 36.36% 38.64%,
+    0.909 38.64% 40.91%,
+    0.922 40.91% 43.18%,
+    0.935 43.18% 45.45%,
+    0.945 45.45% 47.73%,
+    0.954 47.73% 50%,
+    0.961 50% 52.27%,
+    0.968 52.27% 54.55%,
+    0.973 54.55% 56.82%,
+    0.978 56.82% 59.09%,
+    0.982 59.09% 61.36%,
+    0.986 61.36% 63.64%,
+    0.988 63.64% 65.91%,
+    0.991 65.91% 68.18%,
+    0.993 68.18% 70.45%,
+    0.994 70.45% 72.73%,
+    0.996 72.73% 75%,
+    0.997 75% 77.27%,
+    0.998 77.27% 81.82%,
+    0.999 81.82% 86.36%,
+    1 86.36% 100%
+  );
+}
+
+.pulsar-ring > svg {
   fill: none;
   stroke: var(--accent-text);
   stroke-width: 1.2;
-  transform-origin: 8px 8px;
-  animation: pulsar 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 /* Half a turn behind, so one ring sets out while the other fades. */
-.pulsar-ring + .pulsar-ring {
+.pulsar-late {
   animation-delay: -1.1s;
 }
 
@@ -36,7 +88,7 @@
     animation: none;
   }
 
-  .pulsar-ring + .pulsar-ring {
+  .pulsar-late {
     display: none;
   }
 }

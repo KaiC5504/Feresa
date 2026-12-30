@@ -33,13 +33,28 @@ pub(super) const META: &str = include_str!("queries/meta.graphql");
 
 pub(super) const ISSUE: &str = concat!(
     include_str!("queries/issue.graphql"),
+    include_str!("queries/issue_timeline.graphql"),
     include_str!("queries/issue_row.graphql"),
+    include_str!("queries/events.graphql"),
+);
+
+/// The rest of a timeline `ISSUE` gave only the start of.
+pub(super) const MORE_ISSUE_TIMELINE: &str = concat!(
+    include_str!("queries/more_issue_timeline.graphql"),
+    include_str!("queries/issue_timeline.graphql"),
     include_str!("queries/events.graphql"),
 );
 
 pub(super) const PULL: &str = concat!(
     include_str!("queries/pull.graphql"),
+    include_str!("queries/pull_timeline.graphql"),
     include_str!("queries/pull_row.graphql"),
+    include_str!("queries/events.graphql"),
+);
+
+pub(super) const MORE_PULL_TIMELINE: &str = concat!(
+    include_str!("queries/more_pull_timeline.graphql"),
+    include_str!("queries/pull_timeline.graphql"),
     include_str!("queries/events.graphql"),
 );
 

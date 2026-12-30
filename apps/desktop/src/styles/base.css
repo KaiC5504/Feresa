@@ -152,3 +152,8 @@ code {
 ::-webkit-scrollbar-thumb:active {
   background-color: var(--scroll-thumb-active);
 }
+
+/* Set by shell/caret.ts on the field that has the focus. */
+[data-caret="still"] {
+  caret-animation: manual;
+}

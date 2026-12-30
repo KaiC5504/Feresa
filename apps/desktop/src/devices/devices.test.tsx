@@ -11,6 +11,7 @@ import { pickRequest } from "../picker/request";
 import type { DeviceUpdateState } from "../protocol/DeviceUpdateState";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
+import type { PairedPhone } from "../protocol/PairedPhone";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import { box, called, card, CHAT, LAPTOP, menuOf, moved, moveOf, open, openDevice, placed, resting, row, sessionAt, SHUT_DOWN, tiles } from "./testing";
 
@@ -702,6 +703,40 @@ describe("devices", () => {
     await settle();
     view.getByRole("dialog", { name: "Laptop" });
     expect(called(conn, "device.unpair")).toHaveLength(0);
+  });
+
+  it("one_of_two_iphones_with_the_same_name_is_removed_from_its_own_box", async () => {
+    const now: PairedPhone = { id: "new", name: "iPhone", paired_ms: Date.now() - 60_000, last_seen_ms: Date.now(), link: "same_network" };
+    const before: PairedPhone = { id: "old", name: "iPhone", paired_ms: Date.now() - 3.5 * 24 * 60 * 60_000, link: "away" };
+    const { conn, view } = await open({ phone: { phones: [now, before] } });
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    const old = [...document.querySelectorAll<HTMLElement>(".device-tile")].find((tile) => tile.textContent === "iPhoneOff")!;
+    fireEvent.click(old);
+    await settle();
+    within(view.getByRole("dialog", { name: "iPhone" })).getByText(/^Off · paired .*, not seen since$/);
+
+    fireEvent.click(view.getByRole("button", { name: "Remove iPhone" }));
+    await settle();
+    const asked = within(view.getByRole("dialog", { name: "Remove “iPhone”?" }));
+    asked.getByText(/^Paired .*, \d\d:\d\d\. Not seen since\.$/);
+    conn.emit("phone.changed", { phones: [now, { ...before, last_seen_ms: Date.now(), link: "same_network" }] });
+    await settle();
+    asked.getByText(/^Paired .*, \d\d:\d\d\. Connected now, same network\.$/);
+    conn.emit("phone.changed", { phones: [now, before] });
+    await settle();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await settle();
+    view.getByRole("dialog", { name: "iPhone" });
+    expect(called(conn, "phone.remove")).toHaveLength(0);
+
+    fireEvent.click(view.getByRole("button", { name: "Remove iPhone" }));
+    await settle();
+    fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    await settle();
+    expect(called(conn, "phone.remove").map((call) => call.params)).toEqual([{ phone_id: "old" }]);
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(tiles().filter((tile) => tile?.startsWith("iPhone"))).toEqual(["iPhoneOn"]);
   });
 
   it("the_box_of_a_device_that_is_gone_closes_and_stays_closed", async () => {

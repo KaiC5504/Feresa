@@ -402,6 +402,15 @@ pub enum TimelineEntry {
     Review(GithubReview),
 }
 
+/// Entries missing from a long timeline, all in one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GithubLeftOut {
+    /// For a pull request the most there can be: GitHub counts replies it never lists.
+    pub count: u32,
+    /// How many entries of the timeline stand before them.
+    pub after: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(optional_fields)]
 pub struct GithubIssue {
@@ -429,9 +438,11 @@ pub struct GithubIssue {
     pub sub_issues: Vec<GithubLink>,
     pub assignees: Vec<String>,
     pub timeline: Vec<TimelineEntry>,
-    /// The timeline was cut short; the rest is on github.com.
+    /// Not all of the timeline is here; the rest is on github.com.
     #[serde(default)]
     pub more_on_github: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<GithubLeftOut>,
     /// Pull requests that close it.
     #[serde(default)]
     pub linked: Vec<GithubLink>,
@@ -475,6 +486,8 @@ pub struct GithubPull {
     pub timeline: Vec<TimelineEntry>,
     #[serde(default)]
     pub more_on_github: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<GithubLeftOut>,
     pub base: String,
     pub head: String,
     /// The fork's owner, when the head branch lives in a fork.

@@ -1,5 +1,6 @@
 # Compiled into the core and sent to Claude as they are.
 crates/core/src/guides/*.md text eol=lf
+crates/core/tests/told/*.md text eol=lf
 # Sent to the Mac as they are.
 apps/desktop/electron/simulator/run.sh text eol=lf
 apps/desktop/electron/simulator/watch.sh text eol=lf

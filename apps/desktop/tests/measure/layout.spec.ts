@@ -870,8 +870,15 @@ describe.each(SCALES)("at display scale %s", (scale) => {
   });
 });
 
-describe("the stars of working sessions", () => {
-  it("twinkle on the compositor alone, all in the same steps", async () => {
+describe("the marks that never stop moving", () => {
+  // Each by its animation, with the class of what it moves and how many of it the page below has at least.
+  const marks = [
+    { animation: "twinkle", moved: "twinkle", least: 3 },
+    { animation: "pulsar", moved: "pulsar-ring", least: 2 },
+    { animation: "issue-mark-travel", moved: "issue-mark-places", least: 1 },
+  ];
+
+  it("run on the compositor alone, all in the same steps", async () => {
     const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1.5 });
     const page = await context.newPage();
     // From before the page is there: Chrome writes an animation into the trace only as it starts.
@@ -881,35 +888,52 @@ describe("the stars of working sessions", () => {
     await page.locator(".chat-row").first().waitFor();
     await page.evaluate(async () => {
       const fake = (window as unknown as { feresaFake: FakeConnection }).feresaFake;
+      const pull = { kind: "pull" as const, number: 59, title: "Draft the filter", url: "https://github.com/KaiC5504/Feresa/pull/59" };
+      const checks = { state: "pending" as const, passed: 1, failed: 0, pending: 2 };
+      const summary = { ...pull, state: "open", draft: false, author: "KaiC5504", created_ms: 0, updated_ms: 0, comments: 0, labels: [], checks };
+      const request = fake.request.bind(fake) as (method: string, params: unknown) => Promise<unknown>;
+      fake.request = (async (method: string, params: unknown) =>
+        method === "github.summary" ? summary : request(method, params)) as unknown as typeof fake.request;
+      for (const session of await fake.request("session.list", {})) fake.emit("session.changed", { ...session, pull });
+      const background_tasks = [{ id: "t1", kind: "command" as const, name: "Start the dev server", started_ms: Date.now() }];
       const entries = [{ text: "Draft the filter", status: "in_progress" as const }];
       const item = { id: "plan", at_ms: Date.now(), body: { type: "todo" as const, entries } };
       for (const thread_id of fake.subscribed) {
-        const { seq } = await fake.request("thread.open", { thread_id });
+        const { seq, meta } = await fake.request("thread.open", { thread_id });
         fake.emit("thread.event", { thread_id, seq: seq + 1, event: { type: "upsert", item } });
+        fake.emit("thread.event", { thread_id, seq: seq + 2, event: { type: "meta", meta: { ...meta, background_tasks } } });
       }
     });
     await page.locator(".panel-step-in_progress").waitFor();
+    await page.locator(".pulsar").first().waitFor();
+    await page.locator(".issue-mark-checks-pending").first().waitFor();
     // Each sets out at a time of its own and falls in with the others once it runs.
-    const steps = () =>
-      page.evaluate(() =>
-        document
-          .getAnimations()
-          .filter((a) => (a as CSSAnimation).animationName === "twinkle")
-          .map((a) => (typeof a.startTime === "number" ? Math.abs(a.startTime - Math.round(a.startTime / 50) * 50) : Infinity)),
+    const steps = (animation: string) =>
+      page.evaluate(
+        (animation) =>
+          document
+            .getAnimations()
+            .filter((a) => (a as CSSAnimation).animationName === animation)
+            .map((a) => (typeof a.startTime === "number" ? Math.abs(a.startTime - Math.round(a.startTime / 50) * 50) : Infinity)),
+        animation,
       );
-    await expect.poll(async () => (await steps()).every((off) => off < 0.01)).toBe(true);
-    expect((await steps()).length).toBeGreaterThan(2);
+    for (const { animation, least } of marks) {
+      await expect.poll(async () => (await steps(animation)).every((off) => off < 0.01), { message: animation }).toBe(true);
+      expect((await steps(animation)).length, animation).toBeGreaterThanOrEqual(least);
+    }
     const { traceEvents } = JSON.parse((await browser.stopTracing()).toString()) as {
       traceEvents: { name: string; ph: string; id2?: { local?: string }; args?: { data?: { nodeName?: string; compositeFailed?: number } } }[];
     };
     await context.close();
 
     const animations = traceEvents.filter((e) => e.name === "Animation");
-    const stars = new Set(
-      animations.filter((e) => e.ph === "b" && e.args?.data?.nodeName?.includes("twinkle")).map((e) => e.id2?.local),
-    );
-    expect(stars.size).toBeGreaterThan(2);
-    const failed = animations.filter((e) => stars.has(e.id2?.local) && (e.args?.data?.compositeFailed ?? 0) !== 0);
-    expect(failed, "stars Chrome could not composite").toEqual([]);
+    for (const { moved, least } of marks) {
+      const seen = new Set(
+        animations.filter((e) => e.ph === "b" && e.args?.data?.nodeName?.includes(moved)).map((e) => e.id2?.local),
+      );
+      expect(seen.size, moved).toBeGreaterThanOrEqual(least);
+      const failed = animations.filter((e) => seen.has(e.id2?.local) && (e.args?.data?.compositeFailed ?? 0) !== 0);
+      expect(failed, `${moved} Chrome could not composite`).toEqual([]);
+    }
   });
 });
