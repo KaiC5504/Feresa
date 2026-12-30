@@ -66,6 +66,7 @@ pub fn spec_from_args(args: &[String]) -> ThreadStart {
         rules: None,
         temp: None,
         sets_progress: false,
+        without_folders_own: false,
     }
 }
 

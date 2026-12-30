@@ -13,6 +13,7 @@ mod writes;
 
 use std::time::Duration;
 
+use feresa_protocol::FileChange;
 use feresa_protocol::{
     FileDiff, GhState, GithubCounts, GithubIssue, GithubItemParams, GithubKind, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubRepo,
@@ -541,6 +542,38 @@ pub async fn pull_files(core: &Core, params: &GithubItemParams) -> Result<Vec<Fi
     let files: Vec<FileDiff> = pages.into_iter().flatten().collect();
     remembered::write(core, key(), &files).await;
     Ok(files)
+}
+
+/// The number of the pull request that GitHub CLI finds by its branch.
+pub(crate) async fn pull_of_branch(core: &Core, repo: &GithubRepo, branch: &str) -> Option<u32> {
+    let named = format!("{}/{}", repo.owner, repo.repo);
+    let args = ["pr", "view", branch, "-R", &named, "--json", "number"];
+    let said = run(core, args.map(str::to_owned).to_vec(), None)
+        .await
+        .ok()?;
+    let said: Value = serde_json::from_slice(&said).ok()?;
+    u32::try_from(said["number"].as_u64()?).ok()
+}
+
+/// The paths a pull request of any repository changes, and how.
+pub(crate) async fn changed_paths(
+    core: &Core,
+    repo: &GithubRepo,
+    number: u32,
+) -> Result<Vec<(String, FileChange)>, RpcError> {
+    let mut paths = Vec::new();
+    for page in 1..=MAX_FILE_PAGES {
+        let files = file_page(core, repo, number, page).await?;
+        let is_last = files.len() < FILES_PER_PAGE;
+        paths.extend(files.into_iter().map(|file| (file.path, file.change)));
+        if is_last {
+            return Ok(paths);
+        }
+    }
+    // GitHub lists no more than these, so one of the rest can run by itself too.
+    Err(github_unavailable(
+        "The pull request changes too many files.",
+    ))
 }
 
 async fn file_page(

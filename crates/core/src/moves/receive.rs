@@ -29,6 +29,7 @@ use super::{Arriving, FilesUndo, Hashes, Stopped, arrival, broke, conversations,
 use super::{ignored, records};
 use crate::Core;
 use crate::git;
+use crate::outside::code::changes_agents_in;
 use crate::paths::project_folder;
 use crate::prefs;
 use crate::store::moves::{self as store, MoveState};
@@ -373,12 +374,19 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
         let Some(conversation) = chat.thread.agent_session_id.as_ref().filter(has_it) else {
             continue;
         };
-        prove(core, &chat.thread, conversation, &landed.folder)
-            .await
-            .map_err(broke(format!(
-                "Claude Code on {you} could not open the chat \"{}\".",
-                wire::one_line(&chat.thread.title)
-            )))?;
+        let is_strangers = changes_agents_in(&records.outside_code);
+        prove(
+            core,
+            &chat.thread,
+            conversation,
+            &landed.folder,
+            is_strangers,
+        )
+        .await
+        .map_err(broke(format!(
+            "Claude Code on {you} could not open the chat \"{}\".",
+            wire::one_line(&chat.thread.title)
+        )))?;
     }
     let kept = record.clone();
     blocking(move || {
@@ -521,6 +529,7 @@ async fn prove(
     chat: &feresa_protocol::Thread,
     conversation: &str,
     folder: &Path,
+    is_strangers: bool,
 ) -> anyhow::Result<()> {
     let driver = core.config.drivers.find(chat.agent).await;
     let driver = driver.context("the chat's agent is not installed")?;
@@ -535,6 +544,7 @@ async fn prove(
         rules: None,
         temp: None,
         sets_progress: false,
+        without_folders_own: is_strangers,
     };
     let mut running = driver.start(start, &chat.id.0).await?;
     let opened = timeout(OPENING, async {

@@ -39,6 +39,10 @@ pub struct ThreadStart {
     /// Its MCP server has the tool that sets the owner's list of steps.
     #[serde(default)]
     pub sets_progress: bool,
+    /// Leaves out the folder's own settings, hooks, MCP servers and instructions, which are a
+    /// stranger's there and would run as the agent starts.
+    #[serde(default)]
+    pub without_folders_own: bool,
 }
 
 /// The command line of a stdio MCP server.

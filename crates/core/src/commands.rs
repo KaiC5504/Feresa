@@ -90,6 +90,33 @@ pub fn is_shell(program: &str) -> bool {
     SHELLS.contains(&program)
 }
 
+fn closed(chars: &mut Peekable<Chars>, open: char, close: char) -> String {
+    let mut inner = String::new();
+    let mut depth = 1;
+    for c in chars.by_ref() {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+        }
+        if depth == 0 {
+            break;
+        }
+        inner.push(c);
+    }
+    inner
+}
+
+/// One pair of brackets holds all of the text, which makes the ones around it a sum's in Bash.
+fn is_bracketed(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('(') else {
+        return false;
+    };
+    let mut rest = rest.chars().peekable();
+    closed(&mut rest, '(', ')');
+    text.ends_with(')') && rest.next().is_none()
+}
+
 impl<'a> Splitter<'a> {
     fn new(line: &'a str, shell: Shell) -> Splitter<'a> {
         Splitter {
@@ -155,10 +182,16 @@ impl<'a> Splitter<'a> {
                     }
                 }
                 '(' if powershell && self.at_argument() => self.bracketed(),
+                '(' if !powershell && self.runs_nothing() => {}
                 '(' => {
                     self.end_command();
                     self.subshells += 1;
                     self.within.push(self.subshells);
+                }
+                // The pattern of a `case`, as nothing is open that this could close.
+                ')' if !powershell && self.within.is_empty() => {
+                    self.word = None;
+                    self.words.clear();
                 }
                 ')' => {
                     self.end_command();
@@ -208,6 +241,35 @@ impl<'a> Splitter<'a> {
         }
         let inner = self.until_closed('(', ')');
         self.output_of(&inner);
+    }
+
+    /// Bash's brackets that hold no command, read to their end: of `name()`, `name=(…)` and
+    /// `((…))`.
+    fn runs_nothing(&mut self) -> bool {
+        if self.chars.peek() == Some(&')') {
+            let Some(name) = self.word.as_mut().or(self.words.last_mut()) else {
+                return false;
+            };
+            name.text.push_str("()");
+            self.chars.next();
+            self.end_command();
+            return true;
+        }
+        let is_list = self
+            .word
+            .as_ref()
+            .is_some_and(|word| word.text.ends_with('='));
+        if !is_list && (self.word.is_some() || self.chars.peek() != Some(&'(')) {
+            return false;
+        }
+        let mut ahead = self.chars.clone();
+        let inner = closed(&mut ahead, '(', ')');
+        let runs = inner.contains("$(") || inner.contains('`') || inner.contains("<(");
+        if runs || (!is_list && !is_bracketed(&inner)) {
+            return false;
+        }
+        self.chars = ahead;
+        true
     }
 
     fn output_of(&mut self, inner: &str) {
@@ -265,7 +327,14 @@ impl<'a> Splitter<'a> {
             None
         };
         if let Some(inner) = command {
-            self.output_of(&inner);
+            let is_sum = is_bracketed(&inner) && !inner.contains("$(") && !inner.contains('`');
+            if is_sum && self.shell == Shell::Bash {
+                let word = self.word();
+                word.open = true;
+                word.text.push_str(&format!("$({inner})"));
+            } else {
+                self.output_of(&inner);
+            }
             return;
         }
         self.word().open = true;
@@ -277,20 +346,7 @@ impl<'a> Splitter<'a> {
     }
 
     fn until_closed(&mut self, open: char, close: char) -> String {
-        let mut inner = String::new();
-        let mut depth = 1;
-        for c in self.chars.by_ref() {
-            if c == open {
-                depth += 1;
-            } else if c == close {
-                depth -= 1;
-            }
-            if depth == 0 {
-                break;
-            }
-            inner.push(c);
-        }
-        inner
+        closed(&mut self.chars, open, close)
     }
 
     /// Adds the commands of a text inside this one, as a subshell's.

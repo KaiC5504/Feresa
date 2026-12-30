@@ -6,10 +6,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AppAsked, AppPrograms, AppUseParams, BrowserAsked, BrowserUseParams, EventKind, FileAsked,
-    MacClosed, MacCommands, MacProgram, OnAppAsked, OnAppPrograms, OnBrowserAsked, OnFileAsked,
-    OnMacCommands, OnScreenAsked, OnSimulatorAsked, PageAnswer, PageTask, RpcError, ScreenAsked,
-    ScreenUseParams, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
+    AppAsked, AppPrograms, AppTask, AppUseParams, BrowserAsked, BrowserUseParams, EventKind,
+    FileAsked, MacClosed, MacCommands, MacProgram, OnAppAsked, OnAppPrograms, OnBrowserAsked,
+    OnFileAsked, OnMacCommands, OnScreenAsked, OnSimulatorAsked, PageAnswer, PageTask, RpcError,
+    ScreenAsked, ScreenUseParams, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
 };
 use tokio::sync::{Notify, oneshot};
 
@@ -206,6 +206,12 @@ pub(crate) async fn run_screen(
 
 pub(crate) async fn run_app(core: &Core, params: AppUseParams) -> Result<PageAnswer, RpcError> {
     let AppUseParams { thread_id, task } = params;
+    if matches!(task, AppTask::Open { .. }) {
+        let session = core.chat(&thread_id).await?.session_id;
+        if let Some(why) = outside::code::app_held(core, &session).await {
+            return Err(conflict(why));
+        }
+    }
     let words = ["app tab", "Look at the app", "app"];
     let asked = |id, thread_id, session_id| AppAsked {
         id,

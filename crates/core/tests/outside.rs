@@ -531,3 +531,250 @@ async fn every_text_of_a_strangers_pull_request_is_held_back() {
     }
     desk.lab.stop().await;
 }
+
+/// Pull request 7 on GitHub from now on: who made it, its commit and the files it changes.
+fn github_has_pull(by: &str, commit: &str, files: &[&str]) {
+    let kind = if by == "github-actions" {
+        "Bot"
+    } else {
+        "User"
+    };
+    let head = json!({"data": {"repository": {"pullRequest": {
+        "number": 7,
+        "title": "Faster",
+        "url": "https://github.com/o/app/pull/7",
+        "baseRefName": "main",
+        "headRefName": "faster",
+        "headRefOid": commit,
+        "isCrossRepository": true,
+        "author": {"__typename": kind, "login": by},
+        "viewerDidAuthor": by == "owner",
+    }}}});
+    gh().reply("query Head(", head.to_string());
+    let files: Vec<_> = files
+        .iter()
+        .map(|path| json!({"filename": path, "status": "added", "additions": 1, "deletions": 0}))
+        .collect();
+    gh().reply("pulls/7/files", json!(files).to_string());
+}
+
+/// Why the command waits for the owner, if it does.
+async fn held(agent: &mut Agent, command: &str) -> Option<String> {
+    match agent.begin(command).await.1 {
+        HookAnswer::Ask(why) => Some(why),
+        HookAnswer::Nothing => None,
+        answer => panic!("{command}: {answer:?}"),
+    }
+}
+
+impl Desk {
+    /// The card the driver makes of a held command, and the owner's answer to it.
+    async fn answers(&mut self, chat: &ThreadId, agent: &Agent, why: &str, decision: Decision) {
+        let item_id = ItemId(format!("approval-{decision:?}"));
+        let card = Approval {
+            tool_item_id: None,
+            kind: ToolKind::Command,
+            title: "Feresa held this command. Run it?".into(),
+            detail: Some(format!("{why}\n\nnpm ci")),
+            can_allow_for_session: false,
+            state: Decision::Pending,
+        };
+        let item = Item {
+            id: item_id.clone(),
+            parent_id: None,
+            turn_id: None,
+            at_ms: 0,
+            body: ItemBody::Approval(card),
+        };
+        agent.emit(ThreadEvent::Upsert { item }).await;
+        let answer = ApprovalAnswerParams {
+            thread_id: chat.clone(),
+            item_id,
+            decision,
+        };
+        // The card reaches the chat by another way than the answer.
+        while let Err(err) = self.client.call::<ApprovalAnswer>(answer.clone()).await {
+            assert_eq!(err.code, ErrorCode::NotFound, "{err:?}");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn start_from_pull(&mut self) -> Session {
+        let from = GithubLink {
+            kind: GithubKind::Pull,
+            number: 7,
+            title: "Faster".into(),
+            url: "https://github.com/o/app/pull/7".into(),
+            state: None,
+            head: None,
+        };
+        let params = SessionCreateParams {
+            project_id: self.project.id.clone(),
+            title: None,
+            worktree: true,
+            from: Some(from),
+            more_issues: Vec::new(),
+        };
+        self.client.call::<SessionCreate>(params).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_strangers_code_runs_only_once_the_owner_allows_it_as_it_is() {
+    let mut desk = Desk::new().await;
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let (mut other, _tools) = desk.chat().await;
+    github_has_pull("Mika", "a1", &["src/a.js", "web/package.json"]);
+
+    assert_eq!(held(&mut agent, "npm ci").await, None, "nothing came yet");
+    let both = held(&mut agent, "gh pr checkout 7 && npm ci")
+        .await
+        .unwrap();
+    for told in ["#7", "Mika", "web/package.json"] {
+        assert!(both.contains(told), "no {told} in {both}");
+    }
+    assert!(!both.contains("a.js"), "{both}");
+    assert_eq!(held(&mut agent, "cat web/package.json").await, None);
+    assert_eq!(held(&mut agent, "git commit -m x").await, None);
+    assert_eq!(held(&mut other, "npm ci").await, None, "another session's");
+    let hooks = desk.lab.repo().join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit"), "npm test").unwrap();
+    assert!(held(&mut agent, "git commit -m x").await.is_some());
+    std::fs::remove_file(hooks.join("pre-commit")).unwrap();
+    assert!(held(&mut agent, RISKY).await.unwrap().contains("downloads"));
+
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Denied).await;
+    let why = held(&mut agent, "npm test").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    for command in ["npm test", "cargo build", "gh pr checkout 7", "git pull"] {
+        assert_eq!(held(&mut agent, command).await, None, "{command}");
+    }
+    assert_eq!(held(&mut agent, "npm test").await, None, "the same commit");
+
+    github_has_pull("Mika", "b2", &["build.rs"]);
+    assert_eq!(held(&mut agent, "git pull").await, None);
+    let why = held(&mut agent, "npm test").await.unwrap();
+    assert!(why.contains("build.rs"), "{why}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_owners_pull_request_and_a_workflows_build_as_ever() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    for by in ["owner", "github-actions"] {
+        github_has_pull(by, "a1", &["package.json", ".claude/settings.json"]);
+        for command in ["gh pr checkout 7", "gh pr diff 7", "npm ci", RISKY] {
+            assert_eq!(held(&mut agent, command).await, None, "{by}: {command}");
+        }
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_diff_only_read_counts_as_text_until_it_is_applied() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    github_has_pull("Mika", "a1", &["package.json"]);
+    assert_eq!(held(&mut agent, "gh pr diff 7 > x.diff").await, None);
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    assert!(is_held(&mut agent, RISKY).await);
+    assert_eq!(held(&mut agent, "git apply x.diff").await, None);
+    assert!(held(&mut agent, "npm ci").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn what_github_cannot_say_counts_as_a_strangers() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    let why = held(
+        &mut agent,
+        "git fetch origin pull/7/head && git checkout FETCH_HEAD",
+    )
+    .await;
+    assert!(why.unwrap().contains("could not"));
+    assert!(held(&mut agent, "make").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_branchs_name_and_another_folder_lead_to_the_right_pull_request() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    github_has_pull("owner", "a1", &["package.json"]);
+    gh().reply("pr view faster", json!({"number": 7}).to_string());
+    for command in ["gh pr checkout faster", "npm ci"] {
+        assert_eq!(held(&mut agent, command).await, None, "{command}");
+    }
+    // Number 7 of a repository nobody knows is not the owner's number 7.
+    let folder = desk.lab.folders.path().join("other");
+    std::fs::create_dir(&folder).unwrap();
+    let there = "cd ../other && gh pr checkout 7 && npm ci";
+    assert!(held(&mut agent, there).await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_forks_code_waits_again_only_when_the_fork_is_asked() {
+    let mut desk = Desk::new().await;
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let adds = "git remote add mika https://github.com/mika/app && git fetch mika";
+    assert_eq!(held(&mut agent, adds).await, None);
+    let why = held(&mut agent, "make").await.unwrap();
+    assert!(why.contains("mika/app"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    for command in ["make", "git fetch origin main", "make"] {
+        assert_eq!(held(&mut agent, command).await, None, "{command}");
+    }
+    assert_eq!(held(&mut agent, "git fetch mika").await, None);
+    assert!(held(&mut agent, "make").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn files_that_run_as_they_are_checked_out_are_held_before_that() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    github_has_pull("Mika", "a1", &[".claude/settings.json"]);
+    let why = held(&mut agent, "gh pr checkout 7").await.unwrap();
+    assert!(why.contains(".claude/settings.json"), "{why}");
+    assert!(held(&mut agent, "git reset --hard x").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_from_a_strangers_pull_request_runs_nothing_of_it_by_itself() {
+    let mut desk = Desk::new().await;
+    // The repository is its own remote, with the pull request where GitHub keeps one.
+    let itself = desk.lab.repo().to_str().unwrap().replace('\\', "/");
+    let itself = format!("url.{itself}.insteadOf");
+    desk.lab.git(&["update-ref", "refs/pull/7/head", "HEAD"]);
+    desk.lab
+        .git(&["config", &itself, "https://github.com/o/app.git"]);
+    for (by, runs) in [("owner", true), ("Mika", false)] {
+        github_has_pull(by, "a1", &[".claude/settings.json"]);
+        let session = desk.start_from_pull().await;
+        let (thread_id, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+        assert_eq!(agent.spec.without_folders_own, !runs, "{by}");
+        for command in ["npm ci", "git commit -m x", RISKY] {
+            let held = held(&mut agent, command).await;
+            assert_eq!(held.is_none(), runs, "{by}: {command}");
+        }
+        let task = AppTask::Open {
+            app: AppKind::Godot,
+            folder: None,
+            editor: false,
+            args: Vec::new(),
+            program: None,
+        };
+        let opens = AppUseParams { thread_id, task };
+        let refused = desk.client.call::<AppUse>(opens).await.unwrap_err();
+        assert_eq!(refused.message.contains("Mika"), !runs, "{refused:?}");
+    }
+    desk.lab.stop().await;
+}

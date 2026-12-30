@@ -3,11 +3,11 @@
 //! risky commands wait for the owner.
 
 mod advisor;
+pub(crate) mod code;
 mod read;
 mod risky;
 mod signs;
 
-use feresa_agents::driver::HookAsk;
 use feresa_protocol::{
     Empty, GithubAround, GithubItemParams, GithubKind, GithubLink, GithubRepo, GithubSummary,
     Outside, OutsideAllowParams, OutsideChoice, OutsideOpinion, OutsideRow, OutsideState,
@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 pub use self::advisor::{Advice, ClaudeOutsideAdvisor, NoOutsideAdvisor, OutsideAdvisor, Passage};
+pub(crate) use self::code::{Held, holds, takes};
 pub(crate) use self::read::read;
 use crate::Core;
 use crate::github;
@@ -501,27 +502,6 @@ pub(crate) async fn was_read(core: &Core, id: &SessionId) {
     let kept = core.store.call(move |db| store::has_read(db, &own)).await;
     if let Err(err) = kept {
         tracing::error!(session = %id.0, "what a session read is not kept: {err:#}");
-    }
-}
-
-/// Why the owner has to decide on the command: it is risky, and the session has read what somebody
-/// else wrote.
-pub(crate) async fn holds(core: &Core, id: &SessionId, ask: &HookAsk) -> Option<String> {
-    let why = risky::risky(ask.input["command"].as_str()?);
-    let first = why.first()?;
-    let own = id.clone();
-    let read = core.store.call(move |db| store::is_reader(db, &own)).await;
-    match read {
-        Ok(false) => None,
-        Ok(true) => Some(format!(
-            "This command {first}, and this chat may have read text by a stranger on GitHub. Run it only if you know what it is."
-        )),
-        Err(err) => {
-            tracing::error!(session = %id.0, "what a session read is not known: {err:#}");
-            Some(format!(
-                "This command {first}, and Feresa could not tell whether this chat has read text by a stranger."
-            ))
-        }
     }
 }
 
