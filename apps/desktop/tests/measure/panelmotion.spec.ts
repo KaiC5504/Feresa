@@ -157,10 +157,12 @@ describe.each(SCALES)("panel motion on a long chat at display scale %s", (scale)
     await page.locator(".right-panel").waitFor();
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     await page.waitForTimeout(500);
-    // The first fade after Chrome starts builds its GPU pipeline, a one-off task of about 35 ms in
-    // Chrome's GPU process (seen in a trace); one close and open first keeps it out of the numbers.
+    // The first fade of each kind after Chrome starts builds its GPU pipeline, a one-off task of 35 to
+    // 170 ms in Chrome's GPU process; one close and open of both sides first keeps it out of the numbers.
     await watch(page, live("Hide right panel"), ".right-panel-edge", ".toggle-slot-end");
     await watch(page, live("Show right panel"), ".right-panel-edge", ".toggle-slot-end");
+    await watch(page, live("Sidebar"), ".frame-sidebar", ".toggle-slot-start");
+    await watch(page, live("Sidebar"), ".frame-sidebar", ".toggle-slot-start");
   });
 
   afterAll(async () => {

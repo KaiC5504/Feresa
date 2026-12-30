@@ -12,7 +12,8 @@ async function fallIn(star: HTMLElement) {
     // Cancelled while it was still starting, when the star is gone again.
     const started = await animation.ready.catch(() => undefined);
     const at = started?.startTime;
-    if (typeof at === "number") animation.startTime = Math.round(at / STEP) * STEP;
+    // Never forward: a start still to come fires `animationend`, which the mark takes for the end of its easing in.
+    if (typeof at === "number") animation.startTime = Math.floor(at / STEP) * STEP;
   }
 }
 
