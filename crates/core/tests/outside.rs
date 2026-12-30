@@ -1083,6 +1083,39 @@ async fn a_branchs_name_and_another_folder_lead_to_the_right_pull_request() {
 }
 
 #[tokio::test]
+async fn a_try_in_another_folder_makes_no_command_of_the_project_wait_again() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let tries = "cd $(mktemp -d) && git init -q && git pull -q ../mika refs/pull/7/head";
+    let updates =
+        "git add -A && git commit -q -m x && git fetch -q origin && git merge origin/main";
+
+    let why = held(&mut agent, tries).await;
+    if let Some(why) = why {
+        desk.answers(&chat, &agent, &why, Decision::Denied).await;
+    }
+    for command in ["npm test", updates, "npm test"] {
+        assert_eq!(held(&mut agent, command).await, None, "denied: {command}");
+    }
+
+    // It ran, and nobody can tell what came: the owner is asked once.
+    let (call, _) = agent.begin(tries).await;
+    agent.ran(&call, tries).await;
+    let why = held(&mut agent, "npm test").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    for command in ["npm test", updates, "git fetch origin main && npm test"] {
+        assert_eq!(held(&mut agent, command).await, None, "allowed: {command}");
+        agent.shell(command, || ()).await;
+    }
+    let again = "cd ../other && git pull && npm test";
+    let answer = agent.begin(again).await.1;
+    assert_ne!(answer, HookAnswer::Nothing, "it can be newer there");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
 async fn a_forks_code_waits_again_only_when_there_is_more_of_it() {
     let mut desk = Desk::new().await;
     desk.github();

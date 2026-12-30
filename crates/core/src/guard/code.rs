@@ -52,6 +52,8 @@ pub(crate) struct Code {
     pub taken: RefCell<Vec<Taken>>,
     /// Newer code of what was taken in before can come with it.
     pub updates: Cell<bool>,
+    /// It does so in another folder than its own.
+    pub updates_elsewhere: Cell<bool>,
     /// The same for a fork, which has a remote of its own.
     pub updates_forks: Cell<bool>,
     /// The remotes it asks by their names: an empty one for what Git takes by itself, `*` for all.
@@ -352,6 +354,9 @@ impl Reader<'_> {
         }
         if sub == "remote" && rest.first().is_some_and(|word| word.text == "update") {
             code.updates.set(true);
+        }
+        if code.updates.get() && self.elsewhere(&folder).is_some() {
+            code.updates_elsewhere.set(true);
         }
         let values = self.values(rest, fed);
         let place = values.iter().find_map(|value| repo_at(value));
@@ -901,6 +906,14 @@ mod tests {
         }
         assert!(read("git pull", Shell::Bash).updates.get());
         assert!(!read("git status", Shell::Bash).updates.get());
+        for (command, elsewhere) in [
+            ("git fetch origin main && cargo test", false),
+            ("cd ../other && git pull", true),
+            ("git -C ../other fetch", true),
+        ] {
+            let code = read(command, Shell::Bash);
+            assert_eq!(code.updates_elsewhere.get(), elsewhere, "{command}");
+        }
         assert!(read("gh pr diff 5 | git apply", Shell::Bash).applies.get());
         assert!(read("patch -p1 < x.diff", Shell::Bash).applies.get());
     }

@@ -306,6 +306,7 @@ pub(crate) async fn takes(
     let applies = code.applies.get();
     let (updates, updates_forks) = (code.updates.get(), code.updates_forks.get());
     let runs_at_once = code.runs.get() == Runs::Code && code.moves.get();
+    let updates_elsewhere = code.updates_elsewhere.get();
     let pulls_its_own = code.pulls.get();
     let remotes = code.remotes.into_inner();
     let (taken, mut named) = (code.taken.into_inner(), code.named.into_inner());
@@ -352,6 +353,10 @@ pub(crate) async fn takes(
     let own_folder = || folder_of(None, ask);
     for had in had.iter().filter(|had| updates && had.here) {
         if coming.iter().any(|it| is_same(&it.pull, had)) {
+            continue;
+        }
+        // It is of no repository Feresa knows, so an update of the session's own brings none of it.
+        if had.repo.is_empty() && own.is_some() && !updates_elsewhere {
             continue;
         }
         if had.number > 0 {
