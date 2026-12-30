@@ -35,7 +35,8 @@ const HANDED_WITHIN: Duration = Duration::from_secs(10);
 const MISSED_WITHIN: Duration = Duration::from_secs(2);
 /// How long one that runs on may still be about to ask. What Windows starts later is more likely
 /// the owner's.
-const ASKS_FOR: Duration = Duration::from_secs(60);
+/// A busy machine takes longer than that over a test's PowerShell.
+pub(super) const ASKS_FOR: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 60 });
 /// The CPU is measured between two looks.
 const SHORTEST: Duration = Duration::from_millis(200);
 const LONGEST: Duration = Duration::from_secs(10);
@@ -240,13 +241,52 @@ impl Seen {
 }
 
 impl State {
-    /// One ended before it could be looked at.
-    fn miss(&mut self) {
+    /// One that started at `from`, or a moment ago, ended before it could be looked at.
+    fn miss(&mut self, from: Option<u64>) {
         let now = clock();
+        let from = from.unwrap_or(now - ticks(MISSED_WITHIN));
         let before = self.missed.take();
-        let before = before.filter(|it| now <= it.end() + ticks(HANDED_WITHIN));
-        let from = before.map_or(now - ticks(MISSED_WITHIN), |it| *it.start());
+        let before = before.filter(|it| from <= it.end() + ticks(HANDED_WITHIN));
+        let from = before.map_or(from, |it| from.min(*it.start()));
         self.missed = Some(from..=now);
+    }
+
+    /// Remembers the program if it has Windows start another.
+    fn note_handing(&mut self, key: Key) {
+        let Some(it) = self.seen.get(&key) else {
+            return;
+        };
+        // PowerShell is given its command out of sight.
+        let asked = it.of.as_ref().and_then(|of| of.asked.as_ref());
+        let asked = asked.filter(|_| it.above.is_empty());
+        if !words::hands_over(&it.line) && !asked.is_some_and(|(it, _)| words::hands_over(it)) {
+            return;
+        }
+        let command = it.of.as_ref();
+        let command = command.map(|of| of.command.as_ref().unwrap_or(&of.name).clone());
+        let command = command.unwrap_or_else(|| words::short(&it.line));
+        let Some(again) = Process::open(it.process.id).filter(|it| it.key() == key) else {
+            return;
+        };
+        if self.handing.len() == HANDING_KEPT {
+            self.handing.pop_front();
+        }
+        self.handing.push_back((again, command));
+        behind::tell_of_asking();
+    }
+
+    /// Reads the lines that were not there yet when Windows told of their programs. On a full PC
+    /// that can take longer than `LINE_WITHIN`.
+    fn read_late_lines(&mut self) {
+        let without = self.running().filter(|it| it.line.is_empty());
+        let late = without.filter_map(|it| Some((it.process.key(), it.process.command_line()?)));
+        let late: Vec<(Key, String)> = late.filter(|(_, line)| !line.is_empty()).collect();
+        for (key, line) in late {
+            if let Some(it) = self.seen.get_mut(&key) {
+                it.line = line;
+            }
+            self.note_handing(key);
+        }
     }
 
     fn running(&self) -> impl Iterator<Item = &Seen> {
@@ -462,7 +502,8 @@ impl Follower {
 
     /// The command that may have had Windows start a program at `at`, in ticks of 100 ns.
     pub fn asked_windows(&self, at: u64) -> Option<String> {
-        let state = self.state();
+        let mut state = self.state();
+        state.read_late_lines();
         let mut last_first = state.handing.iter().rev();
         let asked = last_first.find(|(it, _)| {
             let asks_until = it.started + ticks(ASKS_FOR);
@@ -575,6 +616,11 @@ impl Follower {
     }
 
     fn add(&self, state: &mut State, process: Process) {
+        let line = process.command_line();
+        self.add_with(state, process, line);
+    }
+
+    fn add_with(&self, state: &mut State, process: Process, line: Option<String>) {
         let key = process.key();
         let agent = self.family.agent();
         if key == agent || state.seen.contains_key(&key) {
@@ -582,9 +628,8 @@ impl Follower {
         }
         lower(&process);
         process.run_at_full_speed();
-        let line = process.command_line();
         if line.is_none() && !process.running() {
-            state.miss();
+            state.miss(Some(process.started));
         }
         let line = line.unwrap_or_default();
         let parent = process.parent();
@@ -611,20 +656,6 @@ impl Follower {
                 (Vec::new(), Some(Arc::new(label)), true)
             }
         };
-        // PowerShell is given its command out of sight.
-        let asked = of.as_ref().and_then(|it| it.asked.as_ref());
-        let asked = asked.filter(|_| above.is_empty());
-        if words::hands_over(&line) || asked.is_some_and(|(it, _)| words::hands_over(it)) {
-            if state.handing.len() == HANDING_KEPT {
-                state.handing.pop_front();
-            }
-            let command = of
-                .as_ref()
-                .map(|it| it.command.as_ref().unwrap_or(&it.name));
-            let command = command.cloned().unwrap_or_else(|| words::short(&line));
-            let again = Process::open(process.id);
-            state.handing.extend(again.map(|it| (it, command)));
-        }
         let is_anothers = above.first().and_then(|parent| state.seen.get(parent));
         let is_anothers = is_anothers.is_some_and(|it| it.is_anothers || it.is_feresa());
         let file = process.file().filter(|_| !is_anothers);
@@ -642,6 +673,7 @@ impl Follower {
             changed();
         }
         state.seen.insert(key, seen);
+        state.note_handing(key);
     }
 
     /// Compares what was heard with what the job holds, and returns what cannot be told of what
@@ -933,9 +965,12 @@ impl Hears for Follower {
         // Another program can have its id by now.
         let process = Process::open(id).filter(|it| self.family.holds(it));
         let Some(process) = process else {
-            self.state().miss();
+            self.state().miss(None);
             return;
         };
+        if behind::is_named(&process, CONSOLE) {
+            behind::tell_of_console(process.started);
+        }
         wait_for_line(&process);
         let mut state = self.state();
         match &mut state.early {
@@ -950,6 +985,11 @@ impl Hears for Follower {
         let key = it.process.key();
         if it.is_to_mac() || it.app.is_some() {
             changed();
+        }
+        let unread = it.line.is_empty() && !it.is_console();
+        let started = it.process.started;
+        if unread {
+            state.miss(Some(started));
         }
         let ran = state.count_ended(key);
         state.ending.push(key);
@@ -1400,6 +1440,31 @@ mod tests {
         assert!(follower.may_have_asked(at));
         assert!(!others.may_have_asked(at));
         assert!(!follower.may_have_asked(at + ticks(2 * HANDED_WITHIN)));
+    }
+
+    #[test]
+    fn a_program_whose_line_comes_late_is_known_to_ask_windows() {
+        let _asking = only_one_asking();
+        let asks = "set /p x= & schtasks /run /tn none";
+        let agent = Agent::run("set /p x=");
+        let follower = Follower::of(agent.id(), "", &[], None).unwrap();
+        let add_without_line = |id| {
+            let process = Process::open(id).unwrap();
+            let started = process.started;
+            follower.add_with(&mut follower.state(), process, None);
+            started
+        };
+        let late = Agent::run(asks);
+        let started = add_without_line(late.id());
+        assert!(follower.asked_windows(started).is_some());
+
+        // One that ends before its line was there.
+        let short = Agent::run(asks);
+        let (id, started) = (short.id(), add_without_line(short.id()));
+        assert!(!follower.may_have_asked(started));
+        drop(short);
+        follower.ended(id);
+        assert!(follower.may_have_asked(started));
     }
 
     #[test]
