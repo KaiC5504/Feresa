@@ -22,7 +22,10 @@ final class DemoLive {
     // MARK: Terminals
 
     func look(at place: Look?, _ model: Model) {
-        guard let demo = model.demo, let place else { return }
+        guard let demo = model.demo, let place else {
+            (model.terminals, model.pages, model.pagePicture) = (nil, nil, nil)
+            return
+        }
         switch place {
         case .terminal(_, let terminal):
             if model.terminals == nil {

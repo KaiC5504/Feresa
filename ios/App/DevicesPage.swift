@@ -1,7 +1,8 @@
 import FeresaLink
 import SwiftUI
 
-struct SettingsPage: View {
+/// The paired devices, and what is set on this iPhone.
+struct DevicesPage: View {
     @Environment(Model.self) private var model
     @Environment(\.openURL) private var openURL
     @AppStorage(Lock.setting) private var faceID = false
@@ -9,9 +10,28 @@ struct SettingsPage: View {
     @State private var asksToUnpair = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            PlaceTitle(text: "Devices")
+            list
+                .placeList(.devices)
+                .scrollDismissesKeyboard(.interactively)
+        }
+        .confirmationDialog("Unpair this iPhone?", isPresented: $asksToUnpair, titleVisibility: .visible) {
+            Button("Unpair", role: .destructive) { Task { await model.unpair() } }
+        } message: {
+            Text(
+                model.hasSeveral
+                    ? "All your devices forget it. To connect again, scan a new code on one of them."
+                    : "To connect again, scan a new code on your PC.")
+        }
+        .onChange(of: model.lock.covers) { _, covers in if covers { asksToUnpair = false } }
+        .task(id: model.isAt(.devices)) { if model.isAt(.devices) { await model.sendPush() } }
+    }
+
+    private var list: some View {
         @Bindable var cards = model.cards
         @Bindable var log = Log.shared
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 group {
                     ForEach(model.home.devices, id: \.id) { device in
@@ -102,28 +122,8 @@ struct SettingsPage: View {
                     .padding(.top, 18)
             }
             .toggleStyle(Switch())
-            .padding(.vertical, 10)
+            .padding(.vertical, 6)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .background(Color.page)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Text("Settings").type(22, .semibold).tracking(-0.4).fixedSize()
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
-        .confirmationDialog("Unpair this iPhone?", isPresented: $asksToUnpair, titleVisibility: .visible) {
-            Button("Unpair", role: .destructive) { Task { await model.unpair() } }
-        } message: {
-            Text(
-                model.hasSeveral
-                    ? "All your devices forget it. To connect again, scan a new code on one of them."
-                    : "To connect again, scan a new code on your PC.")
-        }
-        .onChange(of: model.lock.covers) { _, covers in if covers { asksToUnpair = false } }
-        .task { await model.sendPush() }
     }
 
     /// Turning it on or off needs the face it is about.

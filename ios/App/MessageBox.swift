@@ -22,30 +22,29 @@ struct MessageBox: View {
             if let trouble = model.chatTrouble[thread] {
                 Text(trouble).type(14.5).foregroundStyle(Color.failed).padding(.horizontal, 8)
             }
-            VStack(spacing: 0) {
-                if let rewound = about?.rewound { UndoStrip(thread: thread, rewound: rewound).transition(.opacity) }
-                WriteBox(key: thread, prompt: "Message", picking: $picking, loading: loading) {
-                    if let about { ModelChip(thread: thread, about: about) }
-                } button: {
-                    button
-                }
+            HStack(alignment: .bottom, spacing: 10) {
+                PlaceButton()
+                box
             }
-            .keepsKeyboard()
-            .animation(.glide, value: about?.rewound)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("message box")
-        .background {
-            LinearGradient(
-                stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page, location: 0.35)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea()
-        }
+        .overBar()
         .takesPhotos(for: thread, picking: $picking, loading: $loading)
         .onChange(of: canStop) { stopping = false }
+    }
+
+    private var box: some View {
+        VStack(spacing: 0) {
+            if let rewound = about?.rewound { UndoStrip(thread: thread, rewound: rewound).transition(.opacity) }
+            WriteBox(key: thread, prompt: "Message", picking: $picking, loading: loading) {
+                if let about { ModelChip(thread: thread, about: about) }
+            } button: {
+                button
+            }
+        }
+        .keepsKeyboard()
+        .animation(.glide, value: about?.rewound)
     }
 
     private var stops: Bool { canStop && written.isEmpty && loading == 0 }

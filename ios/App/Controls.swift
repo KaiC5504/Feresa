@@ -63,6 +63,26 @@ struct PillButton: ButtonStyle {
     }
 }
 
+/// A large button for the thumb; the white one is what the owner most likely wants.
+struct WideButton: ButtonStyle {
+    var white = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .type(17, .semibold)
+            .foregroundStyle(white ? Color.well : .text1)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(white ? Color.text1 : Color(hex: 0x363636), in: .capsule)
+            .contentShape(.capsule)
+            .opacity(enabled ? 1 : 0.4)
+            .modifier(Squash(pressed: configuration.isPressed))
+    }
+}
+
 struct Chip<Words: View>: View {
     var on = false
     @ViewBuilder let words: Words
@@ -201,32 +221,14 @@ struct MoveBar: View {
 
 struct SectionTitle: View {
     let text: String
-    var count = 0
 
     var body: some View {
-        HStack(spacing: 9) {
-            Text(text.uppercased())
-                .type(13, .semibold)
-                .tracking(0.8)
-                .accessibilityLabel(text)
-            if count > 1 { CountPill(count: count) }
-        }
-        .foregroundStyle(Color.text2)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
-struct CountPill: View {
-    let count: Int
-
-    var body: some View {
-        Text(count, format: .number)
-            .type(12.5, .semibold)
-            .monospacedDigit()
-            .padding(.horizontal, 8)
-            .frame(height: 20)
-            .background(Color.raised, in: .capsule)
+        Text(text.uppercased())
+            .type(13, .semibold)
+            .tracking(0.8)
+            .foregroundStyle(Color.text2)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

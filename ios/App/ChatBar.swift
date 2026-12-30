@@ -69,7 +69,7 @@ struct ChatBar: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(project)
         .accessibilityAddTraits(open == nil ? .isHeader : [.isHeader, .isButton])
-        .accessibilityHint(open == nil ? "" : "Steps, changed files and settings")
+        .accessibilityHint(open == nil ? "" : "Steps, model and use")
     }
 }
 

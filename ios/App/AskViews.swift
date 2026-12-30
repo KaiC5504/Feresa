@@ -21,17 +21,23 @@ struct CommandText: View {
 struct PermissionButtons: View {
     let ask: Ask
     let withSession: Bool
+    /// One over the other, Allow first.
+    var stacked = false
     @Environment(Model.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             UnsentLine(ask: ask)
             if let answer = model.answering[ask.itemId] {
-                AskOutcome(answer == .deny ? "Denying…" : "Allowing…").frame(minHeight: 48)
+                AskOutcome(answer == .deny ? "Denying…" : "Allowing…").frame(maxWidth: .infinity, minHeight: stacked ? 114 : 52)
             } else {
-                HStack(spacing: 10) {
-                    Button("Deny") { send(.deny) }.buttonStyle(PillButton())
-                    Button("Allow once") { send(.allow) }.buttonStyle(PillButton(main: true))
+                if stacked {
+                    VStack(spacing: 10) {
+                        allow
+                        deny
+                    }
+                } else {
+                    Uneven { deny; allow }
                 }
                 if withSession {
                     Button("Allow for this session") { send(.allowForSession) }.buttonStyle(QuietButton())
@@ -41,7 +47,36 @@ struct PermissionButtons: View {
         .disabled(model.isAway(ask.threadId))
     }
 
+    private var deny: some View { Button("Deny") { send(.deny) }.buttonStyle(WideButton()) }
+    private var allow: some View {
+        Button(withSession ? "Allow once" : "Allow") { send(.allow) }.buttonStyle(WideButton(white: true))
+    }
+
     private func send(_ answer: Answer) { Task { await model.answer(ask, answer) } }
+}
+
+/// Two buttons in a row, the second one wider.
+private struct Uneven: Layout {
+    private let gap: CGFloat = 10
+    private let share: CGFloat = 1 / 2.6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 300
+        return CGSize(width: width, height: zip(subviews, widths(width)).map { $0.sizeThatFits(.init(width: $1, height: nil)).height }.max() ?? 0)
+    }
+
+    func placeSubviews(in room: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = room.minX
+        for (view, width) in zip(subviews, widths(room.width)) {
+            view.place(at: CGPoint(x: x, y: room.minY), proposal: .init(width: width, height: room.height))
+            x += width + gap
+        }
+    }
+
+    private func widths(_ width: CGFloat) -> [CGFloat] {
+        let first = (width - gap) * share
+        return [first, width - gap - first]
+    }
 }
 
 /// Why an answer is not there; nothing when none is missing.
@@ -358,5 +393,14 @@ struct AskPage: View {
             project: model.place(model.ask(thread: thread, item: item)?.project ?? "", of: thread), mark: nil)
         .task { trouble = await model.open(thread) }
         .onDisappear { model.close(thread) }
+    }
+}
+
+extension Ask {
+    var hasOwnPage: Bool {
+        switch kind {
+        case .question, .plan: true
+        case .permission, .unknown: false
+        }
     }
 }

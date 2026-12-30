@@ -38,10 +38,11 @@ SIMULATOR = "Feresa iPhone"
 DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
-SCREENS = ["home", "working", "quiet", "away", "laptopoff", "chat", "question", "plan", "settings", "pair", "joined",
-           "unsent", "sheet", "diff", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "new",
-           "nonotify", "nonotifysettings",
-           "issues", "files", "nofiles", "filesaway", "filesoff", "folders", "share", "sharecopying", "shareunpaired"]
+SCREENS = ["home", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
+           "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
+           "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind",
+           "files", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",
+           "new", "issues", "pair", "joined", "share", "sharecopying", "shareunpaired"]
 
 BUILD = r"""
 set -euo pipefail
