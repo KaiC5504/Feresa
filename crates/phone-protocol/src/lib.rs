@@ -10,10 +10,13 @@ mod files;
 mod frame;
 mod home;
 mod log;
+mod look;
+mod page;
 mod pair;
 mod push;
 mod rewind;
 mod start;
+mod terminal;
 
 pub use about::*;
 pub use ask::*;
@@ -23,10 +26,13 @@ pub use files::*;
 pub use frame::*;
 pub use home::*;
 pub use log::*;
+pub use look::*;
+pub use page::*;
 pub use pair::*;
 pub use push::*;
 pub use rewind::*;
 pub use start::*;
+pub use terminal::*;
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();

@@ -242,6 +242,28 @@
   color: var(--del);
 }
 
+.phone-warn,
+.phone-row small.phone-warn {
+  color: var(--warn);
+}
+
+.phone-steps {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 2px 28px;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: 13px;
+  list-style: decimal;
+  text-wrap: pretty;
+}
+
+.phone-steps a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .phone-row-actions {
   display: flex;
   flex: none;

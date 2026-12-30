@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::{OnAnswer, Pc, TestPhone, reply, session, soon, until};
 use feresa_phone::{LinkState, PhoneError, SessionPicks, new_key};
-use feresa_phone_protocol::{Event, Group, HomeSession, Request, RowBody};
+use feresa_phone_protocol::{Event, Group, HomeSession, NotifyTrouble, Request, RowBody};
 use tempfile::tempdir;
 
 const HERE: &str = "chat";
@@ -164,6 +164,43 @@ async fn a_message_for_a_device_that_is_off_waits_for_that_one() {
     soon(phone.connect()).await;
     until("the laptop has it", || sent_to(&laptop) == ["later"]).await;
     assert!(sent_to(&pc).is_empty());
+}
+
+#[tokio::test]
+async fn each_device_says_why_it_cannot_notify_this_phone() {
+    let dir = tempdir().unwrap();
+    let (pc, laptop) = (Pc::new().await, laptop().await);
+    pc.said().others = vec![laptop.as_other()];
+    pc.said().trouble = Some(Some(NotifyTrouble::NoKey));
+    laptop.said().trouble = Some(Some(NotifyTrouble::AppleAway));
+    let phone = TestPhone::paired(dir.path(), &new_key(), &pc).await;
+    let id = pc.said().paired[0];
+    laptop.said().paired.push(id);
+    soon(phone.connect()).await;
+    let troubles = || {
+        let devices = phone.devices().into_iter();
+        let troubles = devices.map(|device| device.notify_trouble);
+        troubles.collect::<Vec<_>>()
+    };
+    let both = [Some(NotifyTrouble::NoKey), Some(NotifyTrouble::AppleAway)];
+    until("both said why", || troubles() == both).await;
+
+    pc.tell(Event::Notify { trouble: None });
+    until("the PC can", || troubles() == [None, both[1]]).await;
+    until("the listener knows", || {
+        let homes = phone.ears.homes.lock().unwrap();
+        homes.last().is_some_and(|home| {
+            let devices = home.devices.iter();
+            let troubles = devices.map(|device| device.notify_trouble);
+            troubles.eq([None, both[1]])
+        })
+    })
+    .await;
+
+    // Put back to a Feresa that says nothing of it.
+    laptop.said().trouble = None;
+    phone.sleep_for(Duration::from_secs(60));
+    until("the laptop says nothing", || troubles() == [both[0], None]).await;
 }
 
 #[tokio::test]

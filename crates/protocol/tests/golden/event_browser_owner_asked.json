@@ -1,0 +1,13 @@
+{
+  "event": "browser.owner_asked",
+  "data": {
+    "id": 8,
+    "session_id": "s1",
+    "page": "p1",
+    "deed": {
+      "deed": "tap",
+      "x": 12.5,
+      "y": 40.0
+    }
+  }
+}

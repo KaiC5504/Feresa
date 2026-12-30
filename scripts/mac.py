@@ -7,7 +7,9 @@
     mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
     mac.py sim --chats --only TEST
                               one of ChatCheck's tests
-    mac.py sim --home [TEST]  scrolls Home, writes in a chat and a new session, and films it (home.mp4)
+    mac.py sim --home [TEST]  goes through Home, a session and what waits, writes in a chat and a new session, and
+                              films it (home.mp4)
+    mac.py sim --live [TEST]  types, taps, drags and swipes in a session's terminal and browser
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
     mac.py sim --pc-files CODE FOLDER
                               the debug app against a PC: a picture comes from it and goes back into its folder
@@ -33,13 +35,16 @@ ROOT = Path(__file__).resolve().parent.parent
 HOME = ".mac-dev/feresa"
 REMOTE = f"mac:{HOME}/Feresa.git"
 APP_ID = "com.kaichuan.feresa.dev"
-SIMULATOR = "Feresa iPhone"
-DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+# The largest iPhone, and the smallest with its home button.
+SIMULATOR = ("Feresa iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max")
+SMALL = ("Feresa small iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation")
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
-SCREENS = ["home", "working", "quiet", "away", "laptopoff", "chat", "question", "plan", "settings", "pair", "joined",
-           "unsent", "sheet", "diff", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "new",
-           "issues", "files", "nofiles", "filesaway", "filesoff", "folders", "share", "sharecopying", "shareunpaired"]
+SCREENS = ["home", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
+           "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
+           "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind",
+           "files", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",
+           "new", "issues", "pair", "joined", "share", "sharecopying", "shareunpaired"]
 
 BUILD = r"""
 set -euo pipefail
@@ -143,6 +148,40 @@ shot() { xcrun simctl io "$udid" screenshot "$HERE/shots/$1.png" > /dev/null 2>&
 open_app() { xcrun simctl launch --terminate-running-process "$udid" __APP_ID__ "$@" > /dev/null; }
 """
 
+PICTURES = r"""
+small=$(mktemp -d)
+trap 'rm -rf "$small"' EXIT
+# A picture as the numbers of its 33 by 72 pixels, without the rows of the status bar.
+shrink() {
+  sips -s format bmp -z 72 33 "$1" --out "$small/one.bmp" > /dev/null 2>&1
+  od -An -v -tu1 "$small/one.bmp" | tr -s ' ' '\n' | awk 'NF && ++n > 138 + 33 * 4 * 5 && n % 4 != 2' > "$2"
+}
+blank() { sort -n "$1" | awk 'NR == 1 { low = $1 } END { exit !($1 - low < 12) }'; }
+# All but one number in a hundred: some marks never stop twinkling.
+same() { [ -s "$2" ] && paste "$1" "$2" | awk '($1 - $2) ^ 2 > 144 { n++ } END { exit !(n * 100 <= NR) }'; }
+
+xcrun simctl io "$udid" screenshot "$small/springboard.png" > /dev/null 2>&1
+shrink "$small/springboard.png" "$small/springboard"
+never=0
+# How long the app takes to draw depends on what else the Mac does, so the picture is the first that shows the app and
+# is like the one before it.
+picture() {
+  local name=$1 drawn=0
+  : > "$small/last"
+  open_app -Screen "$name"
+  for _ in $(seq 60); do
+    sleep 0.5
+    shot "$name"
+    shrink "$HERE/shots/$name.png" "$small/now"
+    if blank "$small/now" || same "$small/now" "$small/springboard"; then continue; fi
+    drawn=1
+    if same "$small/now" "$small/last"; then return; fi
+    mv "$small/now" "$small/last"
+  done
+  if [ $drawn = 1 ]; then echo "$name never came to rest"; else echo "$name stayed blank"; never=1; fi
+}
+"""
+
 CHECK = r"""
 check() {
   local name=$1 passed=$2
@@ -180,6 +219,11 @@ trap 'kill -INT $film 2>/dev/null; wait $film || true' EXIT
 check HomeCheck__TEST__ "Home, the chat and the new session held"
 """
 
+LIVE = CHECK + r"""
+check RulesCheck "the rules held"
+check LiveCheck__TEST__ "the terminal and the browser held"
+"""
+
 FILES = CHECK + r"""
 check FilesCheck "it went into Photos, and came back by the picker and by the share button"
 """
@@ -191,8 +235,9 @@ check PcFilesCheck "a picture came from the PC and went back"
 """
 
 STOP = r"""
-udid=$(xcrun simctl list devices | sed -nE "s/^ *__SIMULATOR__ \(([0-9A-F-]+)\) \(Booted\).*/\1/p" | head -1)
-if [ -n "$udid" ]; then xcrun simctl shutdown "$udid" && echo "simulator shut down"; else echo "not running"; fi
+running=$(xcrun simctl list devices | sed -nE "s/^ *Feresa (small )?iPhone \(([0-9A-F-]+)\) \(Booted\).*/\2/p")
+[ -n "$running" ] || echo "not running"
+for udid in $running; do xcrun simctl shutdown "$udid" && echo "simulator shut down"; done
 """
 
 
@@ -212,8 +257,8 @@ def push() -> None:
     subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT, check=True)
 
 
-def on_mac(kind: str, script: str) -> int:
-    for name, value in {"__APP_ID__": APP_ID, "__SIMULATOR__": SIMULATOR, "__DEVICE__": DEVICE}.items():
+def on_mac(kind: str, script: str, simulator: tuple[str, str] = SIMULATOR) -> int:
+    for name, value in {"__APP_ID__": APP_ID, "__SIMULATOR__": simulator[0], "__DEVICE__": simulator[1]}.items():
         script = script.replace(name, value)
     # Bytes, not text: on Windows a text pipe sends \r\n, and bash then reads `set -e\r`.
     ssh = ["ssh", "-o", "BatchMode=yes", "mac", "~/.mac-dev/bin/mac-run", kind]
@@ -231,10 +276,12 @@ def main() -> None:
     sim = commands.add_parser("sim")
     sim.add_argument("screens", nargs="*", metavar="screen", help=", ".join(SCREENS))
     sim.add_argument("--text-size", default="large", help="a simctl content size, such as accessibility-large")
+    sim.add_argument("--small", action="store_true", help="on the smallest iPhone in place of the largest")
     sim.add_argument("--pair", metavar="CODE")
     sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
     sim.add_argument("--only", metavar="TEST", help="with --chats, only this one of ChatCheck's tests")
     sim.add_argument("--home", metavar="TEST", nargs="?", const="", help="only this one of HomeCheck's tests")
+    sim.add_argument("--live", metavar="TEST", nargs="?", const="", help="only this one of LiveCheck's tests")
     sim.add_argument("--files", action="store_true")
     sim.add_argument("--pc-files", metavar=("CODE", "FOLDER"), nargs=2)
     commands.add_parser("phone")
@@ -243,7 +290,8 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "stop":
-        must_on_mac("sim", STOP)
+        # Not "sim": the Mac refuses that on a low battery, when a simulator should go most of all.
+        must_on_mac("plain", STOP)
         return
     if args.command in ("phone", "build"):
         push()
@@ -262,18 +310,19 @@ def main() -> None:
         steps = CHATS.replace("__ROUNDS__", str(args.chats)).replace("__TEST__", f"/{args.only}" if args.only else "")
     elif args.home is not None:
         steps = HOME_PAGE.replace("__TEST__", f"/{args.home}" if args.home else "")
+    elif args.live is not None:
+        steps = LIVE.replace("__TEST__", f"/{args.live}" if args.live else "")
     elif args.pc_files:
         code, folder = map(shlex.quote, args.pc_files)
         steps = PC_FILES.replace("__CODE__", code).replace("__FOLDER__", folder)
     elif args.files:
         steps = FILES
     else:
-        # The first start of a new build takes the longest.
-        steps = "open_app -Screen home\nsleep 10\n"
-        steps += "".join(f"open_app -Screen {name}\nsleep 4\nshot {name}\n" for name in args.screens or SCREENS)
+        steps = PICTURES + "".join(f"picture {name}\n" for name in args.screens or SCREENS)
+        steps += "[ $never = 0 ] || exit __CHECK_FAILED__\n"
     script = BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps
     script = script.replace("__CHECK_FAILED__", str(CHECK_FAILED))
-    code = on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + script)
+    code = on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + script, SMALL if args.small else SIMULATOR)
     if code not in (0, CHECK_FAILED):
         sys.exit(code)
     shots = ROOT / "ios" / "build"

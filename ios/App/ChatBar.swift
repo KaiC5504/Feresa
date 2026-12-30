@@ -27,8 +27,7 @@ struct ChatBar: View {
         ZStack {
             HStack {
                 Button { dismiss() } label: {
-                    Image(systemName: "chevron.left")
-                        .type(16, .semibold)
+                    Icon(.back, size: 22)
                         .foregroundStyle(Color.text1)
                         .frame(width: Self.size, height: Self.size)
                         .glassEffect(.regular.interactive(), in: .circle)
@@ -55,7 +54,7 @@ struct ChatBar: View {
                 if let mark { StatusMark(kind: mark, size: 16.5) }
                 Text(title).type(16, .semibold).foregroundStyle(Color.text1).lineLimit(1)
                 if open != nil {
-                    Image(systemName: "chevron.down").type(10.5, .bold).foregroundStyle(Color.text3)
+                    Icon(.chevronDown, size: 16).foregroundStyle(Color.text3)
                 }
             }
             .padding(.horizontal, 15)
@@ -70,7 +69,7 @@ struct ChatBar: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(project)
         .accessibilityAddTraits(open == nil ? .isHeader : [.isHeader, .isButton])
-        .accessibilityHint(open == nil ? "" : "Steps, changed files and settings")
+        .accessibilityHint(open == nil ? "" : "Steps, model and use")
     }
 }
 
@@ -97,6 +96,11 @@ private struct SwipeBack: UIViewControllerRepresentable {
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             (pages?.viewControllers.count ?? 0) > 1 && pages?.transitionCoordinator == nil
         }
+
+        /// A page that itself scrolls sideways would take the swipe.
+        func gestureRecognizer(
+            _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool { other.view is UIScrollView }
     }
 }
 
@@ -105,19 +109,17 @@ extension View {
     func fadesUnderTitle() -> some View {
         scrollEdgeEffectHidden(true, for: .top)
             .overlay(alignment: .top) {
-                Color.clear.frame(height: 10)
-                    .background {
-                        VStack(spacing: 0) {
-                            Color.page
-                            LinearGradient(
-                                stops: [.init(color: .page, location: 0), .init(color: .page.opacity(0.86), location: 0.5),
-                                        .init(color: .page.opacity(0), location: 1)],
-                                startPoint: .top, endPoint: .bottom)
-                                .frame(height: ChatBar.height + 10)
-                        }
-                        .ignoresSafeArea(edges: .top)
-                    }
-                    .allowsHitTesting(false)
+                VStack(spacing: 0) {
+                    // As far up as any iPhone's clock.
+                    Color.page.frame(height: 80)
+                    LinearGradient(
+                        stops: [.init(color: .page, location: 0), .init(color: .page.opacity(0.86), location: 0.5),
+                                .init(color: .page.opacity(0), location: 1)],
+                        startPoint: .top, endPoint: .bottom)
+                        .frame(height: ChatBar.height + 10)
+                }
+                .frame(height: 10, alignment: .bottom)
+                .allowsHitTesting(false)
             }
     }
 }

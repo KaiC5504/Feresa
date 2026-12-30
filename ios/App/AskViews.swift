@@ -21,17 +21,23 @@ struct CommandText: View {
 struct PermissionButtons: View {
     let ask: Ask
     let withSession: Bool
+    /// One over the other, Allow first.
+    var stacked = false
     @Environment(Model.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             UnsentLine(ask: ask)
             if let answer = model.answering[ask.itemId] {
-                AskOutcome(answer == .deny ? "Denying…" : "Allowing…").frame(minHeight: 48)
+                AskOutcome(answer == .deny ? "Denying…" : "Allowing…").frame(maxWidth: .infinity, minHeight: stacked ? 114 : 52)
             } else {
-                HStack(spacing: 10) {
-                    Button("Deny") { send(.deny) }.buttonStyle(PillButton())
-                    Button("Allow once") { send(.allow) }.buttonStyle(PillButton(main: true))
+                if stacked {
+                    VStack(spacing: 10) {
+                        allow
+                        deny
+                    }
+                } else {
+                    Uneven { deny; allow }
                 }
                 if withSession {
                     Button("Allow for this session") { send(.allowForSession) }.buttonStyle(QuietButton())
@@ -41,7 +47,36 @@ struct PermissionButtons: View {
         .disabled(model.isAway(ask.threadId))
     }
 
+    private var deny: some View { Button("Deny") { send(.deny) }.buttonStyle(WideButton()) }
+    private var allow: some View {
+        Button(withSession ? "Allow once" : "Allow") { send(.allow) }.buttonStyle(WideButton(white: true))
+    }
+
     private func send(_ answer: Answer) { Task { await model.answer(ask, answer) } }
+}
+
+/// Two buttons in a row, the second one wider.
+private struct Uneven: Layout {
+    private let gap: CGFloat = 10
+    private let share: CGFloat = 1 / 2.6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 300
+        return CGSize(width: width, height: zip(subviews, widths(width)).map { $0.sizeThatFits(.init(width: $1, height: nil)).height }.max() ?? 0)
+    }
+
+    func placeSubviews(in room: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = room.minX
+        for (view, width) in zip(subviews, widths(room.width)) {
+            view.place(at: CGPoint(x: x, y: room.minY), proposal: .init(width: width, height: room.height))
+            x += width + gap
+        }
+    }
+
+    private func widths(_ width: CGFloat) -> [CGFloat] {
+        let first = (width - gap) * share
+        return [first, width - gap - first]
+    }
 }
 
 /// Why an answer is not there; nothing when none is missing.
@@ -159,16 +194,16 @@ private struct QuestionForm: View {
                 VStack(alignment: .leading, spacing: 6) {
                     UnsentLine(ask: ask)
                     HStack(spacing: 10) {
-                        if at > 0 { Button("Back") { go(to: at - 1) }.buttonStyle(PillButton()) }
+                        if at > 0 { Button("Back") { go(to: at - 1) }.buttonStyle(WideButton()) }
                         if at < prompts.count - 1 {
                             Button("Next") { go(to: at + 1) }
-                                .buttonStyle(PillButton(main: true))
+                                .buttonStyle(WideButton(white: true))
                                 .disabled(answers[at].isEmpty)
                         } else {
                             Button(prompts.count > 1 ? "Send answers" : "Send answer") {
                                 Task { await model.answer(ask, .question(answers: answers)) }
                             }
-                            .buttonStyle(PillButton(main: true))
+                            .buttonStyle(WideButton(white: true))
                             .disabled(model.isAway(ask.threadId) || answers.contains(where: \.isEmpty))
                         }
                     }
@@ -260,8 +295,7 @@ private struct OptionLabel: View {
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "checkmark").type(14, .semibold).opacity(on ? 1 : 0)
-                .accessibilityHidden(true)
+            Icon(.check, size: 18).opacity(on ? 1 : 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -315,9 +349,9 @@ private struct PlanForm: View {
                             let words = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
                             send(.plan(approve: false, feedback: words.isEmpty ? nil : words))
                         }
-                        .buttonStyle(PillButton())
+                        .buttonStyle(WideButton())
                         Button("Approve") { send(.plan(approve: true, feedback: nil)) }
-                            .buttonStyle(PillButton(main: true))
+                            .buttonStyle(WideButton(white: true))
                     }
                 }
                 .disabled(model.isAway(ask.threadId))
@@ -359,5 +393,14 @@ struct AskPage: View {
             project: model.place(model.ask(thread: thread, item: item)?.project ?? "", of: thread), mark: nil)
         .task { trouble = await model.open(thread) }
         .onDisappear { model.close(thread) }
+    }
+}
+
+extension Ask {
+    var hasOwnPage: Bool {
+        switch kind {
+        case .question, .plan: true
+        case .permission, .unknown: false
+        }
     }
 }

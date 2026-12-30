@@ -1,4 +1,4 @@
-use feresa_phone_protocol::{About, Ask, AskState, Compacting, PcCard, PcCardKind};
+use feresa_phone_protocol::{About, Ask, AskState, Compacting, PcCard, PcCardKind, StepKind};
 
 use super::*;
 
@@ -46,6 +46,7 @@ fn step(title: &str, state: StepState) -> Step {
         detail: None,
         state,
         thought: false,
+        kind: StepKind::Other,
     }
 }
 
@@ -57,6 +58,7 @@ fn steps(id: &str, at_ms: i64, states: &[StepState]) -> Row {
 fn thought(id: &str, at_ms: i64) -> Row {
     let steps = vec![Step {
         thought: true,
+        kind: StepKind::Other,
         ..step("Thought", StepState::Done)
     }];
     row(id, at_ms, RowBody::Steps { steps })

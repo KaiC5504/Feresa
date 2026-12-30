@@ -1,5 +1,5 @@
 //! What the core keeps for the window's web pages: history, bookmarks and the list of downloads. And
-//! what a chat's Claude asks of those pages, which the core passes to the window.
+//! what a chat's Claude or the owner's phone asks of those pages, which the core passes to the window.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -186,4 +186,153 @@ pub struct PageAnswer {
 pub struct BrowserAnswerParams {
     pub id: u64,
     pub answer: PageAnswer,
+}
+
+/// A phone looks at a session's pages, and at one of them; without `page` at the one in front or used
+/// last. The window tells of them with `browser.looked` and `browser.picture` until the look is over.
+/// One with an `id` it knows takes the place of that one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PageLook {
+    pub id: u64,
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub page: Option<String>,
+    /// The size the page is laid out at meanwhile.
+    pub width: u32,
+    pub height: u32,
+    /// Pixels of the picture to each of those.
+    pub scale: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PageLookOver {
+    pub id: u64,
+}
+
+/// The phone has the last picture of the page, and can take another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PageSeen {
+    pub id: u64,
+    pub page: String,
+}
+
+/// Points are those of the page as the phone sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+pub struct PageSpot {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PageFieldKind {
+    Text,
+    /// Of several lines.
+    Lines,
+    Secret,
+    Number,
+    Email,
+    Url,
+    Search,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct LookedPage {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub loading: bool,
+    pub can_back: bool,
+    pub can_forward: bool,
+    /// What a chat's Claude does in it, as the tab says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude: Option<String>,
+    /// The owner took it over.
+    pub taken: bool,
+    /// Where Claude points, only in the page that is shown, as is `field`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PageSpot>,
+    /// What can be typed into, once it has the focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<PageFieldKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct BrowserLookedParams {
+    pub id: u64,
+    pub pages: Vec<LookedPage>,
+    /// The page the pictures are of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct BrowserPictureParams {
+    pub id: u64,
+    pub page: String,
+    pub width: f32,
+    pub height: f32,
+    /// A JPEG in base64.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerKey {
+    Enter,
+    Backspace,
+    Tab,
+    Escape,
+}
+
+/// What the owner does with a page from their phone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "deed", rename_all = "snake_case")]
+pub enum OwnerDeed {
+    /// In a new tab, whose id is the answer's text. An address or words to search for, as in `go`.
+    Open {
+        url: String,
+    },
+    Tap {
+        x: f32,
+        y: f32,
+    },
+    /// The finger at `x`, `y` moved the page by this much.
+    Scroll {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    },
+    Type {
+        text: String,
+    },
+    Press {
+        key: OwnerKey,
+    },
+    Go {
+        url: String,
+    },
+    Back {},
+    Forward {},
+    Reload {},
+    Close {},
+    TakeOver {},
+    GiveBack {},
+}
+
+/// Only for a page of this session. `page` is absent in `open` alone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct OwnerAsked {
+    pub id: u64,
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub page: Option<String>,
+    pub deed: OwnerDeed,
 }

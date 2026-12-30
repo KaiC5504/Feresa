@@ -5,7 +5,8 @@ use std::time::{Duration, SystemTime};
 
 use feresa_agents::Input;
 use feresa_phone::{
-    HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, Transfer, new_key,
+    HomeView, LinkState, Listener, PagePicture, PagesView, Phone, PhoneError, Surroundings,
+    TerminalsView, Transfer, new_key,
 };
 use feresa_phone_protocol::{Answer, AskState, ChatPage, HomeSession, RowBody};
 use feresa_protocol::*;
@@ -23,6 +24,9 @@ impl Listener for NoEars {
     fn answer_refused(&self, _: String, _: String, _: PhoneError) {}
     fn message_refused(&self, _: String, _: PhoneError) {}
     fn transfers_changed(&self, _: Vec<Transfer>) {}
+    fn terminals_changed(&self, _: TerminalsView) {}
+    fn pages_changed(&self, _: PagesView) {}
+    fn picture_changed(&self, _: Option<PagePicture>) {}
 }
 
 #[tokio::test]

@@ -27,14 +27,18 @@ extension View {
 
 extension View {
     /// Copied whole with a press and hold.
-    func copies(_ text: String, radius: CGFloat = 12) -> some View { copies(text, radius: radius) { EmptyView() } }
+    func copies(_ text: @autoclosure @escaping () -> String, radius: CGFloat = 12) -> some View {
+        copies(text(), radius: radius) { EmptyView() }
+    }
 
     /// With more that can be done with it below Copy.
-    func copies(_ text: String, radius: CGFloat = 12, @ViewBuilder more: () -> some View) -> some View {
+    func copies(
+        _ text: @autoclosure @escaping () -> String, radius: CGFloat = 12, @ViewBuilder more: () -> some View
+    ) -> some View {
         let more = more()
         return contentShape(.contextMenuPreview, .rect(cornerRadius: radius, style: .continuous))
             .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                Button("Copy", menu: .copy) { UIPasteboard.general.string = text() }
                 more
             }
     }
@@ -57,6 +61,26 @@ struct PillButton: ButtonStyle {
                 if main { ButtonStars().clipShape(.capsule) }
                 Capsule().strokeBorder(main ? .white.opacity(0.2) : Color.hair)
             }
+            .contentShape(.capsule)
+            .opacity(enabled ? 1 : 0.4)
+            .modifier(Squash(pressed: configuration.isPressed))
+    }
+}
+
+/// A large button for the thumb; the white one is what the owner most likely wants.
+struct WideButton: ButtonStyle {
+    var white = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .type(17, .semibold)
+            .foregroundStyle(white ? Color.well : .text1)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(white ? Color.text1 : Color(hex: 0x363636), in: .capsule)
             .contentShape(.capsule)
             .opacity(enabled ? 1 : 0.4)
             .modifier(Squash(pressed: configuration.isPressed))
@@ -201,32 +225,14 @@ struct MoveBar: View {
 
 struct SectionTitle: View {
     let text: String
-    var count = 0
 
     var body: some View {
-        HStack(spacing: 9) {
-            Text(text.uppercased())
-                .type(13, .semibold)
-                .tracking(0.8)
-                .accessibilityLabel(text)
-            if count > 1 { CountPill(count: count) }
-        }
-        .foregroundStyle(Color.text2)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
-struct CountPill: View {
-    let count: Int
-
-    var body: some View {
-        Text(count, format: .number)
-            .type(12.5, .semibold)
-            .monospacedDigit()
-            .padding(.horizontal, 8)
-            .frame(height: 20)
-            .background(Color.raised, in: .capsule)
+        Text(text.uppercased())
+            .type(13, .semibold)
+            .tracking(0.8)
+            .foregroundStyle(Color.text2)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -261,5 +267,26 @@ struct Ago: View {
         case ..<1440: "\(minutes / 60)h"
         default: "\(minutes / 1440)d"
         }
+    }
+}
+
+/// How far down a scroll view is.
+struct ScrollSeen: Equatable {
+    let offset: CGFloat
+    let height: CGFloat
+    /// The offset at which the content begins.
+    let top: CGFloat
+    /// The height of the page that nothing covers.
+    let room: CGFloat
+    /// How much of the content is still further down.
+    let below: CGFloat
+
+    init(_ page: ScrollGeometry) {
+        offset = page.contentOffset.y
+        height = page.contentSize.height
+        top = -page.contentInsets.top
+        // Already without what the insets cover, unlike the offset, which starts above the content.
+        room = page.containerSize.height
+        below = height - room - (offset - top)
     }
 }

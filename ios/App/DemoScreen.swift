@@ -4,8 +4,10 @@ import SwiftUI
 
 /// `-Screen <name>` opens a debug build on made-up data, for the simulator's pictures.
 enum DemoScreen: String {
-    case home, working, quiet, away, chat, question, plan, settings, pair, joined, card, unsent, sheet, diff, cards, chats, new, issues
+    case home, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, chats, new, issues
+    case folded, waits, browser, taken, terminal, fullscreen, changes, diff
     case turns, thinking, compacting, rewound, rewind
+    case nonotify, nonotifydevices
     case laptopoff, files, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
@@ -14,11 +16,15 @@ enum DemoScreen: String {
         let scene = switch self {
         case .filesaway: "away"
         case .laptopoff, .filesoff: "laptop_off"
+        case .nonotify, .nonotifydevices: "no_notify"
+        case .fullscreen: "full_screen"
+        case .taken: "taken"
         case .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .rewind: "turns"
-        case .sheet, .diff, .new, .issues, .files, .nofiles, .folders, .landed: "working"
-        case .home, .settings, .pair, .joined, .card, .chats, .share, .sharecopying, .shareunpaired: "needs_you"
+        case .folded: "turns"
+        case .sheet, .browser, .terminal, .changes, .diff, .new, .issues, .files, .nofiles, .folders, .landed: "working"
+        case .home, .waits, .devices, .pair, .joined, .card, .chats, .share, .sharecopying, .shareunpaired: "needs_you"
         }
         if [.pair, .joined, .share, .sharecopying, .shareunpaired].contains(self) { return }
         if self == .chats {
@@ -37,24 +43,32 @@ enum DemoScreen: String {
         model.show(demo, cards: self == .card)
         let thread = demo.chat.threadId
         switch self {
-        case .chat, .unsent, .cards, .sheet, .diff, .turns, .thinking, .compacting, .rewound, .rewind:
+        case .waits:
+            model.go(to: .files)
+            model.later = []
+        case .browser, .taken, .terminal, .fullscreen, .changes, .diff:
+            model.path = [.chat(thread: thread)]
+            model.inside[thread] = [.browser, .taken].contains(self) ? .browser : self == .changes || self == .diff ? .changes : .terminal
+            model.changed[thread] = demo.files
+            if self == .diff, let file = demo.files.first { model.path.append(.file(thread: thread, path: file.path)) }
+        case .chat, .unsent, .cards, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind:
             model.path = [.chat(thread: thread)]
         case .question, .plan:
             let item = demo.chat.rows.compactMap { row in
                 if case .ask(let ask) = row.body { ask.itemId } else { nil }
             }.last
             model.path = [.ask(thread: thread, item: item ?? "")]
-        case .settings: model.path = [.settings]
+        case .devices, .nonotifydevices: model.go(to: .devices)
         case .new, .issues: model.path = [.newSession]
         case .files, .filesaway, .filesoff, .folders:
-            model.path = [.files]
+            model.go(to: .files)
             if self == .filesoff { model.files.unfolded = demo.home.devices.last?.id }
         case .landed:
-            model.path = [.files]
+            model.go(to: .files)
             model.files.showLanded()
         case .nofiles:
             model.files.showNothing()
-            model.path = [.files]
+            model.go(to: .files)
             Task { await model.files.takeShares() }
         default: break
         }

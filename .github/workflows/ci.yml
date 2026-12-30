@@ -190,6 +190,10 @@ jobs:
         if: matrix.part == 'window'
         shell: cmd
         run: node tools/ci/waits.mjs
+      - name: The iPhone app has the PC's icons
+        if: matrix.part == 'window'
+        shell: cmd
+        run: node tools/phone-icons.mjs --check
       - *restored
       - name: Clippy
         shell: cmd

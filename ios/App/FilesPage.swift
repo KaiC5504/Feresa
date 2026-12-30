@@ -18,6 +18,40 @@ struct FilesPage: View {
     private var files: Files { model.files }
 
     var body: some View {
+        VStack(spacing: 0) {
+            PlaceTitle(text: "Files")
+            list.placeList(.files)
+        }
+        .photosPicker(
+            isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: Files.mostAtOnce,
+            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            picked = []
+            files.send(items, to: to)
+        }
+        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { files.send(urls, to: to) }
+        }
+        .sheet(item: $pickingFolder) { FolderSheet(device: $0) }
+        .quickLookPreview($shown, in: beside)
+        .onChange(of: model.lock.covers) { _, covers in
+            if covers {
+                // They would stand over the cover.
+                (pickingPhotos, pickingFiles, pickingFolder, shown) = (false, false, nil, nil)
+            } else {
+                files.looked()
+            }
+        }
+        .onChange(of: model.isAt(.files), initial: true) { _, now in if now { files.looked() } }
+        #if DEBUG
+        .onAppear {
+            if DemoScreen.asked == .folders { pickingFolder = model.home.devices.first }
+        }
+        #endif
+    }
+
+    private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(model.home.devices, id: \.id) { device in
@@ -43,44 +77,6 @@ struct FilesPage: View {
                 }
             }
             .padding(.top, 6)
-            .padding(.bottom, 40)
-        }
-        .scrollIndicators(.hidden)
-        .background(Color.page)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Text("Files").type(22, .semibold).tracking(-0.4).fixedSize()
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
-        .photosPicker(
-            isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: Files.mostAtOnce,
-            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            files.send(items, to: to)
-        }
-        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { files.send(urls, to: to) }
-        }
-        .sheet(item: $pickingFolder) { FolderSheet(device: $0) }
-        .quickLookPreview($shown, in: beside)
-        .onChange(of: model.lock.covers) { _, covers in
-            if covers {
-                // They would stand over the cover.
-                (pickingPhotos, pickingFiles, pickingFolder, shown) = (false, false, nil, nil)
-            } else {
-                files.looked()
-            }
-        }
-        .onAppear {
-            files.looked()
-            #if DEBUG
-            if DemoScreen.asked == .folders { pickingFolder = model.home.devices.first }
-            #endif
         }
     }
 
@@ -136,16 +132,14 @@ private struct DeviceRow: View {
         VStack(spacing: 0) {
             Button(action: toggle) {
                 HStack(spacing: 14) {
-                    Image(systemName: device.icon).type(19).foregroundStyle(Color.text2).frame(width: 28)
-                        .accessibilityHidden(true)
+                    Icon(device.icon, size: 25).foregroundStyle(Color.text2).frame(width: 28)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(device.name).type(17, .semibold).lineLimit(1)
                         Text(device.stands).type(14).foregroundStyle(Color.text3)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right").type(14, .medium).foregroundStyle(Color.text3)
+                    Icon(.chevron, size: 19).foregroundStyle(Color.text3)
                         .rotationEffect(.degrees(open ? 90 : 0))
-                        .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 16)
                 .frame(minHeight: 66)
@@ -173,12 +167,12 @@ private struct DeviceRow: View {
     private var goesTo: some View {
         Button(action: folder) {
             HStack(spacing: 12) {
-                Image(systemName: "folder").type(16).foregroundStyle(Color.text2)
+                Icon(.folder, size: 21).foregroundStyle(Color.text2)
                 Text("Goes to").type(16).fixedSize()
                 Spacer(minLength: 8)
                 Text(PcPath.name(model.files.folder(on: device.id))).type(15.5).foregroundStyle(Color.text3).lineLimit(1)
                     .truncationMode(.middle)
-                Image(systemName: "chevron.right").type(14, .medium).foregroundStyle(Color.text3)
+                Icon(.chevron, size: 19).foregroundStyle(Color.text3)
             }
             .padding(.horizontal, 4)
             .frame(minHeight: 48)
@@ -205,15 +199,13 @@ private struct WordButton: ButtonStyle {
 }
 
 private struct FileTile: View {
-    let icon: String
+    let icon: IconName
 
     var body: some View {
-        Image(systemName: icon)
-            .type(17, .medium)
+        Icon(icon, size: 22)
             .foregroundStyle(Color.text2)
             .frame(width: 42, height: 42)
             .background(Color.raised, in: .rect(cornerRadius: 12, style: .continuous))
-            .accessibilityHidden(true)
     }
 }
 
@@ -224,7 +216,7 @@ private struct GatheringCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 13) {
-                FileTile(icon: "tray.and.arrow.up")
+                FileTile(icon: .upload)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(gathering.title).type(16.5, .medium)
                     Text("\(gathering.done) of \(gathering.total). What is in iCloud takes a while.")
@@ -250,7 +242,7 @@ private struct TransferCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 13) {
-                FileTile(icon: transfer.incoming ? "arrow.down" : "arrow.up")
+                FileTile(icon: transfer.incoming ? .download : .upload)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(transfer.title).type(16.5, .medium).lineLimit(1).truncationMode(.middle)
                     TimelineView(.everyMinute) { now in
@@ -277,7 +269,7 @@ private struct TransferCard: View {
         .contentShape(.contextMenuPreview, .rect(cornerRadius: 20, style: .continuous))
         .contextMenu {
             if !transfer.isOpen {
-                Button("Remove from the list", systemImage: "xmark") { model.files.drop(transfer) }
+                Button("Remove from the list", menu: .close) { model.files.drop(transfer) }
             }
         }
         .padding(.init(top: 8, leading: 16, bottom: 0, trailing: 16))

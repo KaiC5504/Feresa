@@ -16,6 +16,45 @@ pub struct PushSetup {
     pub notify: bool,
     pub sound: bool,
     pub show_card: bool,
+    /// What iOS lets Feresa notify; absent from an app too old to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leave: Option<NotifyLeave>,
+}
+
+/// What the owner chose in iOS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyLeave {
+    Allowed,
+    Denied,
+    NotAsked,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a device cannot notify the phone now. Each is a name and nothing more: an older phone could
+/// not read one that carries something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyTrouble {
+    /// The owner wants none; no fault.
+    SwitchedOff,
+    /// The device has no push key.
+    NoKey,
+    /// Apple does not take the device's push key.
+    KeyRefused,
+    /// iOS does not let Feresa notify.
+    Denied,
+    /// The owner has not answered iOS yet.
+    NotAsked,
+    /// The phone has not said where to send them.
+    NoToken,
+    /// The device has not reached Apple for a while; it keeps trying.
+    AppleAway,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use feresa_phone_protocol::HomeSession;
+use feresa_phone_protocol::{HomeSession, NotifyTrouble};
 use feresa_protocol::{Empty, RpcError};
 use futures_util::future::join_all;
 use tokio::sync::watch;
@@ -22,7 +22,7 @@ use crate::store::{now_ms, phones as store};
 
 const RETRY_LAST: Duration = Duration::from_secs(5 * 60);
 /// The longest pause while something waits that the owner was not told of.
-const RETRY_LAST_OWED: Duration = Duration::from_secs(60);
+pub(super) const RETRY_LAST_OWED: Duration = Duration::from_secs(60);
 /// Apple turning a push down calls for another way to tell; this ends it if there is always one more.
 const WAYS: usize = 4;
 /// How long the core's stop waits for a push on its way to be answered and written down, so the
@@ -55,6 +55,8 @@ impl Telling {
 /// One phone and what it has been told.
 struct Told {
     phone: PushPhone,
+    /// Why it cannot be notified, as last logged.
+    trouble: Option<NotifyTrouble>,
     plan: Plan,
     /// The plan as it is saved.
     saved: String,
@@ -84,6 +86,9 @@ async fn keep(core: Arc<Core>, mut stop: watch::Receiver<bool>) {
             }
         }
         let gone = meet(&core, &mut told, &now_to).await;
+        for told in told.values_mut() {
+            told.log_trouble(&core);
+        }
         let mut wake = None;
         if let Some(key) = &key {
             let line = Line {
@@ -147,6 +152,7 @@ async fn meet(core: &Arc<Core>, told: &mut HashMap<String, Told>, to: &PushTo) -
         let retry_first = core.config.phone_waits.push_again;
         let new = Told {
             phone: phone.clone(),
+            trouble: None,
             plan: serde_json::from_str(&saved).unwrap_or_default(),
             saved,
             waiting: BTreeSet::new(),
@@ -174,14 +180,56 @@ impl Line<'_> {
             return Err(PushError::Unreachable("Feresa is stopping.".into()));
         }
         let push = out.push(&self.from, &phone.key.0, now_ms);
-        let apple = self.core.phones.apple();
-        apple.send(self.key, &phone.app, &out.token, &push).await
+        send(self.core, self.key, phone, &out.token, &push).await
     }
+}
+
+/// Every push says something of whether the phone can be notified, whatever it was for.
+async fn send(
+    core: &Arc<Core>,
+    key: &AppleKey,
+    phone: &PushPhone,
+    token: &str,
+    push: &Push,
+) -> Result<(), PushError> {
+    let phones = &core.phones;
+    let sent = phones.apple().send(key, &phone.app, token, push).await;
+    if let Err(PushError::Unreachable(why)) = &sent {
+        phones.missed_apple(core, &phone.id, why).await;
+        return sent;
+    }
+    phones.reached_apple(core, &phone.id).await;
+    match &sent {
+        Ok(()) => phones.set_push_problem(core, None).await,
+        Err(PushError::KeyRefused(why)) => {
+            phones.set_push_problem(core, Some(why.clone())).await;
+        }
+        Err(PushError::Gone) => {
+            tracing::warn!("Apple no longer knows one of a phone's tokens");
+            phones.drop_token(core, &phone.id, token).await;
+        }
+        Err(err) => tracing::error!("a push did not go: {err}"),
+    }
+    sent
 }
 
 impl Told {
     fn next(&self) -> Option<Instant> {
         self.paused.or(self.wake)
+    }
+
+    /// Says once why nothing goes out, as what waits is not even tried then.
+    fn log_trouble(&mut self, core: &Core) {
+        let trouble = core.phones.trouble(&self.phone.id);
+        if trouble == self.trouble {
+            return;
+        }
+        self.trouble = trouble;
+        match trouble {
+            Some(NotifyTrouble::SwitchedOff) => tracing::info!("a phone wants no notifications"),
+            Some(why) => tracing::warn!("a phone cannot be notified: {why:?}"),
+            None => tracing::info!("a phone can be notified"),
+        }
     }
 
     fn resume(&mut self) {
@@ -222,7 +270,6 @@ impl Told {
     /// `true` when Apple turned a push down for good, so that what it was to tell must go
     /// another way.
     async fn tell_once(&mut self, line: &Line<'_>, home: &Known) -> bool {
-        let phones = &line.core.phones;
         let now = now_ms();
         self.plan.device.clone_from(&line.from.name);
         let next = self.plan.next(home, &self.phone.setup, now);
@@ -241,23 +288,13 @@ impl Told {
             };
             let Err(err) = sent else {
                 self.retry = self.retry_first;
-                phones.set_push_problem(line.core, None).await;
                 continue;
             };
             self.plan.not_sent(out, &err, &mut self.phone.setup);
             match err {
-                PushError::Gone => {
-                    again = true;
-                    let id = &self.phone.id;
-                    phones.drop_token(line.core, id, &out.token).await;
-                }
-                PushError::KeyRefused(why) => {
-                    failed = true;
-                    phones.set_push_problem(line.core, Some(why)).await;
-                }
-                PushError::Unreachable(_) => failed = true,
+                PushError::Gone => again = true,
+                PushError::KeyRefused(_) | PushError::Unreachable(_) => failed = true,
                 PushError::TooLong(_) | PushError::Refused(_) => {
-                    tracing::error!("a push did not go: {err}");
                     // Nothing stands in for a notification.
                     match out.is_note() {
                         true => pause = true,
@@ -316,13 +353,10 @@ async fn wake_one(core: &Arc<Core>, key: &AppleKey, phone: &PushPhone) {
     let push = Push::wake(now_ms());
     let mut pause = core.config.phone_waits.push_again;
     loop {
-        let apple = core.phones.apple();
-        match apple.send(key, &phone.app, token, &push).await {
-            Ok(()) => return,
+        match send(core, key, phone, token, &push).await {
             // A PC that has just started may not be on the internet yet.
             Err(PushError::Unreachable(_)) => tokio::time::sleep(pause).await,
-            Err(PushError::Gone) => return core.phones.drop_token(core, &phone.id, token).await,
-            Err(err) => return tracing::warn!("a phone was not woken: {err}"),
+            _ => return,
         }
         pause = (pause * 2).min(RETRY_LAST);
     }
@@ -331,16 +365,15 @@ async fn wake_one(core: &Arc<Core>, key: &AppleKey, phone: &PushPhone) {
 /// Tells the owner on their phone that files wait for it here.
 pub(super) async fn files_wait(core: &Arc<Core>, phone: &str, count: u32) {
     let to = core.phones.push_to().borrow().clone();
-    let phone = to.phones.iter().find(|known| known.id == phone);
-    let (Some(key), Some(phone)) = (&to.key, phone) else {
+    let Some(phone) = to.phones.iter().find(|known| known.id == phone) else {
         return;
     };
-    let Some(token) = phone
-        .setup
-        .device_token
-        .as_ref()
-        .filter(|_| phone.setup.notify)
-    else {
+    let token = phone.setup.device_token.as_ref();
+    let (Some(key), Some(token)) = (&to.key, token.filter(|_| phone.setup.notify)) else {
+        match core.phones.trouble(&phone.id) {
+            Some(NotifyTrouble::SwitchedOff) => {}
+            trouble => tracing::warn!("a phone was not told of files: {trouble:?}"),
+        }
         return;
     };
     let push = Push::files(
@@ -349,11 +382,8 @@ pub(super) async fn files_wait(core: &Arc<Core>, phone: &str, count: u32) {
         &core.phones.sender(core),
         &phone.key.0,
     );
-    let sent = core.phones.apple().send(key, &phone.app, token, &push);
-    match sent.await {
-        Ok(()) => {}
-        Err(PushError::Gone) => core.phones.drop_token(core, &phone.id, token).await,
-        Err(err) => tracing::warn!("a phone was not told of files: {err}"),
+    if let Err(err) = send(core, key, phone, token, &push).await {
+        tracing::warn!("a phone was not told of files: {err}");
     }
 }
 
@@ -368,30 +398,15 @@ pub(crate) async fn test(core: &Arc<Core>) -> Result<Empty, RpcError> {
             continue;
         };
         let push = Push::test(&core.phones.sender(core), &phone.key.0);
-        match core
-            .phones
-            .apple()
-            .send(key, &phone.app, token, &push)
-            .await
-        {
-            Ok(()) => reached = true,
-            Err(err) => {
-                if err == PushError::Gone {
-                    core.phones.drop_token(core, &phone.id, token).await;
-                }
-                if let PushError::KeyRefused(why) = &err {
-                    core.phones.set_push_problem(core, Some(why.clone())).await;
-                }
-                return Err(unavailable(err.to_string()));
-            }
-        }
+        let sent = send(core, key, phone, token, &push).await;
+        sent.map_err(|err| unavailable(err.to_string()))?;
+        reached = true;
     }
     if !reached {
         return Err(unavailable(
             "Open Feresa on your iPhone and allow notifications first.",
         ));
     }
-    core.phones.set_push_problem(core, None).await;
     Ok(Empty {})
 }
 
@@ -419,6 +434,7 @@ mod tests {
                 setup: PushSetup::default(),
                 key: Key([7; 32]),
             },
+            trouble: None,
             plan: Plan::default(),
             saved: String::new(),
             waiting: BTreeSet::new(),

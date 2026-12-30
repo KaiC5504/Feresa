@@ -833,6 +833,8 @@ fn method_names_are_unique_and_match_the_table() {
         "browser.serve",
         "browser.use",
         "browser.answer",
+        "browser.looked",
+        "browser.picture",
         "simulator.use",
         "screen.use",
         "app.use",
@@ -892,6 +894,10 @@ fn event_names_are_unique_and_match_the_table() {
         "load.changed",
         "programs.changed",
         "browser.asked",
+        "browser.owner_asked",
+        "browser.look",
+        "browser.look_over",
+        "browser.seen",
         "simulator.asked",
         "screen.asked",
         "mac.commands",
@@ -1269,6 +1275,26 @@ fn claudes_use_of_the_browser() {
     assert!(told.answer.failed);
     let asked = event::<OnBrowserAsked>("event_browser_asked.json");
     assert!(matches!(asked.task, PageTask::Open { page: None, .. }));
+}
+
+#[test]
+fn a_phones_look_at_the_browser() {
+    let look = event::<OnPageLook>("event_browser_look.json");
+    assert_eq!((look.width, look.scale), (393, 3.0));
+    let over = event::<OnPageLookOver>("event_browser_look_over.json");
+    let seen = event::<OnPageSeen>("event_browser_seen.json");
+    assert_eq!((over.id, seen.id), (look.id, look.id));
+    let (looked, Empty {}) = method::<BrowserLooked>("method_browser_looked.json");
+    assert_eq!(looked.pages[0].field, Some(PageFieldKind::Email));
+    assert!(looked.pages[1].claude.is_some() && looked.pages[1].field.is_none());
+    let (picture, Empty {}) = method::<BrowserPicture>("method_browser_picture.json");
+    assert_eq!(looked.shown, Some(picture.page));
+    let asked = event::<OnOwnerAsked>("event_browser_owner_asked.json");
+    assert_eq!(asked.deed, OwnerDeed::Tap { x: 12.5, y: 40.0 });
+    let opens: OwnerAsked = round_trip(&json!({
+        "id": 8, "session_id": "s1", "deed": { "deed": "open", "url": "example.com" }
+    }));
+    assert_eq!(opens.page, None);
 }
 
 #[test]

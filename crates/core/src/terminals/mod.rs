@@ -3,10 +3,17 @@
 //! carries the seq of the last record it holds, so a core that takes over a running shell asks
 //! the host for the records after it.
 
+mod cells;
+mod following;
+mod hook;
+mod reading;
+mod sequence;
+
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{env, fs, io, mem};
@@ -19,7 +26,7 @@ use feresa_protocol::{
     TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, TerminalStatus,
 };
 use futures_util::future::join_all;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -31,8 +38,11 @@ use crate::moves::wire::hex;
 use crate::paths::{loses_an_end, plain};
 use crate::programs::Quick;
 use crate::router::{bad_request, blocking, internal, not_found, unavailable};
-use crate::store::{sessions, terminals as store};
+use crate::store::{now_ms, sessions, terminals as store};
 use crate::{Core, lock};
+
+pub(crate) use following::Following;
+use sequence::Sequence;
 
 const TITLE: &str = "Terminal";
 /// Windows refuses to start a program in a folder with a longer path.
@@ -44,7 +54,7 @@ const COALESCE: Duration = Duration::from_millis(4);
 const FLUSH_BYTES: usize = 64 * 1024;
 const SCROLLBACK_CHARS: usize = 1_000_000;
 const SAVE_EVERY: Duration = Duration::from_secs(2);
-const START_SIZE: (u16, u16) = (80, 24);
+pub(crate) const START_SIZE: (u16, u16) = (80, 24);
 const SHELL_END: Duration = Duration::from_secs(5);
 /// The console is opened asking to inherit the cursor, so its first output asks where the
 /// cursor is, and the shell waits until it hears back. The core answers as the shell's initial
@@ -60,6 +70,10 @@ const LOG_HEADER: &str = "\x01feresa-log 2 ";
 pub struct Terminals {
     dir: PathBuf,
     registry: Arc<Mutex<HashMap<TerminalId, Arc<Term>>>>,
+    /// Told when a terminal comes, goes, or gets or loses its shell.
+    changes: Arc<watch::Sender<()>>,
+    /// Over once what a phone typed last has reached its shell.
+    typed: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl Terminals {
@@ -68,6 +82,8 @@ impl Terminals {
         Terminals {
             dir,
             registry: Arc::default(),
+            changes: Arc::new(watch::Sender::new(())),
+            typed: Mutex::default(),
         }
     }
 
@@ -94,7 +110,7 @@ impl Terminals {
             let child = lock(&core.live)
                 .as_ref()
                 .and_then(|live| live.terminals.get(&terminal.id).cloned());
-            let term = Term::new(terminal, &self.dir, true);
+            let term = Term::new(terminal, &self.dir, true, START_SIZE, &self.changes);
             lock(&self.registry).insert(term.stored.id.clone(), term.clone());
             if let Some(info) = child {
                 term.take_back(core, info).await;
@@ -115,13 +131,15 @@ impl Terminals {
         terminals
     }
 
-    /// On `host` when there is one, else a shell here, which runs the file `run` first.
+    /// On `host` when there is one, else a shell here, which runs the file `run` first. It is of
+    /// this size until a window shows it.
     pub async fn create(
         &self,
         core: &Arc<Core>,
         session: &Session,
         host: Option<String>,
         run: Option<PathBuf>,
+        size: (u16, u16),
     ) -> Result<Terminal, RpcError> {
         let program = match &host {
             Some(_) => core.config.ssh.exe.to_string_lossy().into_owned(),
@@ -139,8 +157,9 @@ impl Terminals {
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found("That session does not exist."))?;
-        let term = Term::new(terminal, &self.dir, false);
+        let term = Term::new(terminal, &self.dir, false, size, &self.changes);
         lock(&self.registry).insert(term.stored.id.clone(), term.clone());
+        self.changes.send_replace(());
         if let Err(err) = term.start(core, run.as_deref()).await {
             // Whatever goes wrong in here is logged where it happens.
             let _ = self.close(core, &term.stored.id).await;
@@ -296,17 +315,20 @@ impl Terminals {
         for (_, term) in lock(&self.registry).extract_if(|_, term| &term.stored.session_id == id) {
             term.stop();
         }
+        self.changes.send_replace(());
     }
 
     /// Takes in the stored terminals of a session after `let_go`.
     pub(crate) async fn take_in(&self, core: &Core, id: &SessionId) -> anyhow::Result<()> {
         let (session, registry, dir) = (id.clone(), self.registry.clone(), self.dir.clone());
+        let changes = self.changes.clone();
         core.commit(move |db, out| {
             for terminal in store::of_session(db, &session)? {
-                let term = Term::new(terminal, &dir, true);
+                let term = Term::new(terminal, &dir, true, START_SIZE, &changes);
                 out.broadcast::<OnTerminalChanged>(&term.record());
                 lock(&registry).insert(term.stored.id.clone(), term);
             }
+            changes.send_replace(());
             Ok(())
         })
         .await
@@ -432,6 +454,7 @@ fn on_path(name: &str) -> Option<PathBuf> {
 
 async fn remove(core: &Core, term: Arc<Term>) -> Result<(), RpcError> {
     term.stop();
+    term.changes.send_replace(());
     // Ending the job only starts the shell's end, and a shell still ending keeps the session's
     // folder in use, which deleting the session removes next.
     term.end(core, Instant::now() + SHELL_END, false).await;
@@ -449,6 +472,7 @@ async fn remove(core: &Core, term: Arc<Term>) -> Result<(), RpcError> {
 /// Broadcasts the terminal as it is when the database is next free, so a change can never
 /// arrive after its `terminal.removed`.
 async fn announce(core: &Core, term: Arc<Term>) {
+    term.changes.send_replace(());
     let announced = core
         .commit(move |_, out| {
             if let Some(terminal) = term.record_unless_gone() {
@@ -480,6 +504,11 @@ struct Term {
     /// Set once the log is deleted, and held while it is written, so a late write cannot bring
     /// it back.
     log_removed: Mutex<bool>,
+    /// When it was typed in last; 0 when this core has not seen it.
+    typed_ms: AtomicI64,
+    /// Told when there is more output.
+    moved: watch::Sender<()>,
+    changes: Arc<watch::Sender<()>>,
 }
 
 #[derive(Default)]
@@ -529,6 +558,27 @@ struct Out {
     control: Option<ChildControl>,
     seq: u64,
     decoder: Utf8Decoder,
+    /// Whether the output stands within an escape sequence, and the mark of a new size that waits
+    /// for the end of it.
+    sequence: Sequence,
+    size: Option<String>,
+}
+
+impl Out {
+    /// Adds output of the shell.
+    fn add(&mut self, text: &str) {
+        self.sequence.take(text);
+        self.pending.push_str(text);
+        self.add_size();
+    }
+
+    fn add_size(&mut self) {
+        if self.sequence.is_over()
+            && let Some(mark) = self.size.take()
+        {
+            self.pending.push_str(&mark);
+        }
+    }
 }
 
 /// A log as read back: where it was saved, when it says, and its text.
@@ -539,17 +589,25 @@ struct Log {
 }
 
 impl Term {
-    fn new(terminal: Terminal, dir: &Path, restored: bool) -> Arc<Term> {
+    fn new(
+        terminal: Terminal,
+        dir: &Path,
+        restored: bool,
+        size: (u16, u16),
+        changes: &Arc<watch::Sender<()>>,
+    ) -> Arc<Term> {
+        let scrollback = Scrollback::of(hook::nonce(&terminal.id));
         Arc::new(Term {
             log: dir.join(format!("{}.log", terminal.id.0)),
             stored: terminal,
             run: Mutex::new(Run {
-                size: START_SIZE,
+                size,
                 restored,
                 ..Run::default()
             }),
             out: Mutex::new(Out {
                 loaded: !restored,
+                scrollback,
                 ..Out::default()
             }),
             starting: tokio::sync::Mutex::new(()),
@@ -558,6 +616,9 @@ impl Term {
             reader: Mutex::new(None),
             live: watch::Sender::new(0),
             log_removed: Mutex::new(false),
+            typed_ms: AtomicI64::new(0),
+            moved: watch::Sender::new(()),
+            changes: changes.clone(),
         })
     }
 
@@ -588,6 +649,7 @@ impl Term {
     }
 
     fn write(&self, data: &str) {
+        following::used_now(&self.typed_ms);
         let mut run = lock(&self.run);
         let written = match run.shell() {
             Some(shell) => shell.write(0, "", data.as_bytes()),
@@ -601,11 +663,26 @@ impl Term {
     }
 
     fn resize(&self, cols: u16, rows: u16) {
-        let mut run = lock(&self.run);
-        run.size = (cols, rows);
-        if let Some(shell) = run.shell() {
-            shell.resize(cols, rows);
+        let is_new = {
+            let mut run = lock(&self.run);
+            let before = mem::replace(&mut run.size, (cols, rows));
+            if let Some(shell) = run.shell() {
+                shell.resize(cols, rows);
+            }
+            run.shell().is_some() && before != run.size
+        };
+        // A shell that starts later says its size then.
+        if is_new {
+            self.say_size((cols, rows));
         }
+    }
+
+    fn say_size(&self, size: (u16, u16)) {
+        let mark = hook::size(&hook::nonce(&self.stored.id), size);
+        self.push_output(|out| {
+            out.size = Some(mark);
+            out.add_size();
+        });
     }
 
     /// The scrollback so far; `conn` gets every `terminal.output` after it.
@@ -683,6 +760,7 @@ impl Term {
         {
             let mut out = lock(&self.out);
             out.scrollback.push(&log.text);
+            out.sequence.take(&log.text);
             out.loaded = true;
             out.key = Some(key);
             out.seq = from - 1;
@@ -734,17 +812,24 @@ impl Term {
         let (exe, args) = match &self.stored.host {
             Some(host) => core.ssh.sign_in(host).await?,
             None => {
+                let nonce = hook::nonce(&self.stored.id);
+                let hook = hook::script(&self.stored.shell, &nonce, file);
+                let run = file.map(|file| run_line(file, &workdir));
+                let lines: Vec<String> = hook.into_iter().chain(run).collect();
                 let mut args = vec![OsString::from("-NoLogo")];
-                if let Some(file) = file {
+                if !lines.is_empty() {
                     args.extend(["-NoExit", "-Command"].map(OsString::from));
-                    args.push(run_line(file, &workdir).into());
+                    args.push(lines.join("\n").into());
                 }
                 (PathBuf::from(&self.stored.shell), args)
             }
         };
 
         let key = ChildKey(uuid::Uuid::now_v7().to_string());
+        // What the shell before left unfinished stays so.
+        lock(&self.out).sequence = Sequence::default();
         let answer = self.cursor_answer(rows);
+        self.say_size((cols, rows));
         {
             let mut out = lock(&self.out);
             out.key = Some(key.clone());
@@ -873,7 +958,7 @@ impl Term {
                 _ => bytes,
             };
             let text = out.decoder.decode(bytes);
-            out.pending.push_str(&text);
+            out.add(&text);
             out.seq = seq;
             out.dirty = true;
         });
@@ -919,6 +1004,7 @@ impl Term {
         }
         out.scrollback.push(&output.data);
         out.dirty = true;
+        self.moved.send_replace(());
     }
 
     /// Writes the scrollback with its seq if either changed, then tells the host it is saved.
@@ -1052,7 +1138,12 @@ async fn read_records(term: Arc<Term>, core: Arc<Core>, generation: u64, mut chi
         {
             let mut out = lock(&term.out);
             let rest = mem::take(&mut out.decoder).finish();
-            out.pending.push_str(&rest);
+            out.add(&rest);
+            if term.stored.host.is_none() {
+                let nonce = hook::nonce(&term.stored.id);
+                let ended = hook::ended(&nonce, code.unwrap_or(-1), now_ms());
+                out.pending.push_str(&ended);
+            }
             out.seq = record.seq;
             out.dirty = true;
             term.flush_out(&mut out);
@@ -1119,26 +1210,51 @@ impl Utf8Decoder {
 }
 
 /// The last `SCROLLBACK_CHARS` characters of output, from a line start. Up to twice that is
-/// held, so trimming is not paid for on every push.
+/// held, so trimming is not paid for on every push. The marks that still count stay in front
+/// of it when what they are in goes.
 #[derive(Default)]
 struct Scrollback {
     text: String,
     chars: usize,
+    /// How many bytes were ever pushed, and how many in front of the text are marks kept back.
+    end: u64,
+    led: usize,
+    /// The word in the terminal's own marks.
+    nonce: String,
 }
 
 impl Scrollback {
+    fn of(nonce: String) -> Scrollback {
+        Scrollback {
+            nonce,
+            ..Scrollback::default()
+        }
+    }
+
     fn push(&mut self, data: &str) {
         self.text.push_str(data);
         self.chars += data.chars().count();
+        self.end += data.len() as u64;
         if self.chars > 2 * SCROLLBACK_CHARS {
             let start = self.kept_from();
+            let mark = hook::still_count(&self.text[..start], &self.nonce);
             self.chars -= self.text[..start].chars().count();
-            self.text.drain(..start);
+            self.chars += mark.chars().count();
+            self.led = mark.len();
+            self.text.replace_range(..start, &mark);
         }
     }
 
     fn text(&self) -> String {
-        self.text[self.kept_from()..].to_owned()
+        let (gone, kept) = self.text.split_at(self.kept_from());
+        hook::still_count(gone, &self.nonce) + kept
+    }
+
+    /// What was pushed after the first `at` bytes, while it is all still held.
+    fn after(&self, at: u64) -> Option<&str> {
+        let new = usize::try_from(self.end.checked_sub(at)?).ok()?;
+        let held = self.text.len() - self.led;
+        (new <= held).then(|| &self.text[self.text.len() - new..])
     }
 
     /// Where the kept text starts: the first line start that leaves at most
@@ -1217,6 +1333,49 @@ mod tests {
         assert_eq!(read.text, "before\n");
         let read = parse_log(&encode_log(None, 0, &[], "text"));
         assert_eq!((read.saved, read.text.as_str()), (None, "text"));
+    }
+
+    #[test]
+    fn a_new_size_cuts_no_sequence_in_two() {
+        let dir = feresa_testing::tempdir().unwrap();
+        let terminal = Terminal {
+            id: TerminalId("t".into()),
+            session_id: SessionId("s".into()),
+            title: TITLE.into(),
+            shell: "pwsh.exe".into(),
+            host: None,
+            status: TerminalStatus::Running,
+            exit_code: None,
+            created_ms: 0,
+        };
+        let term = Term::new(terminal, dir.path(), false, START_SIZE, &Arc::default());
+        let nonce = hook::nonce(&term.stored.id);
+        let (older, mark) = (hook::size(&nonce, (70, 8)), hook::size(&nonce, (50, 9)));
+        let whole = [
+            "\x1b[38;5;1mred",
+            "\x1b]0;title\x07 a",
+            "\x1b]0;title\x1b\\ a",
+            "\x1b(Bb",
+            "é中",
+        ];
+        for whole in whole {
+            for cut in 1..whole.len() {
+                let (first, rest) = whole.as_bytes().split_at(cut);
+                lock(&term.out).pending.clear();
+                term.take_output(1, 9, first);
+                term.say_size((70, 8));
+                term.say_size((50, 9));
+                term.take_output(2, 9, rest);
+                let sent = mem::take(&mut lock(&term.out).pending);
+                assert!(sent.contains(&mark), "{whole:?} cut at {cut}: {sent:?}");
+                let (before, after) = sent.split_once(&mark).unwrap();
+                let before = before.replace(&older, "");
+                assert_eq!([&before, after].concat(), whole);
+                let mut sequence = Sequence::default();
+                sequence.take(&before);
+                assert!(sequence.is_over(), "{whole:?} cut at {cut}: {sent:?}");
+            }
+        }
     }
 
     #[test]

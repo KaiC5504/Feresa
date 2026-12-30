@@ -9,3 +9,7 @@ apps/desktop/electron/simulator/copy.m text eol=lf
 apps/desktop/electron/simulator/simulator.m text eol=lf
 # Signed, so not a byte may change.
 drivers/screen/package/* -text
+# Typed into every shell as it is.
+crates/core/src/terminals/hook.ps1 text eol=lf
+# What a console sent, byte for byte.
+*.vt -text

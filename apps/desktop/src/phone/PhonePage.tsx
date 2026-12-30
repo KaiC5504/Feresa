@@ -9,6 +9,7 @@ import { AddPhone } from "./AddPhone";
 import { PushKeyCard } from "./PushKeyCard";
 import { RemovePhone } from "./RemovePhone";
 import type { PhoneStore } from "./store";
+import { whyNot } from "./trouble";
 import { linkWords } from "./words";
 import "../flows/flows.css";
 import "../ui/Card.css";
@@ -65,6 +66,9 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
                           <div class="phone-row-text ui-grow">
                             <span class="phone-name">{phone().name}</span>
                             <small>{linkWords(phone(), store.away(), now())}</small>
+                            <Show when={!store.away() && phone().notify_trouble}>
+                              {(trouble) => <small classList={{ "phone-warn": trouble() !== "switched_off" }}>{whyNot(trouble())}</small>}
+                            </Show>
                           </div>
                           <Button
                             kind="ghost"

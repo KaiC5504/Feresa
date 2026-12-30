@@ -6,6 +6,7 @@ import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import { githubFixtures } from "../dev/githubFixtures";
 import { pickRequest } from "../picker/request";
+import type { NotifyTrouble } from "../protocol/NotifyTrouble";
 import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneStatus } from "../protocol/PhoneStatus";
 
@@ -291,6 +292,68 @@ describe("your phones", () => {
     ]);
   });
 
+  it("each_says_why_it_gets_no_notifications", async () => {
+    const troubles: [NotifyTrouble | undefined, string | undefined][] = [
+      [undefined, undefined],
+      ["no_key", "It gets no notifications: this device has no push key."],
+      ["key_refused", "It gets no notifications: Apple refused the push key."],
+      ["denied", "It gets no notifications: they are off for Feresa in its iOS Settings."],
+      ["not_asked", "It gets no notifications yet: open Feresa on it and allow them."],
+      ["no_token", "It gets no notifications yet: open Feresa on it once."],
+      ["apple_away", "It gets no notifications now: this device can't reach Apple. It keeps trying."],
+      ["switched_off", "Notifications are switched off in Feresa on it."],
+    ];
+    const phones = troubles.map(([trouble], at) => phone(`${at}`, { notify_trouble: trouble }));
+    const { conn, card } = await openPage({ phones, push_key: { file_name: "Key.p8" } });
+    const said = () => card("Your phones").getAllByRole("listitem").map((row) => row.querySelectorAll("small")[1]);
+    expect(said().map((it) => it?.textContent)).toEqual(troubles.map(([, words]) => words));
+    // What the owner chose is no warning.
+    expect(said().map((it) => it?.classList.contains("phone-warn"))).toEqual([undefined, ...Array(6).fill(true), false]);
+
+    conn.emit("phone.changed", { phones: [phone("1")], push_key: { file_name: "Key.p8" } });
+    await settle();
+    expect(said()).toEqual([undefined]);
+  });
+
+  it("the_devices_page_warns_of_a_phone_it_cannot_notify", async () => {
+    const phones = [
+      phone("a", { notify_trouble: "no_key" }),
+      phone("b", { notify_trouble: "apple_away", link: "away" }),
+      phone("c", { notify_trouble: "switched_off" }),
+      phone("d", { notify_trouble: "no_key", files: { count: 1, to: "iPhone", state: { type: "sending", sent: 1, total: 2 } } }),
+      phone("e"),
+    ];
+    const { conn, devices, getByRole, queryByRole } = await openApp({ phones });
+    fireEvent.click(devices);
+    await settle();
+    const subs = () => [...document.querySelectorAll<HTMLElement>('.device-tile:has([data-drawing="phone"]) .device-sub')];
+    expect(subs().map((it) => it.textContent)).toEqual([
+      "Can't notify it: no push key",
+      "Can't notify it: Apple not reached",
+      "On",
+      "Sending",
+      "On",
+    ]);
+    expect(subs().map((it) => it.dataset.warn !== undefined)).toEqual([true, true, false, false, false]);
+
+    // What the iPhone tells its owner to press.
+    fireEvent.click(document.querySelector('.device-tile:has([data-drawing="phone"])')!);
+    const dialog = within(getByRole("dialog"));
+    dialog.getByText("It gets no notifications: this device has no push key.");
+    fireEvent.click(dialog.getByRole("button", { name: "Choose a key" }));
+    expect(queryByRole("dialog")).toBeNull();
+    within(getByRole("region", { name: "Phone" })).getByRole("button", { name: "Choose a key" });
+
+    fireEvent.click(devices);
+    await settle();
+    const push_key = { file_name: "Key.p8", problem: "Apple refused this key. It may have been revoked." };
+    conn.emit("phone.changed", { phones: [phone("a", { notify_trouble: "key_refused" })], push_key });
+    await settle();
+    expect(subs().map((it) => it.textContent)).toEqual(["Can't notify it: Apple refused the key"]);
+    fireEvent.click(document.querySelector('.device-tile:has([data-drawing="phone"])')!);
+    within(getByRole("dialog")).getByText("It gets no notifications. Apple refused this key. It may have been revoked.");
+  });
+
   it("a_change_to_a_phone_keeps_its_row", async () => {
     const { conn, page } = await openPage({ phones: [phone("a")] });
     const remove = page.getByRole("button", { name: "Remove iPhone" });
@@ -331,11 +394,20 @@ describe("the push key", () => {
 
   it("a_named_key_is_taken_at_once", async () => {
     const { conn, page, card } = await openPage({ phones: [phone("a")] });
-    card("Notifications").getByText(/No push key yet/);
+    card("Notifications").getByText("Your iPhone gets no notifications until you choose a push key");
+    const steps = within(card("Notifications").getByRole("list", { name: "How to get a push key" })).getAllByRole("listitem");
+    expect(steps.map((step) => step.textContent)).toEqual([
+      "Sign in to developer.apple.com and open Certificates, Identifiers & Profiles, then Keys.",
+      "Press +, give the key a name and tick Apple Push Notifications service (APNs).",
+      "Press Configure and choose Sandbox & Production, then save, continue and Register.",
+      "Download the .p8 file. Apple gives it only once, so keep it.",
+      "Press Choose a key here and pick that file.",
+    ]);
     expect(page.queryByRole("button", { name: "Send a test" })).toBeNull();
     await choose(page, "Choose a key", "C:\\Keys\\AuthKey_AB12CD34EF.p8");
     expect(callsOf(conn, "phone.set_push_key")).toEqual([{ path: "C:\\Keys\\AuthKey_AB12CD34EF.p8" }]);
     card("Notifications").getByText("AuthKey_AB12CD34EF.p8");
+    expect(card("Notifications").queryByRole("list")).toBeNull();
     expect(page.queryByRole("textbox", { name: "Key ID" })).toBeNull();
   });
 

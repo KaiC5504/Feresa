@@ -44,7 +44,7 @@ import SwiftUI
             return HomeSession(
                 sessionId: id, threadId: id, title: id, project: "Lighthouse", group: .quiet,
                 mark: read.contains(id) ? .idle : .finished, line: nil, asks: [], atMs: now - Int64(at) * 60_000,
-                branch: nil, issues: [], pull: nil, movedTo: nil)
+                branch: nil, issues: [], pull: nil, plan: nil, movedTo: nil)
         }
         return HomeView(
             sessions: sessions, on: [:], devices: [], link: .connected(path: .sameNetwork), pcName: "Studio", seenMs: now, current: true,
@@ -183,7 +183,7 @@ import SwiftUI
             case 0: body = .you(text: "Row \(n) asks for one more thing", pictures: UInt32(n % 4 == 0 ? 1 : 0), pictureIds: [], files: [], queued: false, worked: nil)
             case 1, 4: body = .reply(text: reply(n), streaming: false, turn: nil)
             case 2, 5:
-                let steps = (0..<(n % 9 + 1)).map { Step(title: "Read file \($0).rs", detail: "src/file\($0).rs", state: .done, thought: false) }
+                let steps = (0..<(n % 9 + 1)).map { Step(title: "Read file \($0).rs", detail: "src/file\($0).rs", state: .done, thought: false, kind: .read) }
                 body = .steps(steps: steps)
             default: body = .notice(text: "Row \(n) is a notice", error: n % 4 == 0, kind: .other, compacted: nil)
             }

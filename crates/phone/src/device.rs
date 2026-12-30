@@ -159,6 +159,7 @@ impl Device {
             link: state.link_state,
             current: state.is_current(),
             seen_ms: state.seen(),
+            notify_trouble: state.notify_trouble,
         })
     }
 
@@ -246,6 +247,7 @@ impl Device {
             state.send_due();
             state.front = false;
             state.leave_chats();
+            state.look_away();
             state.unsaved.home |= state.pairing.is_some();
             state.unsaved.urgent = true;
         });
@@ -391,13 +393,13 @@ pub async fn within<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use feresa_phone_protocol::Look;
 
-    #[tokio::test]
-    async fn a_device_that_goes_leaves_the_door() {
-        let dir = tempfile::tempdir().unwrap();
-        let door = Arc::new(Door::new(iroh::SecretKey::generate(), true));
-        let own = Own {
+    use super::*;
+    use crate::state::Due;
+
+    fn own(door: &Arc<Door>) -> Own {
+        Own {
             push_key: vec![0; 32],
             app: serde_json::from_value(serde_json::json!({
                 "bundle_id": "app", "team_id": "team", "apple": "test", "version": "1",
@@ -410,7 +412,35 @@ mod tests {
             runtime: Handle::current(),
             stir: watch::Sender::new(()),
             several: Arc::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_from_before_the_app_was_left_does_not_settle_what_is_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let door = Arc::new(Door::new(iroh::SecretKey::generate(), true));
+        let shared = Shared::new(dir.path().into(), &own(&door));
+        let look = Look::Terminal {
+            thread_id: "chat".into(),
+            terminal_id: None,
         };
+        let mut state = shared.lock();
+        state.look(Some(look.clone()));
+        state.live.as_mut().unwrap().due = Due::Sent;
+        state.look_away();
+        state.look_replied(&look, None, None);
+        assert_eq!(state.live.as_ref().unwrap().due, Due::Now);
+
+        state.live.as_mut().unwrap().due = Due::Sent;
+        state.look_replied(&look, None, None);
+        assert_eq!(state.live.as_ref().unwrap().due, Due::Done);
+    }
+
+    #[tokio::test]
+    async fn a_device_that_goes_leaves_the_door() {
+        let dir = tempfile::tempdir().unwrap();
+        let door = Arc::new(Door::new(iroh::SecretKey::generate(), true));
+        let own = own(&door);
         let device = Device::new(dir.path().into(), &own).unwrap();
         let place = device.driver.place;
         door.open(place).await.unwrap();

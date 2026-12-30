@@ -25,7 +25,7 @@ final class PairCheck: XCTestCase {
             system.tap()
         }
 
-        let allow = app.buttons["Allow once"].firstMatch
+        let allow = app.buttons["Allow"].firstMatch
         if !allow.waitForExistence(timeout: 40) {
             try shot("nothing-waits")
             XCTFail("nothing waits on Home")

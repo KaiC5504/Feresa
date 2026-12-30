@@ -2,6 +2,7 @@ import { createSignal, createUniqueId, type JSX, Show } from "solid-js";
 import { Modal } from "../flows/Modal";
 import { pick } from "../picker/request";
 import type { PhoneStore } from "../phone/store";
+import { isAboutKey, whyNot } from "../phone/trouble";
 import type { Device } from "../protocol/Device";
 import type { Devices } from "../protocol/Devices";
 import type { DeviceUpdate } from "../protocol/DeviceUpdate";
@@ -188,6 +189,7 @@ export function PhoneDialog(props: {
 }) {
   const [problem, setProblem] = createSignal<string>();
   const on = () => props.phone.link !== "away" && !props.store.away();
+  const refusal = () => props.store.status()?.push_key?.problem;
   async function send() {
     const { id, name } = props.phone;
     setProblem();
@@ -219,6 +221,20 @@ export function PhoneDialog(props: {
       }
       onClose={props.onClose}
     >
+      <Show when={!props.store.away() && props.phone.notify_trouble}>
+        {(trouble) => (
+          <div class="send-row ui-row">
+            <span class="ui-grow device-trouble" data-warn={trouble() === "switched_off" ? undefined : ""}>
+              {whyNot(trouble(), refusal())}
+            </span>
+            <Show when={isAboutKey(trouble())}>
+              <Button size="sm" onClick={() => props.onOpen()}>
+                Choose a key
+              </Button>
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={props.phone.files}>
         {(files) => <FilesLine files={files()} name={props.phone.name} onStop={() => props.store.stopFiles(props.phone.id)} />}
       </Show>

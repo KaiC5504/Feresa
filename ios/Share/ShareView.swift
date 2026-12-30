@@ -38,13 +38,10 @@ struct ShareView: View {
             .padding(.init(top: 22, leading: 22, bottom: 0, trailing: 22))
             ScrollView {
                 VStack(spacing: 16) {
-                    Image(systemName: icon)
-                        .type(30)
+                    Icon(icon, size: 40)
                         .foregroundStyle(Color.text2)
-                        .contentTransition(still ? .identity : .symbolEffect(.replace))
                         .frame(width: 84, height: 84)
                         .background(Color.raised, in: .rect(cornerRadius: 24, style: .continuous))
-                        .accessibilityHidden(true)
                     Text(title).type(21, .semibold).tracking(-0.3).padding(.top, 6)
                     if sharing.state == .copying { MoveBar(fraction: fraction).frame(maxWidth: 220) }
                     Text(words).type(16).foregroundStyle(Color.text2)
@@ -85,15 +82,14 @@ struct ShareView: View {
                 if device.id != sharing.devices.first?.id { Rectangle().fill(Color.hair).frame(height: 1) }
                 Button { sharing.picked = device.id } label: {
                     HStack(spacing: 14) {
-                        Image(systemName: device.laptop ? "laptopcomputer" : "desktopcomputer")
-                            .type(17).foregroundStyle(Color.text2).frame(width: 26).accessibilityHidden(true)
+                        Icon(device.laptop ? .laptop : .desktop, size: 23).foregroundStyle(Color.text2).frame(width: 26)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(device.name).type(16.5)
                             Text(PcPath.name(device.folder)).type(14).foregroundStyle(Color.text3)
                         }
                         .lineLimit(1)
                         Spacer(minLength: 8)
-                        Image(systemName: "checkmark").type(15, .semibold).opacity(on ? 1 : 0).accessibilityHidden(true)
+                        Icon(.check, size: 19).opacity(on ? 1 : 0)
                     }
                     .frame(minHeight: 60)
                     .contentShape(.rect)
@@ -108,11 +104,11 @@ struct ShareView: View {
 
     private var fraction: Double { Double(sharing.copied) / Double(max(sharing.total, 1)) }
 
-    private var icon: String {
+    private var icon: IconName {
         switch sharing.state {
-        case .unpaired: "iphone.slash"
-        case .failed: "exclamationmark.triangle"
-        case .copying, .ready: sharing.photos ? "photo.on.rectangle" : "doc"
+        case .unpaired: .phoneOff
+        case .failed: .warn
+        case .copying, .ready: sharing.photos ? .image : .file
         }
     }
 

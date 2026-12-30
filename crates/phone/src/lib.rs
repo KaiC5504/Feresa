@@ -12,6 +12,7 @@ mod drive;
 mod files;
 mod home;
 mod link;
+mod live;
 mod log;
 mod messages;
 mod saved;
@@ -27,7 +28,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{
-    AppInfo, ChangedFile, ChatPage, Diff, LogLevel, OpenIssue, PcFolders, PushSetup, Reply, Request,
+    AppInfo, ChangedFile, ChatPage, Diff, LogLevel, Look, OpenIssue, PageAct, PcFolders, PushSetup,
+    Reply, Request,
 };
 use futures_util::FutureExt;
 use futures_util::future::join_all;
@@ -277,6 +279,93 @@ impl Phone {
         }
     }
 
+    /// Turns to a terminal or a web page, in place of what was looked at before, or away from it
+    /// all. It is asked for again on each connection, and only told while the app is on screen.
+    pub fn look(&self, at: Option<Look>) {
+        safely(|| {
+            let there = at.as_ref().map(|at| self.all.with_page(at.thread_id()));
+            for device in self.all.every() {
+                let here = there.as_ref().is_some_and(|it| Arc::ptr_eq(it, &device));
+                let at = at.clone().filter(|_| here);
+                device.shared.with(|state| state.look(at));
+            }
+        });
+    }
+
+    /// Opens a terminal in the chat's session; answers its id.
+    pub async fn start_terminal(
+        &self,
+        thread_id: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<String, PhoneError> {
+        let device = self.all.with_page(&thread_id);
+        let request = Request::StartTerminal {
+            thread_id,
+            cols,
+            rows,
+        };
+        match device.call(request).await? {
+            Reply::Terminal { terminal_id } => Ok(terminal_id),
+            _ => Err(broken()),
+        }
+    }
+
+    /// Types into a terminal, keys as a terminal sends them. Calls that follow each other without
+    /// waiting may arrive in another order.
+    pub async fn type_in_terminal(
+        &self,
+        thread_id: String,
+        terminal_id: String,
+        data: String,
+    ) -> Result<(), PhoneError> {
+        let device = self.all.with_page(&thread_id);
+        let request = Request::TerminalInput {
+            thread_id,
+            terminal_id,
+            data,
+        };
+        device.act(request).await
+    }
+
+    pub async fn end_terminal(
+        &self,
+        thread_id: String,
+        terminal_id: String,
+    ) -> Result<(), PhoneError> {
+        let device = self.all.with_page(&thread_id);
+        let request = Request::EndTerminal {
+            thread_id,
+            terminal_id,
+        };
+        device.act(request).await
+    }
+
+    /// Opens a page in the chat's session; answers its id.
+    pub async fn open_page(&self, thread_id: String, url: String) -> Result<String, PhoneError> {
+        let device = self.all.with_page(&thread_id);
+        match device.call(Request::OpenPage { thread_id, url }).await? {
+            Reply::Page { page_id } => Ok(page_id),
+            _ => Err(broken()),
+        }
+    }
+
+    /// Calls that follow each other without waiting may arrive in another order.
+    pub async fn use_page(
+        &self,
+        thread_id: String,
+        page_id: String,
+        act: PageAct,
+    ) -> Result<(), PhoneError> {
+        let device = self.all.with_page(&thread_id);
+        let request = Request::UsePage {
+            thread_id,
+            page_id,
+            act,
+        };
+        device.act(request).await
+    }
+
     /// Connects to every device if need be. Kept, and sent again on each connection until the
     /// device has it; also when there is no device yet. The card in `push` counts for none: `cards`
     /// has each device's own.
@@ -517,6 +606,24 @@ async fn tell_news(all: Arc<All>, mut stirred: watch::Receiver<()>, listener: Ar
                 if let Some(page) = page {
                     safely(|| listener.chat_changed(page));
                 }
+            }
+        }
+        for (device, news) in &told {
+            let live = &news.live;
+            let state = device.shared.lock();
+            let held = state.live.as_ref();
+            let terminals = held.filter(|_| live.view).and_then(|it| it.terminals());
+            let pages = held.filter(|_| live.view).and_then(|it| it.pages());
+            let picture = held.filter(|_| live.picture).map(|it| it.picture());
+            drop(state);
+            if let Some(terminals) = terminals {
+                safely(|| listener.terminals_changed(terminals));
+            }
+            if let Some(pages) = pages {
+                safely(|| listener.pages_changed(pages));
+            }
+            if let Some(picture) = picture {
+                safely(|| listener.picture_changed(picture));
             }
         }
         sleep(BETWEEN_NEWS).await;

@@ -76,7 +76,7 @@ struct PairPage: View {
                 colors: [Color(hex: 0x3b4048), Color(hex: 0x1b1e23)], center: .center, startRadius: 0, endRadius: 150))
             if camera == true, pc == nil { Scanner(found: found).clipShape(.circle) }
             if pc != nil {
-                Image(systemName: "checkmark").type(64, .medium)
+                Icon(.check, size: 96)
                     .transition(.scale(scale: 0.82).combined(with: .opacity))
             }
         }

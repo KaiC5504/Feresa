@@ -1,11 +1,16 @@
 import FeresaLink
 import SwiftUI
 
+/// The chat of a session.
 struct ChatScreen: View {
     let thread: String
+    /// Off while another of the session's places is over it.
+    let shown: Bool
+    @Binding var barFolded: Bool
+    /// Counts up when the owner asks for the end.
+    let toEndAsked: Int
     @Environment(Model.self) private var model
     @State private var trouble: String?
-    @State private var sheet = false
     @State private var scrolledUp = false
     @State private var drawn = Drawn()
     /// The first row drawn. Those above it join a few at a time as the reader nears the top.
@@ -43,7 +48,7 @@ struct ChatScreen: View {
         // A page the PC sent anew can start below the line that was first here.
         let last = lines.firstIndex { $0.id == top } ?? (atEnd ? max(0, lines.count - Self.atOnce) : 0)
         let start = min(last, max(0, (firstNew ?? lines.count) - 2))
-        ScrollView {
+        let list = ScrollView {
             if let page, let drawing {
                 // Not a lazy stack: that one guesses the heights above and can stand where nothing is drawn.
                 VStack(alignment: .leading, spacing: 16) {
@@ -85,7 +90,7 @@ struct ChatScreen: View {
             scrolling = now != .idle
             if scrolling { landing = nil }
         }
-        .onScrollGeometryChange(for: Seen.self) { Seen($0) } action: { was, now in
+        .onScrollGeometryChange(for: ScrollSeen.self) { ScrollSeen($0) } action: { was, now in
             if changedAbove, now.height != was.height {
                 changedAbove = false
                 landing = nil
@@ -152,16 +157,25 @@ struct ChatScreen: View {
                 await model.older(thread)
             }
         }
-        .onChange(of: atEnd) { _, now in model.follows(thread, atEnd: now) }
+        dressed(list, page)
+    }
+
+    /// The list with what stands around it.
+    private func dressed(_ list: some View, _ page: ChatPage?) -> some View {
+        list
+        .foldsBar($barFolded)
+        // What comes while the owner is elsewhere is not read.
+        .onChange(of: atEnd && shown) { _, now in model.follows(thread, atEnd: now) }
+        .onChange(of: toEndAsked) { toNewest() }
         .onChange(of: model.waiting[thread]?.count ?? 0) { was, now in if now > was { toNewest() } }
         .background(Color.page)
         .fadesUnderTitle()
         .overlay(alignment: .bottom) {
             if scrolledUp {
-                Button("Newest message", systemImage: "arrow.down") { toNewest() }
-                    .labelStyle(.iconOnly)
+                Button { toNewest() } label: { Icon(.down, size: 22, label: "Newest message") }
                     .buttonStyle(RoundButton())
                     .padding(.bottom, 8)
+                    .offset(y: barFolded ? Bar.height + Bar.gap : 0)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }
@@ -170,8 +184,6 @@ struct ChatScreen: View {
             if let page { MessageBox(thread: thread, about: page.about) }
         }
         .safeAreaInset(edge: .top, spacing: 0) { if let words = linkWords { LinkLine(words: words) } }
-        .chatBar(title: page?.title ?? "", project: model.place(page?.project ?? "", of: thread), mark: page?.mark.kind, open: page?.about == nil ? nil : { sheet = true })
-        .sheet(isPresented: $sheet) { ChatSheet(thread: thread) }
         .sheet(item: $rewinding) { RewindPage(thread: thread, row: $0.row) }
         .alert("Start from the branch's last commit?", isPresented: asksToFork, presenting: forkFrom) { item in
             Button("Fork to a new session") { fork(item, newSession: true) }
@@ -181,11 +193,10 @@ struct ChatScreen: View {
         }
         // They would stand over the cover.
         .onChange(of: model.lock.covers) { _, covers in
-            if covers { (sheet, rewinding, forkFrom) = (false, nil, nil) }
+            if covers { (rewinding, forkFrom) = (nil, nil) }
         }
         #if DEBUG
         .onAppear {
-            sheet = DemoScreen.asked == .sheet || DemoScreen.asked == .diff
             if DemoScreen.asked == .rewind { rewinding = page?.rows.last(where: \.isMessage).map(RewindFrom.init) }
         }
         #endif
@@ -246,26 +257,6 @@ struct ChatScreen: View {
         case .connected, .unpaired: forking ? "Forking…" : nil
         case .connecting: "Reconnecting…"
         case .away: "Can't reach \(model.pc(of: thread))"
-        }
-    }
-
-    private struct Seen: Equatable {
-        let offset: CGFloat
-        let height: CGFloat
-        /// The offset at which the content begins.
-        let top: CGFloat
-        /// The height of the page that nothing covers.
-        let room: CGFloat
-        /// How much of the content is still further down.
-        let below: CGFloat
-
-        init(_ page: ScrollGeometry) {
-            offset = page.contentOffset.y
-            height = page.contentSize.height
-            top = -page.contentInsets.top
-            // Already without what the insets cover, unlike the offset, which starts above the content.
-            room = page.containerSize.height
-            below = height - room - (offset - top)
         }
     }
 
@@ -372,245 +363,5 @@ private extension Line {
 
     var isNew: Bool {
         if case .row(_, let mark?, _) = self { mark.isNew } else { false }
-    }
-}
-
-private extension Row {
-    var isMessage: Bool { if case .you = body { true } else { false } }
-}
-
-private enum TurnBack { case rewind, fork, forkSession }
-
-/// What a press and hold on a message or a reply can offer now.
-private struct Can: Equatable {
-    var rewind = false, fork = false, forkSession = false
-
-    init(_ about: About?, away: Bool) {
-        guard let about, !away else { return }
-        (rewind, fork, forkSession) = (about.canRewind, about.canFork, about.canForkSession)
-    }
-}
-
-private struct LineView: View, Equatable {
-    let line: Line
-    let thread: String
-    let can: Can
-    let toggle: () -> Void
-    let turnBack: (Row, TurnBack) -> Void
-
-    static func == (one: Self, other: Self) -> Bool {
-        one.line == other.line && one.thread == other.thread && one.can == other.can
-    }
-
-    var body: some View {
-        switch line {
-        case .turn(_, let turn): TurnLine(turn: turn, toggle: toggle)
-        case .row(let row, let mark, let canFork):
-            VStack(alignment: .leading, spacing: 14) {
-                if let mark { AnswerLine(id: row.id, mark: mark) }
-                RowView(row: row, thread: thread, can: can, canFork: canFork, turnBack: { turnBack(row, $0) })
-            }
-        }
-    }
-}
-
-private struct RowView: View {
-    let row: Row
-    let thread: String
-    let can: Can
-    /// The reply is one another chat can go on from.
-    let canFork: Bool
-    let turnBack: (TurnBack) -> Void
-    @Environment(Model.self) private var model
-
-    var body: some View {
-        switch row.body {
-        case .you(let text, let pictures, let pictureIds, let files, let queued, _):
-            YouRow(
-                text: text, pictures: Int(pictures), links: pictureIds.map { PictureLink(thread: thread, id: $0) },
-                files: files, queued: queued, isNext: model.sentNow[thread]?.contains(row.id) ?? false,
-                away: model.isAway(thread), sendNow: { Task { await model.sendNow(row.id, in: thread) } },
-                rewind: can.rewind && !queued ? { turnBack(.rewind) } : nil)
-        case .reply(let text, _, _):
-            MarkdownText(text: text) {
-                if canFork, can.fork {
-                    MenuLine("Fork to a new chat", "Same session, same files", "plus.bubble") { turnBack(.fork) }
-                    if can.forkSession {
-                        MenuLine("Fork to a new session", "A worktree of its own", "arrow.triangle.branch") {
-                            turnBack(.forkSession)
-                        }
-                    }
-                }
-            }
-        case .steps(let steps): StepsRow(title: row.title, steps: steps)
-        case .ask(let ask):
-            if let answers = ask.answerLine { AnsweredRow(ask: ask, answers: answers) } else { AskCard(ask: ask) }
-        case .notice(_, _, .compaction, let compacted?):
-            Label(compactedWords(compacted: compacted), systemImage: "arrow.down.right.and.arrow.up.left")
-                .type(15).monospacedDigit().foregroundStyle(Color.text3)
-        case .notice(let text, let error, _, _):
-            Text(text).type(15).foregroundStyle(error ? Color.failed : .text3)
-        case .card(let card): PcCardView(card: card)
-        case .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
-        }
-    }
-}
-
-private struct MenuLine: View {
-    let title: String
-    let detail: String
-    let icon: String
-    let action: () -> Void
-
-    init(_ title: String, _ detail: String, _ icon: String, action: @escaping () -> Void) {
-        (self.title, self.detail, self.icon, self.action) = (title, detail, icon, action)
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-            Text(detail)
-            Image(systemName: icon)
-        }
-    }
-}
-
-/// A question that has its answer, as one line that opens to the whole of it.
-private struct AnsweredRow: View {
-    let ask: Ask
-    let answers: String
-    @State private var open = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button { withAnimation(.glide) { open.toggle() } } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "questionmark.bubble").type(13).frame(width: 17)
-                    Text(answers).lineLimit(1)
-                    Image(systemName: "chevron.right").type(11, .semibold)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                }
-                .frame(minHeight: 28)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(open ? "Open" : "Closed")
-            if open { AskCard(ask: ask).foregroundStyle(Color.text1).transition(.opacity) }
-        }
-        .type(15)
-        .foregroundStyle(Color.text3)
-    }
-}
-
-private extension Ask {
-    /// Each question's topic and what was answered, once it is.
-    var answerLine: String? {
-        guard case .question(let prompts, let answers?) = kind, state != .pending, state != .expired else { return nil }
-        return zip(prompts, answers).map { prompt, given in
-            let topic = prompt.header.isEmpty ? prompt.question : prompt.header
-            return "\(topic): \(given.joined(separator: ", "))"
-        }
-        .joined(separator: " · ")
-    }
-}
-
-private struct RetryButton: View {
-    let thread: String
-    @Environment(Model.self) private var model
-    @State private var going = false
-
-    var body: some View {
-        Button(going ? "Retrying…" : "Retry") {
-            going = true
-            Task {
-                await model.act(thread) { try await $0.retry(threadId: thread) }
-                going = false
-            }
-        }
-        .buttonStyle(PillButton())
-        .frame(width: 130)
-        .disabled(going || model.isAway(thread))
-    }
-}
-
-private struct YouRow: View {
-    let text: String
-    let pictures: Int
-    let links: [PictureLink]
-    let files: [String]
-    let queued: Bool
-    /// The agent has it already, and reads it after its next step.
-    let isNext: Bool
-    /// Its device can't be reached.
-    let away: Bool
-    let sendNow: () -> Void
-    let rewind: (() -> Void)?
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 5) {
-            if !links.isEmpty { PictureLines(links: links).contextMenu { rewindButton } }
-            if !text.isEmpty { Bubble(text: text) { rewindButton } }
-            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
-                Label(String(file.split(whereSeparator: { "/\\".contains($0) }).last ?? ""), systemImage: "doc")
-                    .contextMenu { rewindButton }
-            }
-            // A PC with an older Feresa tells only how many there are.
-            if links.isEmpty, pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }
-            if queued {
-                Text(isNext ? "Claude reads this next" : "Waiting for its turn")
-                if !isNext { Button("Send now", action: sendNow).buttonStyle(LineButton()).disabled(away) }
-            }
-        }
-        .type(14)
-        .foregroundStyle(Color.text3)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 60)
-    }
-
-    @ViewBuilder private var rewindButton: some View {
-        if let rewind { Button("Rewind…", systemImage: "arrow.uturn.backward", action: rewind) }
-    }
-}
-
-private struct StepsRow: View {
-    let title: String
-    let steps: [Step]
-    @State private var open = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button { withAnimation(.glide) { open.toggle() } } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "terminal").type(13).frame(width: 17)
-                    Text(title).lineLimit(2).multilineTextAlignment(.leading)
-                    Image(systemName: "chevron.right").type(11, .semibold)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                }
-                .frame(minHeight: 28)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(open ? "Open" : "Closed")
-            if open {
-                VStack(alignment: .leading, spacing: 9) {
-                    ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(step.title).foregroundStyle(step.state == .failed ? Color.failed : .text2)
-                                if step.state == .held { Text("Held").type(13.5) }
-                                if step.state == .background { Text("Still running").type(13.5) }
-                            }
-                            if let detail = step.detail {
-                                Text(detail).type(13, .regular, .monospaced).lineLimit(3)
-                            }
-                        }
-                    }
-                }
-                .padding(.leading, 26)
-                .transition(.opacity)
-            }
-        }
-        .type(15)
-        .foregroundStyle(Color.text3)
     }
 }

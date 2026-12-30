@@ -13,8 +13,9 @@ import UserNotifications
             if showCard { homeChanged() } else { endAll() }
         }
     }
-    /// What the owner chose in iOS, which the switches cannot change.
-    private(set) var notificationsAllowed = true
+    /// What the owner chose in iOS, which the switches cannot change; nil until iOS has said.
+    private(set) var leave: NotifyLeave?
+    var notificationsAllowed: Bool { leave != .denied }
 
     // Kept over a restart: iOS hands tokens over some seconds after a launch, and telling the PC there are none
     // until then would make it start a second card.
@@ -104,11 +105,19 @@ import UserNotifications
 
     func setup() async -> PushSetup {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
-        notificationsAllowed = settings.authorizationStatus != .denied
+        let now: NotifyLeave = switch settings.authorizationStatus {
+        case .authorized: .allowed
+        case .notDetermined: .notAsked
+        default: .denied
+        }
+        if leave != now {
+            leave = now
+            logLine("push", "iOS says notifications are \(now)", now == .allowed ? .info : .warn)
+        }
         return PushSetup(
             deviceToken: settings.authorizationStatus == .authorized ? deviceToken : nil, startToken: startToken,
             card: nil, cardsAllowed: ActivityAuthorizationInfo().areActivitiesEnabled, notify: notify,
-            sound: sound, showCard: showCard)
+            sound: sound, showCard: showCard, leave: now)
     }
 
     /// The newest card of each device. `first` has those that do not say whose they are.

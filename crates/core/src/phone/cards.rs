@@ -506,6 +506,7 @@ mod tests {
             notify: true,
             sound: false,
             show_card: true,
+            leave: None,
         }
     }
 

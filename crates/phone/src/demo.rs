@@ -3,17 +3,18 @@
 use std::time::SystemTime;
 
 use feresa_phone_protocol::{
-    About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, Compacted, Compacting,
-    ContextUse, Diff, DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark,
-    ModelChoice, NoticeKind, OpenIssue, Outcome, PcCard, PcCardKind, PcFolders, PcPlace, PlanState,
-    PlanStep, Prompt, PromptOption, PullMark, PullState, ReadMark, RewindCheck, RewindFile,
-    Rewound, Row, RowBody, RunningTask, StartOptions, StartProject, Step, StepState, TaskKind,
-    Worked, card,
+    About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, Command, Compacted,
+    Compacting, ContextUse, Cursor, Diff, DiffLine, FileChange, Group, HomeSession, Hunk, Limit,
+    LineKind, Mark, ModelChoice, NoticeKind, NotifyTrouble, OpenIssue, Outcome, PagePoint, PageTab,
+    PcCard, PcCardKind, PcFolders, PcPlace, PlanProgress, PlanState, PlanStep, Prompt,
+    PromptOption, PullMark, PullState, ReadMark, RewindCheck, RewindFile, Rewound, Row, RowBody,
+    RunningTask, StartOptions, StartProject, Step, StepKind, StepState, TaskKind, TermLine,
+    TermRun, TerminalPage, TerminalScreen, TerminalTab, WebPages, Worked, card,
 };
 
 use crate::{
-    DeviceCard, HomeView, LinkPath, LinkState, PairedDevice, Transfer, TransferState,
-    WaitingMessage, home, state,
+    DeviceCard, HomeView, LinkPath, LinkState, PagesView, PairedDevice, TerminalsView, Transfer,
+    TransferState, WaitingMessage, home, state,
 };
 
 const MINUTE: i64 = 60_000;
@@ -37,23 +38,28 @@ pub struct Demo {
     pub transfers: Vec<Transfer>,
     pub folders: PcFolders,
     pub rewind: RewindCheck,
+    pub terminals: TerminalsView,
+    pub pages: PagesView,
 }
 
 /// `needs_you`, `working`, `quiet`, `away`, `laptop_off`, `chat`, `question`, `plan`, `unsent`,
-/// `cards`, `turns`, `thinking`, `compacting` or `rewound`; anything else is as `needs_you`.
+/// `cards`, `turns`, `thinking`, `compacting`, `rewound`, `no_notify`, `full_screen` (a program that fills the
+/// terminal) or `taken` (the owner has the web page); anything else is as `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
     let now = state::ms(SystemTime::now());
     let waiting = match scene.as_str() {
         "working" | "quiet" | "unsent" | "cards" | "turns" | "thinking" | "compacting"
-        | "rewound" => None,
+        | "rewound" | "full_screen" | "taken" => None,
         "question" => Some(question(now)),
         "plan" => Some(plan(now)),
         _ => Some(permission(now)),
     };
     let mut sessions = match scene.as_str() {
         "quiet" | "cards" | "turns" | "rewound" => at_rest(now),
-        "working" | "unsent" | "thinking" | "compacting" => [at_work(now), at_rest(now)].concat(),
+        "working" | "unsent" | "thinking" | "compacting" | "full_screen" | "taken" => {
+            [at_work(now), at_rest(now)].concat()
+        }
         _ => [also_waiting(now), at_work(now), at_rest(now)].concat(),
     };
     if let Some(ask) = &waiting {
@@ -79,6 +85,11 @@ pub fn demo(scene: String) -> Demo {
         link,
         current: matches!(link, LinkState::Connected { .. }),
         seen_ms: Some(seen_ms),
+        notify_trouble: match (scene.as_str(), id) {
+            ("no_notify", PC) => Some(NotifyTrouble::NoKey),
+            ("no_notify", _) => Some(NotifyTrouble::AppleAway),
+            _ => None,
+        },
     };
     let (laptop_link, laptop_seen_ms) = match scene.as_str() {
         "laptop_off" => (LinkState::Away, now - 3 * HOUR),
@@ -164,6 +175,8 @@ pub fn demo(scene: String) -> Demo {
         transfers: transfers(now),
         folders: folders(),
         rewind: rewind(),
+        terminals: terminals(now, scene == "full_screen", &chat.thread_id),
+        pages: pages(scene == "taken", &chat.thread_id),
         waiting: if scene == "unsent" {
             unsent(now)
         } else {
@@ -381,6 +394,7 @@ fn at_work(now: i64) -> Vec<HomeSession> {
             branch: Some("issue-33".into()),
             issues: vec![33],
             pull: pull(41, PullState::Checking),
+            plan: Some(PlanProgress { done: 5, steps: 8 }),
             ..session(
                 "search",
                 ("Faster search", "Lighthouse"),
@@ -389,12 +403,22 @@ fn at_work(now: i64) -> Vec<HomeSession> {
                 now - MINUTE / 4,
             )
         },
+        HomeSession {
+            plan: Some(PlanProgress { done: 1, steps: 4 }),
+            ..session(
+                "icons",
+                ("New icon set", "Harbor"),
+                Group::Working,
+                Some("Running the tests"),
+                now - 3 * MINUTE,
+            )
+        },
         session(
-            "icons",
-            ("New icon set", "Harbor"),
+            "tides",
+            ("Tide warnings", "Lighthouse"),
             Group::Working,
-            Some("Running the tests"),
-            now - 3 * MINUTE,
+            Some("Reading tides.rs"),
+            now - 6 * MINUTE,
         ),
     ]
 }
@@ -821,6 +845,178 @@ fn row(id: &str, at_ms: i64, title: &str, body: RowBody) -> Row {
     }
 }
 
+fn kind_of(title: &str) -> StepKind {
+    let kinds = [
+        ("Read", StepKind::Read),
+        ("Edit", StepKind::Edit),
+        ("Wrote", StepKind::Write),
+        ("Search", StepKind::Search),
+        ("Look", StepKind::Web),
+        ("Used", StepKind::Mcp),
+        ("Updated the plan", StepKind::Plan),
+        ("Thought", StepKind::Thought),
+    ];
+    let found = kinds.iter().find(|(start, _)| title.starts_with(start));
+    found.map_or(StepKind::Command, |(_, kind)| *kind)
+}
+
+fn terminals(now: i64, full_screen: bool, thread_id: &str) -> TerminalsView {
+    let run = |text: &str, color| TermRun {
+        text: text.into(),
+        color,
+        ..TermRun::default()
+    };
+    let plain = |text: &str| TermLine {
+        runs: vec![run(text, None)],
+    };
+    let passed = |test: &str| TermLine {
+        runs: vec![
+            run(&format!("test {test} ... "), None),
+            run("ok", Some(0x7F_D9_8B)),
+        ],
+    };
+    let failed = |test: &str| TermLine {
+        runs: vec![
+            run(&format!("test {test} ... "), None),
+            run("FAILED", Some(0xFF_7B_7B)),
+        ],
+    };
+    let command = |number, text: &str, ago: i64, took: Option<i64>, exit_code, lines| Command {
+        number,
+        text: text.into(),
+        started_ms: now - ago,
+        ended_ms: took.map(|took| now - ago + took),
+        exit_code,
+        cut: 0,
+        lines,
+        page: None,
+    };
+    let commands = vec![
+        command(
+            1,
+            "git status --short",
+            22 * MINUTE,
+            Some(300),
+            Some(0),
+            vec![plain(" M uploads/queue.rs"), plain(" M uploads/store.rs")],
+        ),
+        command(
+            2,
+            "cargo test -p uploads",
+            9 * MINUTE,
+            Some(41_000),
+            Some(101),
+            vec![
+                plain("running 3 tests"),
+                passed("queue::keeps_order"),
+                passed("queue::survives_a_restart"),
+                failed("queue::gives_up_after_three"),
+                plain(""),
+                plain(
+                    "assertion failed: queue.waiting() == 0, because the third try was still counted as waiting",
+                ),
+            ],
+        ),
+        Command {
+            page: Some("http://localhost:5173/".into()),
+            ..command(
+                3,
+                "npm run dev",
+                4 * MINUTE,
+                None,
+                None,
+                vec![
+                    plain("VITE ready in 412 ms"),
+                    plain(""),
+                    plain("  Local:   http://localhost:5173/"),
+                ],
+            )
+        },
+    ];
+    let bar = |name: &str, percent: usize| TermLine {
+        runs: vec![
+            run(&format!("{name:<6}["), None),
+            run(&"|".repeat(percent / 4), Some(0x7F_D9_8B)),
+            run(
+                &format!("{}{percent:>3}%]", " ".repeat(25 - percent / 4)),
+                None,
+            ),
+        ],
+    };
+    let mut lines = vec![
+        bar("CPU", 48),
+        bar("Mem", 72),
+        plain(""),
+        TermLine {
+            runs: vec![TermRun {
+                behind: Some(0x2F_6F_4F),
+                bold: true,
+                ..run(
+                    "  PID USER      CPU%  MEM%  TIME+    Command                                   ",
+                    None,
+                )
+            }],
+        },
+        plain(" 4120 demo      31.0   4.1  0:41.20  cargo test -p uploads"),
+        plain(" 3988 demo       6.5   2.0  0:12.73  node vite"),
+    ];
+    lines.resize(24, TermLine::default());
+    let screen = full_screen.then_some(TerminalScreen {
+        cols: 80,
+        rows: 24,
+        lines,
+        cursor: Some(Cursor { col: 0, row: 5 }),
+    });
+    let tab = |id: &str, title: &str, host: Option<&str>| TerminalTab {
+        id: format!("demo-{id}"),
+        title: title.into(),
+        host: host.map(Into::into),
+        ended: false,
+    };
+    TerminalsView {
+        thread_id: thread_id.into(),
+        tabs: Some(vec![
+            tab("terminal", "Terminal 1", None),
+            tab("server", "Terminal 2", Some("harbor")),
+        ]),
+        shown: Some(TerminalPage {
+            terminal_id: "demo-terminal".into(),
+            folder: Some("D:\\Work\\lighthouse".into()),
+            commands,
+            screen,
+        }),
+        trouble: None,
+    }
+}
+
+fn pages(taken: bool, thread_id: &str) -> PagesView {
+    let tab = |id: &str, title: &str, url: &str| PageTab {
+        id: format!("demo-{id}"),
+        title: title.into(),
+        url: url.into(),
+        can_back: true,
+        ..PageTab::default()
+    };
+    let pages = WebPages {
+        window: true,
+        tabs: vec![
+            PageTab {
+                claude: Some("Looks at the list".into()),
+                taken,
+                pointer: (!taken).then_some(PagePoint { x: 212.0, y: 318.0 }),
+                ..tab("page", "Uploads", "http://localhost:5173/uploads")
+            },
+            tab("docs", "Retry strategies", "https://docs.example/retry"),
+        ],
+        shown: Some("demo-page".into()),
+    };
+    PagesView {
+        thread_id: thread_id.into(),
+        pages: Some(pages),
+        trouble: None,
+    }
+}
+
 fn steps(id: &str, at_ms: i64, steps: &[(&str, Option<&str>, StepState)]) -> Row {
     let body = RowBody::Steps {
         steps: steps
@@ -830,10 +1026,23 @@ fn steps(id: &str, at_ms: i64, steps: &[(&str, Option<&str>, StepState)]) -> Row
                 detail: detail.map(Into::into),
                 state: *state,
                 thought: false,
+                kind: match state {
+                    StepState::Background => StepKind::Agent,
+                    _ => kind_of(title),
+                },
             })
             .collect(),
     };
-    row(id, at_ms, &format!("Ran {} commands", steps.len()), body)
+    row(
+        id,
+        at_ms,
+        &format!(
+            "Ran {} command{}",
+            steps.len(),
+            if steps.len() == 1 { "" } else { "s" }
+        ),
+        body,
+    )
 }
 
 fn you(id: &str, at_ms: i64, text: &str, worked: Worked) -> Row {
@@ -1094,5 +1303,14 @@ mod tests {
         let off = demo("laptop_off".into()).home;
         assert_eq!(off.devices[1].link, LinkState::Away);
         assert!(off.on.values().any(|device| *device == off.devices[1].id));
+        let silent = demo("no_notify".into()).home;
+        assert!(silent.devices.iter().all(|it| it.notify_trouble.is_some()));
+        assert!(
+            quiet
+                .home
+                .devices
+                .iter()
+                .all(|it| it.notify_trouble.is_none())
+        );
     }
 }

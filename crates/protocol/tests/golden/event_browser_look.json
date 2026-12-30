@@ -1,0 +1,11 @@
+{
+  "event": "browser.look",
+  "data": {
+    "id": 7,
+    "session_id": "s1",
+    "page": "p1",
+    "width": 393,
+    "height": 700,
+    "scale": 3.0
+  }
+}

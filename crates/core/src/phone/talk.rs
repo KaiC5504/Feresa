@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, Event, Failure, MAX_FRAME, MOST_FILES, OfferedFiles, OtherDevice,
-    PcFrame, Reply, Request, VERSION, decode_request,
+    AppInfo, CLOSE_NOT_PAIRED, Event, Failure, Look, MAX_FRAME, MOST_FILES, NotifyTrouble,
+    OfferedFiles, OtherDevice, PcFrame, Reply, Request, VERSION, decode_request,
 };
 use feresa_protocol::{
     ItemId, PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
@@ -27,12 +27,14 @@ use super::chat::{Chat, Missed};
 use super::files;
 use super::home::{self, Home};
 use super::link::read_frame;
+use super::live::{self, Looking};
 use super::log;
 use super::out::{Behind, Out};
 use super::pages::{self, Opened};
 use super::starts::{self, Starting};
 use super::turn_back;
 use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, link};
+use super::{terminals, web};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
 use crate::router::internal;
@@ -108,8 +110,14 @@ struct Talk {
     watches_files: bool,
     offered: Option<OfferedFiles>,
     others_changed: watch::Receiver<()>,
+    /// What the phone looks at live, and which asking for that it is.
+    looking: Option<Looking>,
+    looks: u64,
     /// The other devices as they were last told, once the phone watches them.
     others: Option<Vec<OtherDevice>>,
+    troubles_changed: watch::Receiver<()>,
+    /// Why the phone cannot be notified as it was last told, once it watches that.
+    trouble: Option<Option<NotifyTrouble>>,
 }
 
 /// A chat the phone asked for: on its way, with the events that came meanwhile, or open.
@@ -160,13 +168,18 @@ impl Talk {
             watches_files: false,
             offered: None,
             others_changed: core.phones.everywhere.changes(),
+            looking: None,
+            looks: 0,
             others: None,
+            troubles_changed: core.phones.troubles.subscribe(),
+            trouble: None,
         };
         let stalled = talk.client.conn.clone();
         let mut paths = conn.path_events();
         let mut link = link::link_of(conn);
         let mut read_all = false;
         loop {
+            let busy = talk.out.unsent() > BUSY_BYTES;
             let went = tokio::select! {
                 () = &mut reading, if !read_all => {
                     read_all = true;
@@ -193,9 +206,16 @@ impl Talk {
                 Ok(()) = talk.others_changed.changed(), if talk.others.is_some() => {
                     talk.tell_devices()
                 }
+                Ok(()) = talk.troubles_changed.changed(), if talk.trouble.is_some() => {
+                    talk.tell_trouble()
+                }
                 () = tokio::time::sleep_until(talk.due.unwrap_or_else(Instant::now)), if talk.due.is_some() => {
                     talk.tell()
                 }
+                event = live_news(&mut talk.looking), if !busy => {
+                    talk.out.event(event).map_err(End::from)
+                }
+                () = tokio::time::sleep(GATHER), if busy => Ok(()),
                 Some(_) = paths.next() => {
                     let now = link::link_of(conn);
                     if now != std::mem::replace(&mut link, now) {
@@ -389,11 +409,47 @@ impl Talk {
                 self.others = Some(devices.clone());
                 self.reply(id, Reply::Devices { devices })?;
             }
+            Request::WatchNotify {} => {
+                let trouble = self.core.phones.trouble(&self.phone);
+                self.trouble = Some(trouble);
+                self.reply(id, Reply::Notify { trouble })?;
+            }
+            Request::Look { at } => {
+                self.looks += 1;
+                self.looking = None;
+                let Some(look) = at else {
+                    return self.reply(id, Reply::Done {});
+                };
+                let (core, turn) = (self.core.clone(), self.looks);
+                let thread_id = ThreadId(look.thread_id().to_owned());
+                self.beside(async move {
+                    let session = live::session_of(&core, thread_id).await;
+                    move |talk: &mut Talk| match session {
+                        Ok(session) => {
+                            talk.reply(id, Reply::Done {})?;
+                            if talk.looks == turn {
+                                talk.looking = Some(Looking::begin(&talk.core, session, look));
+                            }
+                            Ok(())
+                        }
+                        Err(err) => talk.reply(id, refused(err)),
+                    }
+                });
+            }
+            Request::PictureSeen { number, .. } => {
+                if let Some(looking) = &self.looking {
+                    looking.seen(number);
+                }
+                self.reply(id, Reply::Done {})?;
+            }
             request => {
                 let conn = &self.client.conn;
                 let asked = acts::act(&self.core, conn, request).or_else(|other| {
                     files::ask(&self.core, &self.phone, other, &mut self.last_part)
                 });
+                let asked = asked
+                    .or_else(|other| terminals::ask(&self.core, conn, other))
+                    .or_else(|other| web::ask(&self.core, conn, other));
                 match asked {
                     Ok(done) => self.work(id, done),
                     Err(other) => {
@@ -411,6 +467,15 @@ impl Talk {
         if files != self.offered {
             self.offered.clone_from(&files);
             self.out.event(Event::Offered { files })?;
+        }
+        Ok(())
+    }
+
+    fn tell_trouble(&mut self) -> Result<(), End> {
+        let trouble = self.core.phones.trouble(&self.phone);
+        if self.trouble != Some(trouble) {
+            self.trouble = Some(trouble);
+            self.out.event(Event::Notify { trouble })?;
         }
         Ok(())
     }
@@ -736,6 +801,13 @@ impl Talk {
     }
 }
 
+async fn live_news(looking: &mut Option<Looking>) -> Event {
+    match looking {
+        Some(looking) => looking.next().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Whether what is kept of a request, or looked up by, is no longer than it can rightly be.
 fn is_brief(request: &Request) -> bool {
     match request {
@@ -815,9 +887,36 @@ fn is_brief(request: &Request) -> bool {
         | Request::DropFiles { batch_id }
         | Request::FetchPart { batch_id, .. }
         | Request::FilesFetched { batch_id, .. } => are_short([batch_id]),
+        Request::Look { at } => match at {
+            Some(Look::Terminal {
+                thread_id,
+                terminal_id,
+            }) => are_short([thread_id].into_iter().chain(terminal_id)),
+            Some(Look::Page {
+                thread_id, page_id, ..
+            }) => are_short([thread_id].into_iter().chain(page_id)),
+            None => true,
+        },
+        Request::StartTerminal { thread_id, .. } | Request::OpenPage { thread_id, .. } => {
+            are_short([thread_id])
+        }
+        Request::TerminalInput {
+            thread_id,
+            terminal_id,
+            ..
+        }
+        | Request::EndTerminal {
+            thread_id,
+            terminal_id,
+        } => are_short([thread_id, terminal_id]),
+        Request::UsePage {
+            thread_id, page_id, ..
+        } => are_short([thread_id, page_id]),
+        Request::PictureSeen { page_id, .. } => are_short([page_id]),
         Request::WatchHome {}
         | Request::WatchFiles {}
         | Request::WatchDevices {}
+        | Request::WatchNotify {}
         | Request::StartOptions {}
         | Request::Unpair {} => true,
     }

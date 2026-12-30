@@ -25,6 +25,7 @@ fn phone() -> Known {
         },
         standing: Standing::Paired,
         conns: Vec::new(),
+        missed: 0,
     }
 }
 

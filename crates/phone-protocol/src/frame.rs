@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, FileInfo, HomeSession, LogLine,
-    Mark, NewSession, OfferedFiles, OpenIssue, OtherDevice, PcFolders, PushSetup, RewindCheck, Row,
-    StartOptions, Worked,
+    About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Command, Diff, FileInfo, HomeSession,
+    LogLine, Look, Mark, NewSession, NotifyTrouble, OfferedFiles, OpenIssue, OtherDevice, PageAct,
+    PcFolders, PushSetup, RewindCheck, Row, StartOptions, TermLine, TerminalPage, TerminalScreen,
+    TerminalTab, WebPages, Worked,
 };
 
 /// The most one frame may hold.
@@ -197,6 +198,8 @@ pub enum Request {
     WatchFiles {},
     /// Answers `Devices`, then `Event::Devices` follows for as long as the connection lasts.
     WatchDevices {},
+    /// Answers `Notify`, then `Event::Notify` follows for as long as the connection lasts.
+    WatchNotify {},
     /// A part of an offered file, from byte `at` on; answers `FilePart`.
     FetchPart {
         batch_id: String,
@@ -207,6 +210,47 @@ pub enum Request {
     FilesFetched {
         batch_id: String,
         files: u32,
+    },
+    /// What the phone looks at now, in place of what it looked at before; nothing when absent.
+    /// Answers `Done`, then the events of that thing follow, the first of them with all of it.
+    Look {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Look>,
+    },
+    /// Opens a terminal in the chat's session, this large until it is shown on the PC; answers
+    /// `Terminal`.
+    StartTerminal {
+        thread_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// What the owner typed, keys as a terminal sends them. Taken in the order they were sent, and
+    /// never sent again by itself. Answers `Done`.
+    TerminalInput {
+        thread_id: String,
+        terminal_id: String,
+        data: String,
+    },
+    /// Ends the terminal with all that runs in it. Answers `Done`.
+    EndTerminal {
+        thread_id: String,
+        terminal_id: String,
+    },
+    /// Opens a page in the chat's session; answers `Page`.
+    OpenPage {
+        thread_id: String,
+        url: String,
+    },
+    /// Taken in the order they were sent, and never sent again by itself. Answers `Done`.
+    UsePage {
+        thread_id: String,
+        page_id: String,
+        act: PageAct,
+    },
+    /// The picture with this number has come: the PC sends the next only then. Answers `Done`.
+    PictureSeen {
+        page_id: String,
+        number: u64,
     },
     Unpair {},
 }
@@ -288,6 +332,17 @@ pub enum Reply {
     Devices {
         devices: Vec<OtherDevice>,
     },
+    /// Why the PC cannot notify this phone now; absent when it can.
+    Notify {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trouble: Option<NotifyTrouble>,
+    },
+    Terminal {
+        terminal_id: String,
+    },
+    Page {
+        page_id: String,
+    },
     Done {},
     Failed {
         code: Failure,
@@ -310,7 +365,6 @@ pub enum Failure {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
-#[expect(clippy::large_enum_variant, reason = "one is made, sent and gone")]
 pub enum Event {
     /// Sessions that changed or are new, and the ids of those that left.
     Home {
@@ -358,6 +412,57 @@ pub enum Event {
     /// Every other device that takes this phone now, in place of those told before.
     Devices {
         devices: Vec<OtherDevice>,
+    },
+    /// Why the PC cannot notify this phone now, in place of what it said before.
+    Notify {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trouble: Option<NotifyTrouble>,
+    },
+    /// The session's terminals, oldest first.
+    Terminals {
+        thread_id: String,
+        terminals: Vec<TerminalTab>,
+    },
+    /// All of the terminal that is looked at.
+    Terminal {
+        thread_id: String,
+        page: TerminalPage,
+    },
+    /// For `TerminalPage::take_commands`.
+    Commands {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        commands: Vec<Command>,
+        /// The folder the shell is in from now on; absent when it is still the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
+    /// For `TerminalPage::take_lines`.
+    CommandLines {
+        terminal_id: String,
+        number: u64,
+        from: u32,
+        lines: Vec<TermLine>,
+    },
+    TerminalScreen {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<TerminalScreen>,
+    },
+    WebPages {
+        thread_id: String,
+        pages: WebPages,
+    },
+    /// How the page that is looked at looks now.
+    PagePicture {
+        page_id: String,
+        number: u64,
+        /// In points.
+        width: f32,
+        height: f32,
+        /// A JPEG, in base64.
+        data: String,
     },
 }
 
@@ -445,7 +550,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{NoticeKind, PairCode, RowBody, StepState};
+    use crate::{NoticeKind, NotifyLeave, PairCode, RowBody, StepState};
 
     #[test]
     fn a_frame_survives_the_wire_and_a_huge_one_is_refused() {
@@ -555,6 +660,45 @@ mod tests {
         assert_eq!(page.read, None);
         let about = page.about.unwrap();
         assert!(about.can_stop && !about.can_rewind && about.rewound.is_none());
+    }
+
+    #[test]
+    fn a_push_setup_of_another_age_is_read() {
+        let read = |setup: Value| serde_json::from_value::<PushSetup>(setup).unwrap();
+        let old = json!({
+            "device_token": "ab", "start_token": null, "card": null, "cards_allowed": true,
+            "notify": true, "sound": false, "show_card": true,
+        });
+        let setup = read(old.clone());
+        assert_eq!((setup.leave, setup.notify), (None, true));
+        // Nor does an older PC find anything new in one that says nothing of it.
+        assert_eq!(serde_json::to_value(&setup).unwrap(), old);
+        for (word, leave) in [
+            ("allowed", NotifyLeave::Allowed),
+            ("denied", NotifyLeave::Denied),
+            ("not_asked", NotifyLeave::NotAsked),
+            ("quietly", NotifyLeave::Unknown),
+        ] {
+            assert_eq!(read(json!({ "leave": word })).leave, Some(leave));
+        }
+    }
+
+    #[test]
+    fn a_trouble_of_a_newer_pc_is_still_one() {
+        let event = |data: Value| {
+            let event = json!({ "body": { "event": "notify", "data": data } });
+            match decode_pc(&serde_json::to_vec(&event).unwrap()).unwrap() {
+                Some(PcFrame::Event {
+                    body: Event::Notify { trouble },
+                }) => trouble,
+                other => panic!("not read: {other:?}"),
+            }
+        };
+        assert_eq!(event(json!({})), None);
+        let no_key = event(json!({ "trouble": "no_key" }));
+        assert_eq!(no_key, Some(NotifyTrouble::NoKey));
+        let newer = event(json!({ "trouble": "moon_in_the_way" }));
+        assert_eq!(newer, Some(NotifyTrouble::Unknown));
     }
 
     #[test]

@@ -9,7 +9,7 @@ struct PcCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if card.kind == .safeToRemove { Image(systemName: "checkmark").type(15, .semibold).accessibilityHidden(true) }
+                if let mark { Icon(mark, size: 19) }
                 Text(isIssue ? card.title : card.label).type(17, .semibold)
             }
             .accessibilityAddTraits(.isHeader)
@@ -24,6 +24,17 @@ struct PcCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .surface(line: .hair2)
+    }
+
+    private var mark: IconName? {
+        switch card.kind {
+        case .draftIssue: .draft
+        case .issueBatch: .batch
+        case .safeToRemove: .check
+        case .folders: .folder
+        case .skill: .skill
+        case .notSafe, .other: nil
+        }
     }
 
     private var isIssue: Bool { card.kind == .draftIssue && !card.title.isEmpty }
@@ -72,10 +83,8 @@ struct PcCardView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Image(systemName: card.kind == .safeToRemove ? "checkmark" : "circle")
-                            .type(12, .medium)
+                        Icon(card.kind == .safeToRemove ? .check : card.kind == .issueBatch ? .issue : .circle, size: 16)
                             .foregroundStyle(Color.text3)
-                            .accessibilityHidden(true)
                         Text(line).type(15.5).foregroundStyle(Color.text2)
                     }
                 }

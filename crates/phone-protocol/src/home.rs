@@ -29,9 +29,20 @@ pub struct HomeSession {
     pub issues: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull: Option<PullMark>,
+    /// How far the agent at work is through its own list of steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanProgress>,
     /// The device it went to, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PlanProgress {
+    pub done: u32,
+    /// Never 0.
+    pub steps: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
