@@ -39,12 +39,14 @@ async function openApp(status: Partial<PhoneStatus> = {}, seed: Partial<Paramete
   ));
   const nav = within(await view.findByRole("navigation", { name: "Sessions" }));
   const devices = nav.getByRole("button", { name: "Devices" });
-  /** From wherever the island is, through the row in the devices list. */
+  /** From wherever the island is, through a phone's tile among the devices. */
   const openPhone = async () => {
     if (view.queryByRole("region", { name: "Devices" }) === null) fireEvent.click(devices);
     await settle();
     await settle();
-    fireEvent.click(view.getAllByRole("button", { name: /^(Open|Set up) / })[0]!);
+    fireEvent.click(document.querySelector('.device-tile:has([data-drawing="phone"])')!);
+    const further = view.queryByRole("button", { name: "Phone page" });
+    if (further !== null) fireEvent.click(further);
   };
   return { ...view, conn, nav, devices, openPhone };
 }
@@ -103,14 +105,12 @@ describe("the phone page in the app", () => {
     const { devices, getByRole, conn } = await openApp({ phones });
     fireEvent.click(devices);
     await settle();
-    const rows = () =>
-      [...getByRole("region", { name: "Devices" }).querySelectorAll(".device-who")].map((row) => row.textContent);
-    expect(rows().slice(-2)).toEqual(["iPhoneOn · same network", expect.stringMatching(/^iPhone miniOff · last seen /)]);
+    const tiles = () => [...getByRole("region", { name: "Devices" }).querySelectorAll(".device-tile")].map((tile) => tile.textContent);
+    expect(tiles().slice(-2)).toEqual(["iPhoneOn", "iPhone miniOff"]);
     await conn.request("phone.remove", { phone_id: "a" });
     await conn.request("phone.remove", { phone_id: "b" });
     await settle();
-    expect(rows().at(-1)).toBe("iPhoneReads and answers your agents");
-    getByRole("button", { name: "Set up iPhone" });
+    expect(tiles().at(-1)).toBe("iPhoneSet up");
   });
 
   it("the_phone_page_leaves_when_a_session_is_selected", async () => {

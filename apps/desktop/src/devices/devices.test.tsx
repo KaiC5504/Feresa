@@ -12,7 +12,7 @@ import type { DeviceUpdateState } from "../protocol/DeviceUpdateState";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
 import type { SessionPlace } from "../protocol/SessionPlace";
-import { box, called, card, CHAT, LAPTOP, menuOf, moved, moveOf, open, placed, resting, row, sessionAt, SHUT_DOWN } from "./testing";
+import { box, called, card, CHAT, LAPTOP, menuOf, moved, moveOf, open, openDevice, placed, resting, row, sessionAt, SHUT_DOWN, tiles } from "./testing";
 
 // The panel's cards have their own tests and take no part here.
 beforeAll(stubLayout);
@@ -41,8 +41,13 @@ describe("devices", () => {
     const { conn, view } = await open({ devices: list() });
     fireEvent.click(view.getByRole("button", { name: "Devices" }));
     await settle();
-    const rows = () => [...document.querySelectorAll(".device-row")].map((it) => it.querySelector(".device-who")!.textContent);
-    expect(rows()).toEqual(["PCThis device · version of today, 00:42", "LaptopOn · version of today, 00:10", "iPhoneReads and answers your agents"]);
+    expect(tiles()).toEqual(["PCThis device", "LaptopOn", "iPhoneSet up"]);
+    const version = () => document.querySelector(".device-version")!.textContent;
+    await openDevice("PC");
+    expect(version()).toBe("Version today, 00:42");
+    fireEvent.click(view.getByRole("button", { name: "Close" }));
+    await openDevice("Laptop");
+    expect(version()).toBe("Version today, 00:10");
 
     const told = async (state: DeviceUpdateState, online = true) => {
       conn.emit("devices.changed", list({ online, update: { built_ms: next, state } }));
@@ -55,6 +60,8 @@ describe("devices", () => {
       "Getting the version of today, 00:42, 118 of 236 MB",
     );
     expect(document.querySelector<HTMLElement>(".device-update-bar i")!.style.width).toBe("50%");
+    expect(tiles()[1]).toBe("LaptopUpdating");
+    expect(document.querySelector<HTMLElement>(".device-progress i")!.style.width).toBe("50%");
     const there = "The version of today, 00:42 is there and goes in once";
     expect(await told({ type: "waiting", work: idle })).toBe(`${there} it is idle.`);
     expect(await told({ type: "waiting", work: { ...idle, agents: 1 } })).toBe(`${there} 1 agent is done.`);
@@ -65,20 +72,44 @@ describe("devices", () => {
     expect(await told({ type: "failed", why: "It stopped answering." })).toBe(
       "The version of today, 00:42 could not be sent. It stopped answering.",
     );
+    expect(tiles()[1]).toBe("LaptopUpdate not sent");
+  });
+
+  it("a_mac_mini_has_a_drawing_of_its_own", async () => {
+    const { view } = await open();
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    const drawings = [...document.querySelectorAll<SVGElement>(".device-tile .device-drawing")].map((it) => it.dataset.drawing);
+    expect(drawings).toEqual(["desktop", "laptop", "mac_mini", "phone"]);
+  });
+
+  it("a_device_that_is_off_says_since_when_behind_its_tile", async () => {
+    const { view } = await open();
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    expect(tiles()[2]).toBe("Mac miniOff");
+    await openDevice("Mac mini");
+    const dialog = within(view.getByRole("dialog", { name: "Mac mini" }));
+    dialog.getByText(/^Off · last seen yesterday, /);
+    dialog.getByText("Files can go once it is on.");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(view.queryByRole("dialog")).toBeNull();
+    view.getByRole("region", { name: "Devices" });
   });
 
   it("the_folder_other_devices_commands_run_in_is_picked_here", async () => {
     const { conn, view } = await open({}, undefined, undefined, undefined, undefined, createFakeDisk());
     fireEvent.click(view.getByRole("button", { name: "Devices" }));
     await settle();
+    await openDevice("PC");
     const says = () => document.querySelector(".device-runs")!.textContent;
-    expect(says()).toMatch(/^Commands from your other devices run in C:\\.*\\runs$/);
+    expect(says()).toMatch(/^C:\\.*\\runs$/);
     fireEvent.click(view.getByRole("button", { name: "Change the folder for other devices' commands" }));
     expect(pickRequest()).toMatchObject({ kind: "folder", one: { action: "Use this folder" } });
     pickRequest()!.answer(["D:\\Repos"]);
     await settle();
     expect(called(conn, "device.set_runs_folder").at(-1)?.params).toEqual({ folder: "D:\\Repos" });
-    expect(says()).toBe("Commands from your other devices run in D:\\Repos\\feresa-runs");
+    expect(says()).toBe("D:\\Repos\\feresa-runs");
   });
 
   it("the_card_follows_the_phases", async () => {
@@ -533,12 +564,7 @@ describe("devices", () => {
     await settle();
     expect(icon.getAttribute("aria-current")).toBe("page");
     const page = view.getByRole("region", { name: "Devices" });
-    expect([...page.querySelectorAll(".device-row")].map((r) => r.querySelector(".device-who")!.textContent)).toEqual([
-      "PCThis device",
-      "LaptopOn",
-      expect.stringMatching(/^Mac miniOff · last seen /),
-      "iPhoneReads and answers your agents",
-    ]);
+    expect(tiles()).toEqual(["PCThis device", "LaptopOn", "Mac miniOff", "iPhoneSet up"]);
     expect(view.queryByRole("option", { selected: true })).toBeNull();
     expect(view.queryByRole("tab")).toBeNull();
     fireEvent.keyDown(page, { key: "Escape" });
@@ -558,7 +584,7 @@ describe("devices", () => {
     });
     fireEvent.click(view.getByRole("button", { name: "Devices" }));
     await settle();
-    view.getByText("Until you press Pair a device, Feresa opens nothing on your network.");
+    view.getByText("Until then, nothing is open on your network");
     fireEvent.click(view.getByRole("button", { name: "Pair a device" }));
     await settle();
     view.getByText("Wants to pair");
@@ -580,7 +606,8 @@ describe("devices", () => {
     await settle();
     expect(called(conn, "device.pair_confirm").at(-1)?.params).toEqual({ same: true });
     expect(view.getByRole<HTMLButtonElement>("button", { name: "Waiting for Desk…" }).disabled).toBe(true);
-    await vi.waitFor(() => view.getByText("Sessions and files can move between these."), { timeout: 3000 });
+    await vi.waitFor(() => expect(tiles()).toContain("DeskOn"), { timeout: 3000 });
+    await openDevice("Desk");
     view.getByRole("button", { name: "Unpair Desk" });
   });
 
@@ -614,13 +641,14 @@ describe("devices", () => {
     await settle();
     fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     await settle();
-    view.getByText("Sessions and files can move between these.");
+    expect(tiles()).toHaveLength(4);
   });
 
   it("renames in place and asks before unpairing", async () => {
     const { conn, view } = await open();
     fireEvent.click(view.getByRole("button", { name: "Devices" }));
     await settle();
+    await openDevice("Laptop");
     fireEvent.click(view.getByRole("button", { name: "Rename Laptop" }));
     const field = view.getByLabelText<HTMLInputElement>("Name");
     field.value = "Travel";
@@ -631,11 +659,65 @@ describe("devices", () => {
     expect(called(conn, "device.rename").at(-1)?.params).toEqual({ device_id: LAPTOP, name: "Travel" });
     fireEvent.click(view.getByRole("button", { name: "Unpair Travel" }));
     await settle();
+    expect(view.getAllByRole("dialog")).toHaveLength(1);
     expect(called(conn, "device.unpair")).toHaveLength(0);
     fireEvent.click(within(view.getByRole("dialog", { name: "Unpair Travel?" })).getByRole("button", { name: "Unpair" }));
     await settle();
     expect(called(conn, "device.unpair").at(-1)?.params).toEqual({ device_id: LAPTOP });
-    expect(view.queryByRole("button", { name: "Unpair Travel" })).toBeNull();
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(tiles()).toEqual(["PCThis device", "Mac miniOff", "iPhoneSet up"]);
+  });
+
+  it("escape_still_closes_a_box_whose_pressed_button_went_away", async () => {
+    const files = { count: 3, to: "Feresa", state: { type: "sending" as const, sent: 1, total: 2 } };
+    const list = (more: object = {}) => ({
+      name: "PC",
+      kind: "desktop" as const,
+      linked: true,
+      addresses: [],
+      devices: [{ id: LAPTOP, name: "Laptop", kind: "laptop" as const, online: true, ...more }],
+    });
+    const { conn, view } = await open({ devices: list({ files }) });
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    await openDevice("Laptop");
+    view.getByRole("button", { name: "Cancel" }).focus();
+    conn.emit("devices.changed", list({ files: { ...files, state: { type: "stopped" } } }));
+    await settle();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    view.getByRole("region", { name: "Devices" });
+  });
+
+  it("the_box_comes_back_when_the_owner_does_not_unpair", async () => {
+    const { conn, view } = await open();
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    await openDevice("Laptop");
+    fireEvent.click(view.getByRole("button", { name: "Unpair Laptop" }));
+    await settle();
+    fireEvent.click(within(view.getByRole("dialog", { name: "Unpair Laptop?" })).getByRole("button", { name: "Cancel" }));
+    await settle();
+    view.getByRole("dialog", { name: "Laptop" });
+    expect(called(conn, "device.unpair")).toHaveLength(0);
+  });
+
+  it("the_box_of_a_device_that_is_gone_closes_and_stays_closed", async () => {
+    const laptop = { id: LAPTOP, name: "Laptop", kind: "laptop" as const, online: true };
+    const list = (...devices: (typeof laptop)[]) => ({ name: "PC", kind: "desktop" as const, linked: true, addresses: [], devices });
+    const { conn, view } = await open({ devices: list(laptop) });
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    await openDevice("Laptop");
+    conn.emit("devices.changed", list());
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+    conn.emit("devices.changed", list(laptop));
+    await settle();
+    expect(tiles()).toContain("LaptopOn");
+    expect(view.queryByRole("dialog")).toBeNull();
   });
 
   it("a_draft_survives_the_lock", async () => {

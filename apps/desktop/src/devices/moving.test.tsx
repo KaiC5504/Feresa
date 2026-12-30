@@ -11,7 +11,7 @@ import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import type { UpdateReady, UpdateShell } from "../shell/host";
 import { takeHandover } from "../state/update";
-import { box, called, card, CHAT, LAPTOP, menuOf, moved, moveOf, open, placed, resting, row, type Seed, sessionAt } from "./testing";
+import { box, called, card, CHAT, LAPTOP, menuOf, moved, moveOf, open, openDevice, placed, resting, row, type Seed, sessionAt, tiles } from "./testing";
 
 beforeAll(stubLayout);
 beforeEach(() => {
@@ -410,7 +410,8 @@ describe("the Devices page", () => {
     await tell({ ...list, pairing: { ...pairing, confirm: { ...confirm, confirmed_here: true } } });
     await tell(paired() as never);
     expect(view.queryByRole("heading", { name: "The other device is not showing up" })).toBeNull();
-    view.getByText("Sessions and files can move between these.");
+    expect(tiles()).toContain("LaptopOn");
+    await openDevice("Laptop");
     view.getByRole("button", { name: "Unpair Laptop" });
   });
 
@@ -430,6 +431,7 @@ describe("the Devices page", () => {
 
   it("keeps the keyboard once the device it was on is unpaired", async () => {
     const { view, press } = await page({ devices: paired() });
+    await openDevice("Laptop");
     await press("Unpair Laptop");
     fireEvent.click(within(view.getByRole("dialog")).getByRole("button", { name: "Unpair" }));
     await settle();
