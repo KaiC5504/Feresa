@@ -936,7 +936,10 @@ async fn a_diff_only_read_counts_as_text_until_it_is_applied() {
     assert_eq!(held(&mut agent, "gh pr diff 7 > x.diff").await, None);
     assert_eq!(held(&mut agent, "npm ci").await, None);
     assert!(is_held(&mut agent, RISKY).await);
-    assert_eq!(held(&mut agent, "git apply x.diff").await, None);
+    let applies = "git apply x.diff";
+    assert_eq!(held(&mut agent, applies).await, None);
+    assert_eq!(held(&mut agent, "npm ci").await, None, "it never ran");
+    agent.shell(applies, || ()).await;
     assert!(held(&mut agent, "npm ci").await.is_some());
     desk.lab.stop().await;
 }
@@ -945,12 +948,9 @@ async fn a_diff_only_read_counts_as_text_until_it_is_applied() {
 async fn what_github_cannot_say_counts_as_a_strangers() {
     let mut desk = Desk::new().await;
     let (mut agent, _tools) = desk.chat().await;
-    let why = held(
-        &mut agent,
-        "git fetch origin pull/7/head && git checkout FETCH_HEAD",
-    )
-    .await;
-    assert!(why.unwrap().contains("could not"));
+    let checkout = "git fetch origin pull/7/head && git checkout FETCH_HEAD";
+    let why = agent.shell_held(checkout, || ()).await;
+    assert!(why.contains("could not"), "{why}");
     assert!(held(&mut agent, "make").await.is_some());
     desk.lab.stop().await;
 }
@@ -968,24 +968,47 @@ async fn a_branchs_name_and_another_folder_lead_to_the_right_pull_request() {
     let folder = desk.lab.folders.path().join("other");
     std::fs::create_dir(&folder).unwrap();
     let there = "cd ../other && gh pr checkout 7 && npm ci";
-    assert!(held(&mut agent, there).await.is_some());
+    let answer = agent.begin(there).await.1;
+    assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
     desk.lab.stop().await;
 }
 
 #[tokio::test]
-async fn a_forks_code_waits_again_only_when_the_fork_is_asked() {
+async fn a_forks_code_waits_again_only_when_there_is_more_of_it() {
     let mut desk = Desk::new().await;
+    desk.github();
+    let fork = desk.lab.folders.path().join("fork");
+    lab::git(
+        fork.parent().unwrap(),
+        &["clone", "-q", "--bare", "github", "fork"],
+    );
+    let instead = fork.to_str().unwrap().replace('\\', "/");
+    let instead = format!("url.{instead}.insteadOf");
+    let address = "https://github.com/mika/app";
+    desk.lab.git(&["config", &instead, address]);
+    desk.mika_pushes("main", &["package.json"], "refs/heads/fix");
+    lab::git(&fork, &["fetch", "-q", "../github", "+fix:fix"]);
     let session = desk.client.session(&desk.project, false).await;
     let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
-    let adds = "git remote add mika https://github.com/mika/app && git fetch mika";
-    assert_eq!(held(&mut agent, adds).await, None);
+    let adds = format!("git remote add mika {address} && git fetch mika");
+    assert_eq!(held(&mut agent, &adds).await, None);
+    assert_eq!(held(&mut agent, "make").await, None, "it never ran");
+    let fetches = || {
+        desk.lab.git(&["remote", "add", "mika", address]);
+        desk.lab.git(&["fetch", "-q", "mika"]);
+    };
+    agent.shell(&adds, fetches).await;
     let why = held(&mut agent, "make").await.unwrap();
     assert!(why.contains("mika/app"), "{why}");
     desk.answers(&chat, &agent, &why, Decision::Allowed).await;
-    for command in ["make", "git fetch origin main", "make"] {
-        assert_eq!(held(&mut agent, command).await, None, "{command}");
+    for command in ["git fetch origin main", "git fetch mika"] {
+        agent.shell(command, || ()).await;
+        assert_eq!(held(&mut agent, "make").await, None, "{command}");
     }
-    assert_eq!(held(&mut agent, "git fetch mika").await, None);
+    desk.mika_pushes("fix", &["build.rs"], "refs/heads/fix");
+    lab::git(&fork, &["fetch", "-q", "../github", "+fix:fix"]);
+    let fetches = || desk.lab.git(&["fetch", "-q", "mika"]);
+    agent.shell("git fetch mika", fetches).await;
     assert!(held(&mut agent, "make").await.is_some());
     desk.lab.stop().await;
 }
@@ -994,8 +1017,10 @@ async fn a_forks_code_waits_again_only_when_the_fork_is_asked() {
 async fn files_that_run_as_they_are_checked_out_are_held_before_that() {
     let mut desk = Desk::new().await;
     let (mut agent, _tools) = desk.chat().await;
-    github_has_pull("Mika", "a1", &[".claude/settings.json"]);
-    let why = held(&mut agent, "gh pr checkout 7").await.unwrap();
+    desk.github();
+    desk.mikas_pull(&[".claude/settings.json"]);
+    let checks_out = || desk.checks_out_pull();
+    let why = agent.shell_held("gh pr checkout 7", checks_out).await;
     assert!(why.contains(".claude/settings.json"), "{why}");
     assert!(held(&mut agent, "git reset --hard x").await.is_some());
     desk.lab.stop().await;
@@ -1004,14 +1029,10 @@ async fn files_that_run_as_they_are_checked_out_are_held_before_that() {
 #[tokio::test]
 async fn a_session_from_a_strangers_pull_request_runs_nothing_of_it_by_itself() {
     let mut desk = Desk::new().await;
-    // The repository is its own remote, with the pull request where GitHub keeps one.
-    let itself = desk.lab.repo().to_str().unwrap().replace('\\', "/");
-    let itself = format!("url.{itself}.insteadOf");
-    desk.lab.git(&["update-ref", "refs/pull/7/head", "HEAD"]);
-    desk.lab
-        .git(&["config", &itself, "https://github.com/o/app.git"]);
+    desk.github();
+    let commit = desk.mika_pushes("main", &[".claude/settings.json"], PULL);
     for (by, runs) in [("owner", true), ("Mika", false)] {
-        github_has_pull(by, "a1", &[".claude/settings.json"]);
+        github_has_pull(by, &commit, &[".claude/settings.json"]);
         let session = desk.start_from_pull().await;
         let (thread_id, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
         assert_eq!(agent.spec.without_folders_own, !runs, "{by}");

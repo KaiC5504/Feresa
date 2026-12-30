@@ -845,6 +845,40 @@ mod tests {
             assert!(code.updates.get());
             assert_eq!(code.updates_forks.get(), updates, "{command}");
         }
+        for (command, names, by) in [
+            ("git checkout pr-5", &["pr-5"][..], By::Moving),
+            (
+                "git checkout -b x origin/fix",
+                &["x", "origin/fix"],
+                By::Moving,
+            ),
+            ("git checkout pr-5 -- src/a.rs", &["pr-5"], By::Taking),
+            ("git restore --source=pr-5 .", &["pr-5"], By::Taking),
+            ("git merge --squash pr-5", &["pr-5"], By::Taking),
+            ("git cherry-pick main..pr-5", &["main", "pr-5"], By::Taking),
+            (
+                "git diff main...pr-5 | git apply",
+                &["main", "pr-5"],
+                By::Printing,
+            ),
+        ] {
+            let named = read(command, Shell::Bash).named.take();
+            let found: Vec<_> = named.iter().map(|it| (&*it.name, it.by)).collect();
+            let expected: Vec<_> = names.iter().map(|name| (*name, by)).collect();
+            assert_eq!(found, expected, "{command}");
+        }
+        for (command, pulls, moves) in [
+            ("git pull && npm ci", true, true),
+            ("git pull origin && npm ci", true, true),
+            ("git pull origin main && npm ci", false, true),
+            ("git fetch && npm ci", false, false),
+            ("gh pr checkout 5 && npm ci", false, true),
+        ] {
+            let code = read(command, Shell::Bash);
+            let found = (code.pulls.get(), code.moves.get());
+            assert_eq!(found, (pulls, moves), "{command}");
+            assert_eq!(code.runs.get(), Runs::Code, "{command}");
+        }
         assert!(read("git pull", Shell::Bash).updates.get());
         assert!(!read("git status", Shell::Bash).updates.get());
         assert!(read("gh pr diff 5 | git apply", Shell::Bash).applies.get());

@@ -98,18 +98,40 @@ struct Branch {
     name: String,
 }
 
-async fn branches(folder: &Path, with: &[String]) -> anyhow::Result<Vec<Branch>> {
+/// The remotes by their names, each with its repository when that is on GitHub.
+async fn remotes(folder: &Path) -> anyhow::Result<Vec<(String, Option<GithubRepo>)>> {
     let args = ["config", "--get-regexp", r"^remote\..*\.url$"];
     let urls = git::run_unless(folder, &args, 1).await?.unwrap_or_default();
-    let urls = String::from_utf8_lossy(&urls);
-    let remotes: Vec<(&str, Option<GithubRepo>)> = urls
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter_map(|(key, url)| {
-            let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-            Some((name, super::code::repo_of(url)))
-        })
-        .collect();
+    let mut remotes: Vec<(String, Option<GithubRepo>)> = Vec::new();
+    for line in String::from_utf8_lossy(&urls).lines() {
+        let Some((key, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = key.strip_prefix("remote.");
+        let Some(name) = name.and_then(|name| name.strip_suffix(".url")) else {
+            continue;
+        };
+        let repo = match super::code::repo_of(url) {
+            // Git can have a short form of the address.
+            None => {
+                let whole = git::text(folder, &["remote", "get-url", name]).await;
+                whole.ok().and_then(|url| super::code::repo_of(&url))
+            }
+            repo => repo,
+        };
+        remotes.push((name.to_owned(), repo));
+    }
+    Ok(remotes)
+}
+
+async fn origin(folder: &Path) -> Option<GithubRepo> {
+    let remotes = remotes(folder).await.ok()?;
+    let origin = remotes.into_iter().find(|(name, _)| name == "origin");
+    origin?.1
+}
+
+async fn branches(folder: &Path, with: &[String]) -> anyhow::Result<Vec<Branch>> {
+    let remotes = remotes(folder).await?;
     let format = "--format=%(objectname) %(refname)";
     let mut args = vec!["for-each-ref", format];
     if with.len() <= MOST_NAMES {
@@ -121,7 +143,7 @@ async fn branches(folder: &Path, with: &[String]) -> anyhow::Result<Vec<Branch>>
         let (tip, reference) = line.split_once(' ')?;
         let path = reference.strip_prefix(REMOTES)?;
         let its = remotes.iter().filter_map(|(remote, repo)| {
-            let name = path.strip_prefix(remote)?.strip_prefix('/')?;
+            let name = path.strip_prefix(remote.as_str())?.strip_prefix('/')?;
             Some((name, repo))
         });
         let (name, repo) = its.min_by_key(|(name, _)| name.len())?;
@@ -255,7 +277,7 @@ async fn pushes_of(
     folder: &Path,
     branches: &[Branch],
 ) -> Result<Vec<(String, Option<Whose>)>, RpcError> {
-    let own = git::github_origin(folder).await;
+    let own = origin(folder).await;
     let own = own.as_ref().map(super::repo_key);
     let viewer = viewer(core).await?;
     let on_github = || {
@@ -316,7 +338,7 @@ fn is_owners(push: &Push, viewer: &str, in_own_repo: bool) -> bool {
 /// Whether one of these branches has something by somebody else that is not here yet.
 pub(super) async fn has_news(core: &Core, folder: &Path, names: &[String], until: Instant) -> bool {
     let look = async {
-        let Some(own) = git::github_origin(folder).await else {
+        let Some(own) = origin(folder).await else {
             return Ok(false);
         };
         let viewer = viewer(core).await?;
