@@ -699,7 +699,11 @@ fn a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab() {
     // Beside the others, where a tap reaches it.
     let how = SWP_NOZORDER | SWP_NOACTIVATE;
     // SAFETY: any number may be given.
-    unsafe { SetWindowPos(terminals_window, ptr::null_mut(), 600, 100, 200, 200, how) };
+    unsafe {
+        SetWindowPos(terminals_window, ptr::null_mut(), 600, 100, 200, 200, how);
+        // A run before can have left the mouse where the tap comes, which then moves nothing.
+        assert!(SetCursorPos(50, 50) != 0);
+    }
     let mut owners = Program::start();
     let owners_window = owners.take_front();
     let mut chats = Program::start();

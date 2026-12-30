@@ -147,6 +147,8 @@ static HEARING: AtomicU32 = AtomicU32::new(0);
 static CONSOLE_STARTED: AtomicU64 = AtomicU64::new(0);
 /// When a chat's program was last seen that may ask Windows for something, in the same ticks.
 static ASKED: AtomicU64 = AtomicU64::new(0);
+/// When this program last sent an input itself, by Windows' count of milliseconds.
+static SENT_INPUT: AtomicU32 = AtomicU32::new(0);
 
 fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -309,8 +311,8 @@ struct Guard {
     home: HWND,
     /// When a press of the mouse was last noticed.
     pressed: Option<Instant>,
-    /// Where the mouse was last seen, and when it had moved there.
-    moved: Option<((i32, i32), Instant)>,
+    /// Where the mouse was last seen, and when it had moved there if that was seen too.
+    moved: Option<((i32, i32), Option<Instant>)>,
     /// When Windows told of the window that is looked at, by its count of milliseconds.
     told_at: Option<u32>,
     /// When a chat's program last got a console.
@@ -353,7 +355,7 @@ impl Guard {
         }
         let at = mouse().map(|it| (it.x, it.y));
         if let Some(at) = at.filter(|at| self.moved.is_none_or(|(before, _)| before != *at)) {
-            self.moved = Some((at, Instant::now()));
+            self.moved = Some((at, self.moved.map(|_| Instant::now())));
         }
     }
 
@@ -362,7 +364,8 @@ impl Guard {
     fn may_have_tapped(&self) -> bool {
         let has_moved = self
             .moved
-            .is_some_and(|(_, since)| since.elapsed() < PRESSED_WITHIN);
+            .and_then(|(_, since)| since)
+            .is_some_and(|it| it.elapsed() < PRESSED_WITHIN);
         has_moved && self.told_at.is_some_and(is_from_last_input)
     }
 
@@ -637,7 +640,11 @@ impl Guard {
 
     /// Whether a chat's tab may be about to come in the window the owner is in.
     fn may_get_a_tab(&self) -> bool {
-        self.console.is_some_and(|it| it.elapsed() < STARTS_FOR) && class_of(self.home) == TERMINAL
+        self.has_console() && class_of(self.home) == TERMINAL
+    }
+
+    fn has_console(&self) -> bool {
+        self.console.is_some_and(|it| it.elapsed() < STARTS_FOR)
     }
 
     /// Has Terminal show the owner's tab again when a chat's came in the window they are in.
@@ -865,7 +872,8 @@ fn hear() {
             || guard.windows.values().any(starts)
         {
             STARTING_LOOK
-        } else if may_ask {
+        } else if may_ask || guard.has_console() {
+            // Windows does not always tell of Terminal coming up for a new console.
             PRESS_LOOK
         } else if guard.windows.values().any(Window::kept) {
             LOOK_EVERY
@@ -1198,14 +1206,20 @@ fn was_pressed() -> bool {
 
 /// Whether the owner last used the keyboard or the mouse at about `at`.
 fn is_from_last_input(at: u32) -> bool {
+    last_input().is_some_and(|last| {
+        // The count starts again at 0 after some weeks.
+        last != SENT_INPUT.load(Ordering::Relaxed)
+            && (at.wrapping_sub(last) as i32).abs() < TAP_WITHIN_MS
+    })
+}
+
+fn last_input() -> Option<u32> {
     let mut last = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
     };
     // SAFETY: `last` is live and holds its size.
-    let is_known = unsafe { GetLastInputInfo(&mut last) } != 0;
-    // The count starts again at 0 after some weeks.
-    is_known && (at.wrapping_sub(last.dwTime) as i32).abs() < TAP_WITHIN_MS
+    (unsafe { GetLastInputInfo(&mut last) } != 0).then_some(last.dwTime)
 }
 
 fn is_down(keys: &[u16]) -> bool {
@@ -1261,6 +1275,9 @@ fn force_to_front(window: HWND) -> bool {
     // SAFETY: `nothing` is live and given with its size; the window may be gone, which is no error.
     unsafe {
         SendInput(1, &nothing, size_of::<INPUT>() as i32);
+        if let Some(at) = last_input() {
+            SENT_INPUT.store(at, Ordering::Relaxed);
+        }
         SetForegroundWindow(window);
     }
     if comes_to_front(window) {
