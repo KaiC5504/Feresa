@@ -80,10 +80,13 @@ struct TerminalPlace: View {
         .onChange(of: page?.commands.filter(\.runs).compactMap(\.page) ?? [], initial: true) { _, served in
             if page != nil { LiveLook.served[thread] = served }
         }
-        .onChange(of: page?.screen == nil, initial: true) { was, plain in
-            // The screen takes all the room there is.
-            if !plain { withAnimation(still ? nil : .glide) { barFolded = true } } else if !was { typing = false }
+        .task(id: page?.screen == nil) {
+            guard page?.screen != nil else { return }
+            // The screen takes all the room there is, once the session has set its bar for this place.
+            await Task.yield()
+            withAnimation(still ? nil : .glide) { barFolded = true }
         }
+        .onChange(of: page?.screen == nil) { _, plain in if plain { typing = false } }
         .onChange(of: tabs.map(\.id)) { _, ids in if let chosen, !ids.contains(chosen), !starting { self.chosen = nil } }
     }
 
@@ -370,7 +373,7 @@ struct TerminalPlace: View {
         line = OneByOne { one, next in
             one.terminal == next.terminal ? Typed(terminal: one.terminal, data: one.data + next.data) : nil
         } send: { [model, thread] typed in
-            let said = await model.type(typed.data, into: typed.terminal, of: thread)
+            let said = await model.pass(typed.data, to: typed.terminal, of: thread)
             if said != trouble { withAnimation(.glide) { trouble = said } }
         }
     }

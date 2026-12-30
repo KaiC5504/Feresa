@@ -10,7 +10,7 @@ struct BrowserPlace: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var live = PageLive()
-    /// The page picked here; until then the one in front on the PC.
+    /// The page asked for; until one is, the one in front on the PC.
     @State private var chosen: String?
     @State private var room = CGSize.zero
     @State private var looked: Spot?
@@ -31,7 +31,7 @@ struct BrowserPlace: View {
 
     private var view: PagesView? { model.pages.flatMap { $0.threadId == thread ? $0 : nil } }
     private var tabs: [PageTab] { view?.pages?.tabs ?? [] }
-    private var tab: PageTab? { tabs.first { $0.id == chosen ?? view?.pages?.shown } }
+    private var tab: PageTab? { tabs.first { $0.id == view?.pages?.shown } }
     private var away: Bool { model.isAway(thread) }
     private var closed: Bool { view?.pages?.window == false }
     private var claudeIsHere: Bool { tab.map { $0.claude != nil && !$0.taken } ?? false }
@@ -64,9 +64,16 @@ struct BrowserPlace: View {
         .onChange(of: tab?.id, initial: true) { _, id in
             live.turn(to: id)
             if editing, !isNew { editing = false }
+            // A tap can open another page, and one that is closed gives way to the next.
+            if chosen != nil, let id { chosen = id }
         }
         .onChange(of: tabs.map(\.id)) { _, ids in if let chosen, !ids.contains(chosen), !opening { self.chosen = nil } }
         .onChange(of: claudeIsHere ? nil : tab?.field) { _, field in typing = field != nil && !editing }
+        .task(id: trouble ?? live.trouble) {
+            guard trouble ?? live.trouble != nil else { return }
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            withAnimation(.glide) { (trouble, live.trouble) = (nil, nil) }
+        }
         .onChange(of: view?.pages != nil, initial: true) { _, known in if known { openAsked() } }
     }
 
@@ -79,7 +86,7 @@ struct BrowserPlace: View {
                 words: "Open Feresa on \(model.pc(of: thread)) to see its pages. The rest works without it.") { EmptyView() }
         } else if let tab {
             PageCanvas(
-                live: live, shown: live.photo, pointer: tab.taken ? nil : tab.pointer, blocked: claudeIsHere || away,
+                live: live, shown: live.photo, blocked: claudeIsHere || away,
                 canBack: tab.canBack, canForward: tab.canForward, name: tab.title, act: act,
                 nudge: { nudged += 1 }
             )

@@ -158,6 +158,12 @@ final class DemoLive {
             canvas.fill(CGRect(origin: .zero, size: size))
             canvas.cgContext.translateBy(x: 0, y: -scrolled)
             sheet(docs: page != "demo-page")
+            let tab = model.pages?.pages?.tabs.first { $0.id == page }
+            if let tab, tab.claude != nil, !tab.taken, let at = tab.pointer {
+                let arrow = Path(outline: IconName.pick.outline).applying(.init(translationX: CGFloat(at.x) - 5, y: CGFloat(at.y) - 5))
+                UIColor(Color.claude).setFill()
+                UIBezierPath(cgPath: arrow.cgPath).fill()
+            }
         }
         guard let data = picture.jpegData(compressionQuality: 0.85) else { return }
         model.pagePicture = PagePicture(pageId: page, width: Float(size.width), height: Float(size.height), data: data)

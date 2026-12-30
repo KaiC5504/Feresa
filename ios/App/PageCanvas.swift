@@ -6,7 +6,6 @@ import UIKit
 struct PageCanvas: UIViewRepresentable {
     let live: PageLive
     let shown: PagePhoto?
-    let pointer: PagePoint?
     /// Claude has it: touches do nothing but say so.
     let blocked: Bool
     let canBack: Bool
@@ -23,7 +22,6 @@ struct PageCanvas: UIViewRepresentable {
         view.accessibilityLabel = name.isEmpty ? "The page" : "The page \(name), as a picture"
         live.scrolled = { [weak view] in view?.confirm($0) }
         view.show(shown)
-        view.point(at: pointer)
     }
 }
 
@@ -36,7 +34,6 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
 
     private let content = UIView()
     private let picture = UIImageView()
-    private let pointer = PointerView()
     private let turn = TurnBubble()
     private let pan = UIPanGestureRecognizer()
     private let fromLeft = UIScreenEdgePanGestureRecognizer()
@@ -44,7 +41,6 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     private let glide = Glide()
 
     private var shown: PagePhoto?
-    private var pointed: PagePoint?
     private var zoom: CGFloat = 1
     /// How far the enlarged picture is pushed out at its top left.
     private var offset = CGPoint.zero
@@ -60,12 +56,10 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         clipsToBounds = true
         isAccessibilityElement = true
         accessibilityTraits = .image
-        for view in [content, picture, pointer] { view.layer.anchorPoint = .zero }
+        for view in [content, picture] { view.layer.anchorPoint = .zero }
         content.addSubview(picture)
-        content.addSubview(pointer)
         addSubview(content)
         addSubview(turn)
-        pointer.isHidden = true
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched))
@@ -131,29 +125,6 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         content.transform = CGAffineTransform(scaleX: zoom, y: zoom)
         picture.bounds.size = size
         picture.center = CGPoint(x: 0, y: ahead * fit)
-        // The pointer stays as large as it is, however large the picture.
-        pointer.transform = CGAffineTransform(scaleX: 1 / zoom, y: 1 / zoom)
-    }
-
-    func point(at point: PagePoint?) {
-        guard point != pointed else { return }
-        let appears = pointed == nil
-        pointed = point
-        guard let point else {
-            UIView.animate(withDuration: 0.2) { self.pointer.alpha = 0 }
-            return
-        }
-        let place = CGPoint(x: CGFloat(point.x) * fit, y: CGFloat(point.y) * fit)
-        pointer.isHidden = false
-        if appears || UIAccessibility.isReduceMotionEnabled {
-            pointer.center = place
-            UIView.animate(withDuration: 0.2) { self.pointer.alpha = 1 }
-        } else {
-            let curve = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.22, y: 1), controlPoint2: CGPoint(x: 0.36, y: 1))
-            let motion = UIViewPropertyAnimator(duration: 0.45, timingParameters: curve)
-            motion.addAnimations { self.pointer.center = place }
-            motion.startAnimation()
-        }
     }
 
     private func onPage(_ at: CGPoint) -> CGPoint {
@@ -373,29 +344,6 @@ private final class TurnBubble: UIView {
             self.arrow.strokeColor = UIColor(Color.text1).cgColor
         }
     }
-}
-
-/// Claude's pointer, its tip at the view's own corner.
-private final class PointerView: UIView {
-    init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
-        isUserInteractionEnabled = false
-        let arrow = CAShapeLayer()
-        // The drawing's tip is at 5, 5 of its 24.
-        let scale = 30.0 / 24
-        let fit = CGAffineTransform(scaleX: scale, y: scale).translatedBy(x: -5, y: -5)
-        arrow.path = Path(outline: IconName.pick.outline).applying(fit).cgPath
-        arrow.fillColor = UIColor(Color.claude).cgColor
-        arrow.strokeColor = UIColor.white.cgColor
-        arrow.lineWidth = 1.6
-        arrow.lineJoin = .round
-        arrow.shadowOpacity = 0.35
-        arrow.shadowRadius = 4
-        arrow.shadowOffset = CGSize(width: 0, height: 2)
-        layer.addSublayer(arrow)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
 }
 
 extension Color {

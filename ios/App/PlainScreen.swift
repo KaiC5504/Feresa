@@ -16,6 +16,7 @@ struct PlainScreen: UIViewRepresentable {
 
     final class Pane: UIScrollView, UIScrollViewDelegate {
         var tapped: () -> Void = {}
+        private static let margin: CGFloat = 6
         private let grid = Grid()
         private var laidOut = CGSize.zero
 
@@ -27,6 +28,8 @@ struct PlainScreen: UIViewRepresentable {
             showsHorizontalScrollIndicator = false
             showsVerticalScrollIndicator = false
             contentInsetAdjustmentBehavior = .never
+            backgroundColor = UIColor(Color.code)
+            contentInset = UIEdgeInsets(top: 6, left: Self.margin, bottom: 6, right: Self.margin)
             addSubview(grid)
             addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap)))
             isAccessibilityElement = true
@@ -56,8 +59,9 @@ struct PlainScreen: UIViewRepresentable {
             laidOut = bounds.size
             if wider {
                 zoomScale = 1
-                grid.fit(width: bounds.width)
+                grid.fit(width: bounds.width - 2 * Self.margin)
                 contentSize = grid.bounds.size
+                contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
             }
             followCursor()
         }

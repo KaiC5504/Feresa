@@ -29,7 +29,7 @@ extension Model {
         return try await phone.startTerminal(threadId: thread, cols: UInt16(cols), rows: UInt16(rows))
     }
 
-    func type(_ data: String, into terminal: String, of thread: String) async -> String? {
+    func pass(_ data: String, to terminal: String, of thread: String) async -> String? {
         #if DEBUG
         if demo != nil { return DemoLive.shared.type(data, self) }
         #endif
@@ -61,7 +61,7 @@ extension Model {
 
     func use(_ page: String, of thread: String, _ act: PageAct) async -> String? {
         #if DEBUG
-        if demo != nil { return DemoLive.shared.use(page, act, self) }
+        if demo != nil { return await DemoLive.shared.use(page, act, self) }
         #endif
         return await asked("page", "use") { try await $0.usePage(threadId: thread, pageId: page, act: act) }
     }
@@ -72,7 +72,7 @@ extension Model {
             try await call(phone)
             return nil
         } catch {
-            logLine(part, "could not \(what): \((error as? PhoneError)?.kind ?? "failed")", .warn)
+            logLine(part, "could not \(what): \(error.kind)", .warn)
             return error.localizedDescription
         }
     }

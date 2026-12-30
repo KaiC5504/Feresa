@@ -503,7 +503,6 @@ import UserNotifications
         guard shown else { return }
         for one in demo.cards { if let card = one.card { cards.show(card, of: one.device) } }
     }
-
     #endif
 }
 
@@ -525,7 +524,7 @@ private nonisolated final class Ears: Listener {
     func pictureChanged(picture: PagePicture?) { Task { @MainActor in Model.shared.pictureChanged(picture) } }
 }
 
-private extension Error {
+extension Error {
     /// The case alone, for the log: a message can quote anything.
     var kind: String {
         guard let error = self as? PhoneError else { return "\(type(of: self))" }
