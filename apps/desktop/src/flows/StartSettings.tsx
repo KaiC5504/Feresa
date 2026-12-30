@@ -13,6 +13,8 @@ import "./StartSettings.css";
 /** How a project's sessions start: the skill for issues, and the files its new worktrees get. */
 export function StartSettingsDialog(props: {
   project: string;
+  /** Off for a folder without git, whose sessions get no worktrees. */
+  worktrees: boolean;
   settings: StartSettings;
   commands: SlashCommand[];
   /** Named from the project's folder, a folder with a slash after it. */
@@ -57,38 +59,40 @@ export function StartSettingsDialog(props: {
             : `Claude has not listed /${skill()} in this project. Until it does, messages start without it.`}
         </p>
       </Show>
-      <div class="start-settings-head ui-row">
-        <h3 id={filesId} class="start-settings-label">
-          Copy into new worktrees
-        </h3>
-        <Button kind="ghost" size="sm" disabled={busy()} onClick={() => void add()}>
-          Add files
-        </Button>
-      </div>
-      <ul class="start-settings-files ui-list" aria-labelledby={filesId}>
-        <For each={files()} fallback={<li class="start-settings-none ui-row">Nothing is copied</li>}>
-          {(file) => (
-            <li class="ui-row">
-              <Show when={file.endsWith("/")} fallback={<KindIcon path={file} />}>
-                <Icon name="folder" />
-              </Show>
-              <code class="ui-cut" title={file}>{file.replace(/\/$/, "")}</code>
-              <button
-                type="button"
-                class="start-settings-remove ui-center"
-                aria-label={`Remove ${file.replace(/\/$/, "")}`}
-                disabled={busy()}
-                onClick={() => setFiles((now) => now.filter((other) => other !== file))}
-              >
-                <Icon name="close" />
-              </button>
-            </li>
-          )}
-        </For>
-      </ul>
-      <p class="start-settings-help">
-        Only what git does not track is copied, and a file the branch already has is never replaced.
-      </p>
+      <Show when={props.worktrees}>
+        <div class="start-settings-head ui-row">
+          <h3 id={filesId} class="start-settings-label">
+            Copy into new worktrees
+          </h3>
+          <Button kind="ghost" size="sm" disabled={busy()} onClick={() => void add()}>
+            Add files
+          </Button>
+        </div>
+        <ul class="start-settings-files ui-list" aria-labelledby={filesId}>
+          <For each={files()} fallback={<li class="start-settings-none ui-row">Nothing is copied</li>}>
+            {(file) => (
+              <li class="ui-row">
+                <Show when={file.endsWith("/")} fallback={<KindIcon path={file} />}>
+                  <Icon name="folder" />
+                </Show>
+                <code class="ui-cut" title={file}>{file.replace(/\/$/, "")}</code>
+                <button
+                  type="button"
+                  class="start-settings-remove ui-center"
+                  aria-label={`Remove ${file.replace(/\/$/, "")}`}
+                  disabled={busy()}
+                  onClick={() => setFiles((now) => now.filter((other) => other !== file))}
+                >
+                  <Icon name="close" />
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+        <p class="start-settings-help">
+          Only what git does not track is copied, and a file the branch already has is never replaced.
+        </p>
+      </Show>
     </Dialog>
   );
 }
