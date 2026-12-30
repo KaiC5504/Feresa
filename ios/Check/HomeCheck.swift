@@ -10,6 +10,9 @@ final class HomeCheck: XCTestCase {
         let title = app.staticTexts["Feresa"].firstMatch
         let section = app.descendants(matching: .any)["section"].firstMatch
         XCTAssert(title.waitForExistence(timeout: 20), "Home did not show")
+        for name in ["Files", "New session", "Settings"] {
+            XCTAssert(app.buttons[name].firstMatch.exists, "VoiceOver has no name for \(name)")
+        }
         let more = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Show '")).firstMatch
         let place = title.frame
         let row = app.buttons["Deny"].firstMatch

@@ -70,7 +70,7 @@ const OWN = {
   choose: "M8 9.5l4-4 4 4M8 14.5l4 4 4-4",
   // DraftMark in drafts/icons.tsx, whose dashes are arcs here.
   draft: dashes(8, 3.2 / 8),
-  phoneOff: "M9.5 3H16a2 2 0 0 1 2 2v8.5M18 18v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6M4 4l16 16",
+  phoneOff: "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM2.5 5.5l19 13",
   // PullMark in drafts/icons.tsx, with failed checks.
   pullFailed:
     "M6 8.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8zM6 20.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8zM6 8.4v7.2M18 10.4V10a3 3 0 0 0-3-3h-4M13 4.5l-2.5 2.5L13 9.5M15 15l6 6M21 15l-6 6",
