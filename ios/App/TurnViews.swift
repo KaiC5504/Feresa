@@ -13,7 +13,7 @@ struct TurnLine: View {
                     Button(action: toggle) {
                         HStack(spacing: 7) {
                             words
-                            Image(systemName: "chevron.right").type(11, .semibold)
+                            Icon(.chevron, size: 16)
                                 .rotationEffect(.degrees(turn.open ? 90 : 0))
                         }
                         .frame(minHeight: 32)

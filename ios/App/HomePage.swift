@@ -137,8 +137,7 @@ struct HomePage: View {
             Logo().fill(.white).frame(width: 28, height: 28)
             Text("Feresa").type(24, .semibold).tracking(-0.5)
             Spacer()
-            Button("Files", systemImage: "folder") { model.path.append(.files) }
-                .labelStyle(.iconOnly)
+            Button { model.path.append(.files) } label: { Icon(.folder, size: 23, label: "Files") }
                 .buttonStyle(RoundButton())
                 .overlay(alignment: .topTrailing) {
                     if model.files.hasNews {
@@ -149,11 +148,9 @@ struct HomePage: View {
                 }
                 .animation(.pop, value: model.files.hasNews)
                 .accessibilityValue(model.files.hasNews ? "New" : "")
-            Button("New session", systemImage: "plus") { model.path.append(.newSession) }
-                .labelStyle(.iconOnly)
+            Button { model.path.append(.newSession) } label: { Icon(.plus, size: 23, label: "New session") }
                 .buttonStyle(RoundButton())
-            Button("Settings", systemImage: "slider.horizontal.3") { model.path.append(.settings) }
-                .labelStyle(.iconOnly)
+            Button { model.path.append(.settings) } label: { Icon(.sliders, size: 23, label: "Settings") }
                 .buttonStyle(RoundButton())
         }
         .padding(.init(top: 10, leading: 20, bottom: 14, trailing: 20))
@@ -282,7 +279,7 @@ private struct WaitingEntry: View {
                             .multilineTextAlignment(.leading)
                     }
                     if message.pictures > 0 {
-                        Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", systemImage: "photo")
+                        Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", icon: .image, size: 17)
                             .type(14).foregroundStyle(Color.text3)
                     }
                 }
@@ -373,9 +370,9 @@ private struct SessionEntry: View {
     }
 
     @ViewBuilder private var mark: some View {
-        if session.movedTo != nil {
-            Image(systemName: "laptopcomputer").type(14).foregroundStyle(Color.text3).frame(width: 20, height: 20)
-                .accessibilityHidden(true)
+        if let place = session.movedTo {
+            let device = model.home.devices.first { $0.name == place }
+            Icon(device?.icon ?? .desktop, size: 19).foregroundStyle(Color.text3).frame(width: 20, height: 20)
         } else {
             StatusMark(kind: session.mark.kind)
         }
@@ -436,8 +433,7 @@ private struct PullBadge: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            PullShape().stroke(style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
-                .frame(width: 14, height: 14)
+            Icon(icon, size: 14)
                 .phaseAnimator(pull.state == .checking && !still ? [1, 0.4] : [1]) { mark, light in
                     mark.opacity(light)
                 } animation: { _ in .easeInOut(duration: 0.9) }
@@ -448,6 +444,14 @@ private struct PullBadge: View {
         .fixedSize()
         .accessibilityElement()
         .accessibilityLabel("Pull request \(pull.number), \(words)")
+    }
+
+    private var icon: IconName {
+        switch pull.state {
+        case .merged: .merged
+        case .failed: .pullFailed
+        case .checking, .passed, .open, .closed: .pull
+        }
     }
 
     private var color: Color {
@@ -469,29 +473,6 @@ private struct PullBadge: View {
         case .closed: "closed"
         case .open: "open"
         }
-    }
-}
-
-/// The PC's pull request mark, on its 16 point grid.
-private nonisolated struct PullShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let unit = rect.width / 16
-        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * unit, y: y * unit) }
-        var path = Path()
-        for centre in [at(4, 3.5), at(4, 12.5), at(12, 12.5)] {
-            let reach = 1.7 * unit
-            path.addEllipse(in: CGRect(x: centre.x - reach, y: centre.y - reach, width: 2 * reach, height: 2 * reach))
-        }
-        path.move(to: at(4, 5.2))
-        path.addLine(to: at(4, 10.8))
-        path.move(to: at(12, 10.8))
-        path.addLine(to: at(12, 6.5))
-        path.addQuadCurve(to: at(10, 4.5), control: at(12, 4.5))
-        path.addLine(to: at(7.5, 4.5))
-        path.move(to: at(9.3, 2.5))
-        path.addLine(to: at(7.3, 4.5))
-        path.addLine(to: at(9.3, 6.5))
-        return path
     }
 }
 

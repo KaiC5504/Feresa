@@ -21,6 +21,7 @@ use crate::device::{Knows, Own};
 use crate::drive::ADDRS;
 use crate::files::Files;
 use crate::link::{Link, What};
+use crate::live::{Live, LiveNews};
 use crate::log::Log;
 use crate::messages::Outgoing;
 use crate::saved::{self, Pairing, SavedAnswer, SavedHome, SavedPush, Unsaved};
@@ -85,6 +86,7 @@ pub struct News {
     pub left: Vec<String>,
     /// The PC told which other devices there are.
     pub others: Option<Vec<OtherDevice>>,
+    pub live: LiveNews,
 }
 
 pub struct State {
@@ -113,6 +115,7 @@ pub struct State {
     /// This connection has told Home, so `home` is how things are.
     home_told: bool,
     chats: HashMap<String, Chat>,
+    pub live: Option<Live>,
     outbox: Vec<Kept>,
     pub messages: Vec<Outgoing>,
     push: Option<Push>,
@@ -277,6 +280,7 @@ impl State {
             seen_ms: None,
             home_told: false,
             chats: HashMap::new(),
+            live: None,
             outbox: Vec::new(),
             messages: Vec::new(),
             push: saved.push.map(|saved| Push {
@@ -524,6 +528,7 @@ impl State {
         if let Some(push) = self.push.take() {
             tell(push.waiters, &Err(PhoneError::NotPaired));
         }
+        self.live = None;
         self.unsaved = Unsaved {
             forget: true,
             urgent: true,
@@ -544,6 +549,9 @@ impl State {
         }
         for chat in self.chats.values_mut().filter(|chat| chat.open) {
             chat.due = Due::Now;
+        }
+        if let Some(live) = &mut self.live {
+            live.due = Due::Now;
         }
         self.link = Some(link);
         self.pc_is_newer = false;
@@ -583,8 +591,10 @@ impl State {
         let kept = self.outbox.iter().map(|kept| kept.due);
         let push = self.push.iter().map(|push| push.due);
         let chats = self.chats.values().map(|chat| chat.due);
+        let live = self.live.iter().map(|live| live.due);
         kept.chain(push)
             .chain(chats)
+            .chain(live)
             .chain(self.messages_due())
             .chain([self.log.due()])
             .filter_map(|due| match due {
@@ -649,6 +659,15 @@ impl State {
                 };
                 link.ask(request, What::Chat(thread_id.clone()));
             }
+        }
+        if let Some(live) = self
+            .live
+            .as_mut()
+            .filter(|live| self.front && ready(live.due))
+        {
+            live.due = Due::Sent;
+            let at = Some(live.look.clone());
+            link.ask(Request::Look { at }, What::Look(live.look.clone()));
         }
         self.send_messages(&link);
         if ready(self.log.due()) {
@@ -859,6 +878,7 @@ impl State {
             Event::Offered { files } => self.take_offer(files),
             Event::Devices { devices } => self.news.others = Some(devices),
             Event::Notify { trouble } => self.take_trouble(trouble),
+            live => self.take_live(live),
         }
     }
 
@@ -1039,6 +1059,11 @@ impl State {
                 let _ = tell.send(reply);
             }
             (What::Dropped(id), _) => self.dropped(&id),
+            (What::Look(look), Reply::Done {}) => self.look_replied(&look, None, None),
+            (What::Look(look), _) => {
+                let error = failed.unwrap_or_else(|| self.odd());
+                self.look_replied(&look, soon, Some(error));
+            }
             (What::Offered | What::Devices | What::Nothing, _) => {}
         }
         true

@@ -115,7 +115,7 @@ struct NewSessionPage: View {
                     if let project = picks.options.projects.first(where: { $0.id == id }) { model.pick(project) }
                 }
             } label: {
-                Word(icon: "folder", text: project.name, on: true)
+                Word(icon: .folder, text: project.name, on: true)
             }
             .menuOrder(.fixed)
             .accessibilityLabel("Project")
@@ -139,13 +139,13 @@ struct NewSessionPage: View {
         }
         if let issue = picks?.issue {
             Button { model.pick(OpenIssue?.none) } label: {
-                Word(icon: "xmark", text: "#\(String(issue.number))", on: true)
+                Word(icon: .close, text: "#\(String(issue.number))", on: true)
             }
             .buttonStyle(WordButton())
             .keepsKeyboard()
             .accessibilityLabel("Issue \(issue.number), remove")
         } else if picks?.project?.hasIssues == true {
-            Button { pickingIssue = true } label: { Word(icon: "plus", text: "Issue", dim: true) }
+            Button { pickingIssue = true } label: { Word(icon: .plus, text: "Issue", dim: true) }
                 .buttonStyle(WordButton())
                 .keepsKeyboard()
                 .accessibilityLabel("Start from an issue")
@@ -155,7 +155,7 @@ struct NewSessionPage: View {
     @ViewBuilder private func worktree(_ picks: StartPicks) -> some View {
         if picks.project?.isGit == true {
             Button { model.startDraft.worktree.toggle() } label: {
-                Word(icon: "arrow.triangle.branch", text: "Worktree", on: picks.worktree, dim: !picks.worktree)
+                Word(icon: .branch, text: "Worktree", on: picks.worktree, dim: !picks.worktree)
             }
             .buttonStyle(WordButton())
             // A session from an issue always has one.
@@ -217,14 +217,14 @@ struct NewSessionPage: View {
 
 /// A choice over the box, with nothing around it.
 private struct Word: View {
-    let icon: String
+    let icon: IconName
     let text: String
     var on = false
     var dim = false
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: icon).type(13, .medium)
+            Icon(icon, size: 17)
             Text(text)
         }
         .type(15, .medium)
@@ -295,7 +295,7 @@ private struct IssueSheet: View {
                 .accessibilityAddTraits(.isHeader)
                 .padding(.init(top: 26, leading: 20, bottom: 14, trailing: 20))
             HStack(spacing: 9) {
-                Image(systemName: "magnifyingglass").type(15).foregroundStyle(Color.text3)
+                Icon(.find, size: 19).foregroundStyle(Color.text3)
                 TextField("Search", text: $query, prompt: Text("Search \(project.name)").foregroundStyle(Color.text3))
                     .type(17)
                     .submitLabel(.search)

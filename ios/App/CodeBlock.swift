@@ -11,7 +11,7 @@ struct CodeBlock: View {
         let named = CodeName(language)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
-                if named.isShell { Image(systemName: "terminal").type(13) }
+                if named.isShell { Icon(.terminal, size: 17) }
                 Text(named.name).type(14, .medium).lineLimit(1)
                 Spacer(minLength: 8)
                 Button(says ? "Copied" : "Copy") {
@@ -34,7 +34,7 @@ struct CodeBlock: View {
             }
             .scrollIndicators(.hidden)
         }
-        .background(Color(hex: 0x121212), in: .rect(cornerRadius: 12, style: .continuous))
+        .background(Color.code, in: .rect(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hair2))
         .clipShape(.rect(cornerRadius: 12, style: .continuous))
         .task(id: copied) {

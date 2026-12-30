@@ -5,10 +5,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_phone_protocol::{Ask, AskState, Group, HomeSession, Mark};
+use feresa_phone_protocol::{Ask, AskState, Group, HomeSession, Mark, PlanProgress};
 use feresa_protocol::{
-    AlertKind, Item, ItemId, Project, ProjectId, RpcError, Session, SessionId, SessionPlace,
-    SessionStatus, Thread, ThreadEvent, ThreadEventData, ThreadId, ThreadStatus,
+    AlertKind, Item, ItemBody, ItemId, Project, ProjectId, RpcError, Session, SessionId,
+    SessionPlace, SessionStatus, Thread, ThreadEvent, ThreadEventData, ThreadId, ThreadStatus,
+    TodoStatus,
 };
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -181,6 +182,20 @@ struct Watched {
     failures: u32,
     waiting: Vec<Item>,
     doing: Vec<(ItemId, String)>,
+    plan: Option<PlanProgress>,
+}
+
+/// How far the main agent's list of steps is; one that is all done says nothing of what it does now.
+fn progress(item: &Item) -> Option<Option<PlanProgress>> {
+    let ItemBody::Todo { entries } = &item.body else {
+        return None;
+    };
+    if item.parent_id.is_some() {
+        return None;
+    }
+    let done = entries.iter().filter(|it| it.status == TodoStatus::Done);
+    let (done, steps) = (done.count() as u32, entries.len() as u32);
+    Some((done < steps).then_some(PlanProgress { done, steps }))
 }
 
 fn doing(item: &Item) -> Option<String> {
@@ -191,7 +206,9 @@ fn doing(item: &Item) -> Option<String> {
 }
 
 fn is_going_on(item: &Item) -> bool {
-    rows::ask_state(&item.body) == Some(AskState::Pending) || doing(item).is_some()
+    rows::ask_state(&item.body) == Some(AskState::Pending)
+        || doing(item).is_some()
+        || progress(item).is_some()
 }
 
 fn issues(session: &Session) -> Vec<u32> {
@@ -430,6 +447,10 @@ impl Model {
             mark,
             line,
             asks,
+            plan: match mark {
+                Mark::Running => self.watched.get(&thread.id).and_then(|w| w.plan),
+                _ => None,
+            },
             ..base
         })
     }
@@ -480,12 +501,14 @@ impl Watched {
     }
 
     fn take(&mut self, item: Item) -> bool {
+        let plan = progress(&item).unwrap_or(self.plan);
+        let goes_on = std::mem::replace(&mut self.plan, plan) != plan;
         let id = item.id.clone();
         let doing = doing(&item).map(|doing| (id.clone(), doing));
         let waits = rows::ask_state(&item.body) == Some(AskState::Pending);
         let does_other = put(&mut self.doing, |(of, _)| *of == id, doing);
         let asks_other = put(&mut self.waiting, |it| it.id == id, waits.then_some(item));
-        does_other || asks_other
+        does_other || asks_other || goes_on
     }
 }
 

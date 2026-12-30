@@ -4,7 +4,7 @@ import SwiftUI
 extension PairedDevice: @retroactive Identifiable {}
 
 extension PairedDevice {
-    var icon: String { laptop ? "laptopcomputer" : "desktopcomputer" }
+    var icon: IconName { laptop ? .laptop : .desktop }
     var isAway: Bool { link == .away }
 
     /// How it stands, for the row of a device that files go to.
@@ -70,7 +70,7 @@ struct DeviceLabel: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: device.icon).type(12.5).accessibilityHidden(true)
+            Icon(device.icon, size: 16)
             Text(device.isAway ? "\(device.name), off" : device.name).lineLimit(1)
         }
     }

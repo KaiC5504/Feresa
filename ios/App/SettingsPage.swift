@@ -18,8 +18,7 @@ struct SettingsPage: View {
                         if device.id != model.home.devices.first?.id { line }
                         row {
                             HStack(spacing: 14) {
-                                Image(systemName: device.icon).type(17).foregroundStyle(Color.text2).frame(width: 26)
-                                    .accessibilityHidden(true)
+                                Icon(device.icon, size: 23).foregroundStyle(Color.text2).frame(width: 26)
                                 words(device.name, device.reached)
                                 if case .connected = device.link { Circle().fill(.white).frame(width: 7, height: 7) }
                             }
@@ -54,7 +53,7 @@ struct SettingsPage: View {
                             } label: {
                                 HStack(spacing: 12) {
                                     words("Notifications are off", "Turn them on for Feresa in Settings")
-                                    Image(systemName: "chevron.right").foregroundStyle(Color.text3)
+                                    Icon(.chevron, size: 20).foregroundStyle(Color.text3)
                                 }
                                 .contentShape(.rect)
                             }

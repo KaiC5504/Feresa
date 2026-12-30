@@ -260,8 +260,7 @@ private struct OptionLabel: View {
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "checkmark").type(14, .semibold).opacity(on ? 1 : 0)
-                .accessibilityHidden(true)
+            Icon(.check, size: 18).opacity(on ? 1 : 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)

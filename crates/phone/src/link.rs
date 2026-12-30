@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv6Addr, UdpSocket};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use feresa_phone_protocol::{Reply, Request, RequestFrame, encode};
+use feresa_phone_protocol::{Look, Reply, Request, RequestFrame, encode};
 use iroh::TransportAddr;
 use iroh::endpoint::{Connection, Path};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -49,6 +49,7 @@ pub enum What {
     File(oneshot::Sender<Reply>),
     /// A batch of files that is called off.
     Dropped(String),
+    Look(Look),
     Unpair(oneshot::Sender<bool>),
     Nothing,
 }
@@ -70,8 +71,9 @@ impl What {
             Self::Notify => "notify trouble",
             Self::File(_) => "file",
             Self::Dropped(_) => "dropped files",
+            Self::Look(_) => "look",
             Self::Unpair(_) => "unpair",
-            Self::Nothing => "close chat",
+            Self::Nothing => "leaving or seen",
         }
     }
 }

@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::fmt;
 
 use feresa_phone_protocol::card::Card;
-use feresa_phone_protocol::{Answer, CardToken, ChatPage, HomeSession, IssueLink, NotifyTrouble};
+use feresa_phone_protocol::{
+    Answer, CardToken, ChatPage, HomeSession, IssueLink, NotifyTrouble, TerminalPage, TerminalTab,
+    WebPages,
+};
 
 /// What Swift is told. Calls come one at a time, off the main thread, and never while a call
 /// into `Phone` holds anything, so a listener may call back.
@@ -19,6 +22,43 @@ pub trait Listener: Send + Sync {
     fn message_refused(&self, thread_id: String, error: PhoneError);
     /// All of them, whenever anything about one changes.
     fn transfers_changed(&self, transfers: Vec<Transfer>);
+    /// Of the terminals `look` asked for.
+    fn terminals_changed(&self, terminals: TerminalsView);
+    /// Of the web pages `look` asked for.
+    fn pages_changed(&self, pages: PagesView);
+    /// How the page that is looked at looks now; `None` until the one just turned to has come.
+    fn picture_changed(&self, picture: Option<PagePicture>);
+}
+
+/// The terminals of the chat's session that is looked at.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TerminalsView {
+    pub thread_id: String,
+    /// Oldest first; `None` until the PC has said.
+    pub tabs: Option<Vec<TerminalTab>>,
+    pub shown: Option<TerminalPage>,
+    /// Why the PC would not tell of them.
+    pub trouble: Option<PhoneError>,
+}
+
+/// The web pages of the chat's session that is looked at.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PagesView {
+    pub thread_id: String,
+    /// `None` until the PC has said.
+    pub pages: Option<WebPages>,
+    /// Why the PC would not tell of them.
+    pub trouble: Option<PhoneError>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PagePicture {
+    pub page_id: String,
+    /// In points.
+    pub width: f32,
+    pub height: f32,
+    /// A JPEG.
+    pub data: Vec<u8>,
 }
 
 /// A file to send, which the phone moves to a place of its own.

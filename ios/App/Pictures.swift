@@ -28,7 +28,7 @@ private struct Thumbnail: View {
                     if let image {
                         Image(uiImage: image).resizable().scaledToFill()
                     } else if failed {
-                        Image(systemName: "photo").type(20).foregroundStyle(Color.text3)
+                        Icon(.image, size: 26).foregroundStyle(Color.text3)
                     }
                 }
                 .frame(width: 96, height: 96)
@@ -57,8 +57,7 @@ struct PictureViewer: View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
             if let image { Zoomed(image: image).ignoresSafeArea() }
-            Button("Close", systemImage: "xmark") { dismiss() }
-                .labelStyle(.iconOnly)
+            Button { dismiss() } label: { Icon(.close, size: 22, label: "Close") }
                 .buttonStyle(RoundButton())
                 .padding(16)
         }

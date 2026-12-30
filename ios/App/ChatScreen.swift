@@ -158,8 +158,7 @@ struct ChatScreen: View {
         .fadesUnderTitle()
         .overlay(alignment: .bottom) {
             if scrolledUp {
-                Button("Newest message", systemImage: "arrow.down") { toNewest() }
-                    .labelStyle(.iconOnly)
+                Button { toNewest() } label: { Icon(.down, size: 22, label: "Newest message") }
                     .buttonStyle(RoundButton())
                     .padding(.bottom, 8)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -434,9 +433,9 @@ private struct RowView: View {
         case .reply(let text, _, _):
             MarkdownText(text: text) {
                 if canFork, can.fork {
-                    MenuLine("Fork to a new chat", "Same session, same files", "plus.bubble") { turnBack(.fork) }
+                    MenuLine("Fork to a new chat", "Same session, same files", .chat) { turnBack(.fork) }
                     if can.forkSession {
-                        MenuLine("Fork to a new session", "A worktree of its own", "arrow.triangle.branch") {
+                        MenuLine("Fork to a new session", "A worktree of its own", .branch) {
                             turnBack(.forkSession)
                         }
                     }
@@ -446,7 +445,7 @@ private struct RowView: View {
         case .ask(let ask):
             if let answers = ask.answerLine { AnsweredRow(ask: ask, answers: answers) } else { AskCard(ask: ask) }
         case .notice(_, _, .compaction, let compacted?):
-            Label(compactedWords(compacted: compacted), systemImage: "arrow.down.right.and.arrow.up.left")
+            Label(compactedWords(compacted: compacted), icon: .fold, size: 18)
                 .type(15).monospacedDigit().foregroundStyle(Color.text3)
         case .notice(let text, let error, _, _):
             Text(text).type(15).foregroundStyle(error ? Color.failed : .text3)
@@ -459,10 +458,10 @@ private struct RowView: View {
 private struct MenuLine: View {
     let title: String
     let detail: String
-    let icon: String
+    let icon: IconName
     let action: () -> Void
 
-    init(_ title: String, _ detail: String, _ icon: String, action: @escaping () -> Void) {
+    init(_ title: String, _ detail: String, _ icon: IconName, action: @escaping () -> Void) {
         (self.title, self.detail, self.icon, self.action) = (title, detail, icon, action)
     }
 
@@ -470,7 +469,7 @@ private struct MenuLine: View {
         Button(action: action) {
             Text(title)
             Text(detail)
-            Image(systemName: icon)
+            Image(menu: icon)
         }
     }
 }
@@ -485,9 +484,9 @@ private struct AnsweredRow: View {
         VStack(alignment: .leading, spacing: 10) {
             Button { withAnimation(.glide) { open.toggle() } } label: {
                 HStack(spacing: 9) {
-                    Image(systemName: "questionmark.bubble").type(13).frame(width: 17)
+                    Icon(.question, size: 17)
                     Text(answers).lineLimit(1)
-                    Image(systemName: "chevron.right").type(11, .semibold)
+                    Icon(.chevron, size: 16)
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
                 .frame(minHeight: 28)
@@ -551,11 +550,11 @@ private struct YouRow: View {
             if !links.isEmpty { PictureLines(links: links).contextMenu { rewindButton } }
             if !text.isEmpty { Bubble(text: text) { rewindButton } }
             ForEach(Array(files.enumerated()), id: \.offset) { _, file in
-                Label(String(file.split(whereSeparator: { "/\\".contains($0) }).last ?? ""), systemImage: "doc")
+                Label(String(file.split(whereSeparator: { "/\\".contains($0) }).last ?? ""), icon: .file, size: 17)
                     .contextMenu { rewindButton }
             }
             // A PC with an older Feresa tells only how many there are.
-            if links.isEmpty, pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }
+            if links.isEmpty, pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", icon: .image, size: 17) }
             if queued {
                 Text(isNext ? "Claude reads this next" : "Waiting for its turn")
                 if !isNext { Button("Send now", action: sendNow).buttonStyle(LineButton()).disabled(away) }
@@ -568,7 +567,7 @@ private struct YouRow: View {
     }
 
     @ViewBuilder private var rewindButton: some View {
-        if let rewind { Button("Rewind…", systemImage: "arrow.uturn.backward", action: rewind) }
+        if let rewind { Button("Rewind…", menu: .rewind) { rewind() } }
     }
 }
 
@@ -577,13 +576,23 @@ private struct StepsRow: View {
     let steps: [Step]
     @State private var open = false
 
+    /// The first thing it counts, by the words `rows.rs` on the PC begins with: a row says no kind.
+    private var icon: IconName {
+        let kinds: [(String, IconName)] = [
+            ("Read ", .file), ("Edited ", .edit), ("Searched ", .find), ("Looked at ", .web), ("Posted ", .dot),
+            ("Changed ", .edit), ("Used the browser", .web), ("Used ", title.contains("MCP tool") ? .plug : .tool),
+            ("Messaged ", .send), ("Started ", .agents), ("Updated the plan", .check), ("Thought", .bulb), ("Thinking", .bulb),
+        ]
+        return kinds.first { title.hasPrefix($0.0) }?.1 ?? .terminal
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button { withAnimation(.glide) { open.toggle() } } label: {
                 HStack(spacing: 9) {
-                    Image(systemName: "terminal").type(13).frame(width: 17)
+                    Icon(icon, size: 17)
                     Text(title).lineLimit(2).multilineTextAlignment(.leading)
-                    Image(systemName: "chevron.right").type(11, .semibold)
+                    Icon(.chevron, size: 16)
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
                 .frame(minHeight: 28)
