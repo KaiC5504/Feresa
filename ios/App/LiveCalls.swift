@@ -6,6 +6,8 @@ extension Model {
     /// Looks at one of a session's places.
     func turn(to place: Look) {
         LiveLook.now = place
+        // Another place's last content would show for a moment as if it were how it is now.
+        if case .terminal = place { (pages, pagePicture) = (nil, nil) } else { terminals = nil }
         look(at: place)
     }
 

@@ -8,6 +8,46 @@ final class RulesCheck: XCTestCase {
         XCTAssertEqual(Keys.arrow(.left, ctrl: true), "\u{1b}[1;5D")
     }
 
+    @MainActor
+    func testNothingFollowsWhatFailed() async {
+        var sent: [String] = []
+        let line = OneByOne<String> { _, _ in nil } send: { text in
+            await Task.yield()
+            sent.append(text)
+            return text != "bad"
+        }
+        for text in ["one", "bad", "then", "\r"] { line.add(text) }
+        for _ in 0..<200 where sent.count < 2 { await Task.yield() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(sent, ["one", "bad"])
+        line.add("again")
+        for _ in 0..<200 where sent.count < 3 { await Task.yield() }
+        XCTAssertEqual(sent.last, "again")
+    }
+
+    func testThePictureGoesAheadUntilThePageDoes() {
+        var drag = PageDrag()
+        drag.move(-30, height: 700)
+        drag.move(-20, height: 700)
+        XCTAssertEqual(drag.ahead, -50)
+        drag.heard(-30)
+        drag.picture()
+        XCTAssertEqual(drag.ahead, -20, "what the PC has yet to hear is not in its picture")
+        drag.heard(-20)
+        XCTAssert(drag.isHeard)
+        drag.picture()
+        XCTAssertEqual(drag.ahead, 0)
+
+        // At the page's end no picture comes, and the next pull shows nothing that would only go back.
+        drag.move(-40, height: 700)
+        drag.heard(-40)
+        drag.settle()
+        drag.move(-40, height: 700)
+        XCTAssertEqual(drag.ahead, 0)
+        drag.move(15, height: 700)
+        XCTAssertEqual(drag.ahead, 15)
+    }
+
     func testPastes() {
         XCTAssertEqual(Keys.parts("one\ntwo\r\nthree"), ["one\rtwo\rthree"])
         XCTAssertEqual(Keys.parts("aa\u{e9}\u{e9}b", most: 4), ["aa\u{e9}", "\u{e9}b"])
@@ -67,6 +107,7 @@ final class RulesCheck: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
             sent.append(text)
             if text.hasSuffix("z") { done.fulfill() }
+            return true
         }
         for letter in "abc|dz" { line.add(String(letter)) }
         await fulfillment(of: [done], timeout: 5)

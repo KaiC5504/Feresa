@@ -14,6 +14,8 @@ struct TypingKind: Equatable {
 struct DirectTyping: UIViewRepresentable {
     let kind: TypingKind
     @Binding var active: Bool
+    /// Another number starts the typing anew, as the cursor went elsewhere.
+    var turn = 0
     let typed: (String) -> Void
     let delete: () -> Void
     let enter: () -> Void
@@ -23,7 +25,7 @@ struct DirectTyping: UIViewRepresentable {
     func updateUIView(_ field: Field, context: Context) {
         (field.typed, field.remove, field.enter) = (typed, delete, enter)
         field.closed = { active = false }
-        field.take(kind)
+        field.take(kind, turn: turn)
         // UIKit takes no change of the keyboard while SwiftUI draws.
         Task { field.show(active) }
     }
@@ -34,6 +36,7 @@ struct DirectTyping: UIViewRepresentable {
         var enter: () -> Void = {}
         var closed: () -> Void = {}
         private var kind: TypingKind?
+        private var turn = 0
         /// What of the text has been passed on.
         private var passed = ""
 
@@ -53,7 +56,11 @@ struct DirectTyping: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func take(_ new: TypingKind) {
+        func take(_ new: TypingKind, turn: Int) {
+            if turn != self.turn {
+                self.turn = turn
+                start()
+            }
             guard new != kind else { return }
             kind = new
             keyboardType = new.keyboard

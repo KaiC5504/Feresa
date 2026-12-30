@@ -15,7 +15,10 @@ final class DemoLive {
     private var field: PageField?
     private var made = 0
     private var looks = 0
+    private var covered = false
     private var acts: [String] = []
+    /// The terminals that do not show.
+    private var hidden: [String: TerminalPage] = [:]
     private weak var told: UILabel?
     /// `-Terminals none`, `-Pages none|closed`, `-Lines 500`.
     private let settings = UserDefaults.standard
@@ -50,7 +53,8 @@ final class DemoLive {
                 model.terminals = view
             }
             if let terminal, terminal != model.terminals?.shown?.terminalId {
-                model.terminals?.shown = TerminalPage(
+                if let old = model.terminals?.shown { hidden[old.terminalId] = old }
+                model.terminals?.shown = hidden[terminal] ?? TerminalPage(
                     terminalId: terminal, folder: "D:\\Work\\lighthouse", commands: [], screen: nil)
             }
         case .page(_, let page, let width, let height, let scale):
@@ -68,6 +72,14 @@ final class DemoLive {
             }
             if let page { model.pages?.pages?.shown = page }
             draw(model)
+            // `-Cover 1` has another page come over the browser, as one that answers a question does.
+            if settings.bool(forKey: "Cover"), !covered {
+                covered = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    model.path.append(.newSession)
+                }
+            }
         }
     }
 
@@ -85,6 +97,7 @@ final class DemoLive {
     }
 
     func type(_ data: String, _ model: Model) -> String? {
+        if data.contains("unplugged") { return "Studio can't be reached right now." }
         tell("keys " + data.unicodeScalars.map { $0.value < 32 || $0.value == 127 ? "<\($0.value)>" : String($0) }.joined())
         guard var page = model.terminals?.shown, page.screen == nil else { return nil }
         let now = Int64(Date.now.timeIntervalSince1970 * 1000)

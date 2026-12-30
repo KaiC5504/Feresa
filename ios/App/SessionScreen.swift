@@ -47,7 +47,8 @@ struct SessionScreen: View {
         }
         .overlay {
             PlaceBar(
-                items: Self.items, current: place, folded: folded, unfold: { move { folded = false } }, pick: pick
+                items: Self.items, current: place, folded: folded, overPage: place == .browser,
+                unfold: { move { folded = false } }, pick: pick
             )
             .padding(.horizontal, 16)
             .padding(.bottom, outer.edge)
@@ -59,8 +60,8 @@ struct SessionScreen: View {
         .environment(\.bar, Bar(folded: folded, covered: typing, edge: outer.edge))
         .swipesBack()
         .sheet(isPresented: $sheet) { ChatSheet(thread: thread) }
-        // It would stand over the cover.
-        .onChange(of: model.lock.covers) { _, covers in if covers { sheet = false } }
+        // It would stand over the cover, and over what waits.
+        .onChange(of: model.lock.covers || model.asking != nil) { _, covered in if covered { sheet = false } }
         // The browser's address stands beside the round button from the start.
         .onChange(of: place, initial: true) { _, now in folded = now == .browser }
         .knowsKeyboard($typing)

@@ -27,14 +27,18 @@ extension View {
 
 extension View {
     /// Copied whole with a press and hold.
-    func copies(_ text: String, radius: CGFloat = 12) -> some View { copies(text, radius: radius) { EmptyView() } }
+    func copies(_ text: @autoclosure @escaping () -> String, radius: CGFloat = 12) -> some View {
+        copies(text(), radius: radius) { EmptyView() }
+    }
 
     /// With more that can be done with it below Copy.
-    func copies(_ text: String, radius: CGFloat = 12, @ViewBuilder more: () -> some View) -> some View {
+    func copies(
+        _ text: @autoclosure @escaping () -> String, radius: CGFloat = 12, @ViewBuilder more: () -> some View
+    ) -> some View {
         let more = more()
         return contentShape(.contextMenuPreview, .rect(cornerRadius: radius, style: .continuous))
             .contextMenu {
-                Button("Copy", menu: .copy) { UIPasteboard.general.string = text }
+                Button("Copy", menu: .copy) { UIPasteboard.general.string = text() }
                 more
             }
     }

@@ -22,9 +22,10 @@ private nonisolated struct Drawn: Sendable {
     @concurrent static func read(_ data: Data) async -> Drawn? {
         guard let image = UIImage(data: data)?.preparingForDisplay(), let whole = image.cgImage else { return nil }
         let line = max(whole.height / 200, 1)
+        // Its margin at the left, as what stands in the middle says little of the page.
         func colour(_ y: Int) -> UIColor {
             var pixel = [UInt8](repeating: 0, count: 4)
-            let strip = whole.cropping(to: CGRect(x: 0, y: y, width: whole.width, height: line))
+            let strip = whole.cropping(to: CGRect(x: 0, y: y, width: line, height: line))
             pixel.withUnsafeMutableBytes { bytes in
                 let context = CGContext(
                     data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
@@ -44,8 +45,8 @@ private nonisolated struct Drawn: Sendable {
     private(set) var photo: PagePhoto?
     /// Why the last touch did nothing.
     var trouble: String?
-    /// Told how far the PC has scrolled.
-    @ObservationIgnored var scrolled: (CGFloat) -> Void = { _ in }
+    /// Told how far the PC has scrolled the page that shows, or nil when it did not.
+    @ObservationIgnored var scrolled: (CGFloat?) -> Void = { _ in }
     /// The last picture of each page, for turning back to it.
     @ObservationIgnored private var kept: [String: PagePhoto] = [:]
     @ObservationIgnored private var next: PagePicture?
@@ -63,9 +64,12 @@ private nonisolated struct Drawn: Sendable {
         guard acts == nil else { return }
         acts = OneByOne(join: Self.join) { [weak self] sent in
             let trouble = await model.use(sent.page, of: thread, sent.act)
-            guard let self else { return }
-            if case .scroll(_, _, _, let dy) = sent.act { scrolled(CGFloat(dy)) }
+            guard let self else { return false }
+            if sent.page == page {
+                if trouble != nil { scrolled(nil) } else if case .scroll(_, _, _, let dy) = sent.act { scrolled(CGFloat(dy)) }
+            }
             if self.trouble != trouble { self.trouble = trouble }
+            return trouble == nil
         }
     }
 

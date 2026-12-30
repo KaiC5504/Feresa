@@ -23,6 +23,7 @@ struct BrowserPlace: View {
     @State private var opening = false
     @State private var trouble: String?
     @State private var nudged = 0
+    @State private var taps = 0
 
     private struct Spot: Equatable {
         let page: String?
@@ -43,6 +44,17 @@ struct BrowserPlace: View {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { if !editing { room = $0 } }
                 .padding(.bottom, below)
                 .background(alignment: .bottomLeading) { pageTyping }
+            // The clock is white whatever the page.
+            GeometryReader { room in
+                LinearGradient(
+                    stops: [.init(color: .black.opacity(0.6), location: 0), .init(color: .black.opacity(0.5), location: 0.7), .init(color: .clear, location: 1)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(height: room.safeAreaInsets.top)
+                .offset(y: -room.safeAreaInsets.top)
+            }
+            .opacity(tab == nil || closed ? 0 : 1)
+            .allowsHitTesting(false)
             VStack(spacing: 8) {
                 if let tab, tab.claude != nil, !closed {
                     ClaudeHere(tab: tab, nudged: nudged, away: away) { act(tab.taken ? .giveBack : .takeOver) }
@@ -59,7 +71,13 @@ struct BrowserPlace: View {
         }
         .task(id: Spot(page: chosen, room: room)) { await look() }
         .onAppear { live.start(model, thread: thread) }
-        .onDisappear { model.turnAway(from: thread, terminals: false) }
+        .onDisappear {
+            // Asked for again on the way back from what covers it.
+            looked = nil
+            model.turnAway(from: thread, terminals: false)
+        }
+        // It would stand over the cover, and over what waits.
+        .onChange(of: model.lock.covers || model.asking != nil) { _, covered in if covered { list = false } }
         .onChange(of: model.pagePicture, initial: true) { _, new in live.take(new) }
         .onChange(of: tab?.id, initial: true) { _, id in
             live.turn(to: id)
@@ -132,19 +150,14 @@ struct BrowserPlace: View {
         }
         .opacity(tab == nil || tab?.trouble != nil || closed ? 0 : away ? 0.5 : 1)
         .background(Color.page)
-        // The clock is white whatever the page.
-        .overlay(alignment: .top) {
-            LinearGradient(colors: [.black.opacity(0.62), .black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 76)
-                .opacity(tab == nil || closed ? 0 : 1)
-        }
         .ignoresSafeArea()
         .animation(.easeOut(duration: 0.2), value: live.photo?.top)
     }
 
     private var below: CGFloat {
-        guard !closed, view?.pages != nil else { return bar.room }
-        // The same with the bar unfolded over it, as the page would otherwise be laid out anew.
+        guard !closed else { return bar.room }
+        // The same with the bar unfolded over it and before the PC has answered, as the page would otherwise be laid
+        // out anew.
         return bar.covered ? Bar.button + 16 : Bar.button + 8 + bar.edge
     }
 
@@ -172,13 +185,16 @@ struct BrowserPlace: View {
         guard let tab, !away else { return }
         if barFolded == false { withAnimation(still ? nil : .glide) { barFolded = true } }
         // Put away by hand, the keyboard comes back with a tap on the field, which the page does not tell of again.
-        if case .tap = act, tab.field != nil { typing = true }
+        if case .tap = act {
+            taps += 1
+            if tab.field != nil { typing = true }
+        }
         live.send(act, to: tab.id)
     }
 
     private var pageTyping: some View {
         DirectTyping(
-            kind: TypingKind(tab?.field), active: $typing, typed: { act(.type(text: $0)) },
+            kind: TypingKind(tab?.field), active: $typing, turn: taps, typed: { act(.type(text: $0)) },
             delete: { act(.press(key: .backspace)) }, enter: { act(.press(key: .enter)) }
         )
         .frame(width: 1, height: 1)
@@ -206,7 +222,7 @@ struct BrowserPlace: View {
                         .frame(width: 24, height: 24)
                         .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.text1, lineWidth: 2) }
                         .frame(width: Bar.button, height: Bar.button)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .overPage(.circle)
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
@@ -224,7 +240,7 @@ struct BrowserPlace: View {
             Icon(icon, size: 22)
                 .foregroundStyle(Color.text1)
                 .frame(width: Bar.button, height: Bar.button)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .overPage(.circle)
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
@@ -269,7 +285,7 @@ struct BrowserPlace: View {
         }
         .padding(.leading, 20)
         .padding(.trailing, 6)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .overPage(.capsule)
     }
 
     private func edit(new: Bool) {
@@ -303,8 +319,15 @@ struct BrowserPlace: View {
 
     /// What the terminal's "Open page" asked for, which may be open already.
     private func openAsked() {
-        guard !closed, let url = LiveLook.toOpen.removeValue(forKey: thread) else { return }
+        guard let url = LiveLook.toOpen.removeValue(forKey: thread), !closed else { return }
         if let there = tabs.first(where: { Address.same($0.url, url) }) { chosen = there.id } else { open(url) }
+    }
+}
+
+extension View {
+    /// Glass that is as easy to read over a white page as over a dark one.
+    func overPage(_ shape: some Shape) -> some View {
+        background(Color.composer.opacity(0.78), in: shape).glassEffect(.regular.interactive(), in: shape)
     }
 }
 
@@ -356,9 +379,7 @@ private struct ClaudeHere: View {
         }
         .padding(.leading, 14)
         .frame(minHeight: 44)
-        // Over a white page as over a dark one.
-        .background(Color.page.opacity(0.72), in: .capsule)
-        .glassEffect(.regular, in: .capsule)
+        .overPage(.capsule)
         .padding(.horizontal, 16)
         .phaseAnimator([0, -7, 6, -3, 0] as [CGFloat], trigger: nudged) { pill, x in
             pill.offset(x: still ? 0 : x).opacity(still && x != 0 ? 0.7 : 1)

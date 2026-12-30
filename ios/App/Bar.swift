@@ -35,13 +35,15 @@ struct PlaceBar<ID: Hashable>: View {
     let items: [BarItem<ID>]
     let current: ID
     var folded = false
+    /// Over a web page, which can be white.
+    var overPage = false
     var unfold: () -> Void = {}
     let pick: (ID) -> Void
 
     var body: some View {
         GeometryReader { room in
             let at = items.firstIndex { $0.id == current } ?? 0
-            let each = (room.size.width - 8) / CGFloat(max(items.count, 1))
+            let each = max(room.size.width - 8, 0) / CGFloat(max(items.count, 1))
             HStack(spacing: 0) {
                 ForEach(items) { item in
                     BarButton(item: item, on: item.id == current, folded: folded) { pick(item.id) }.frame(width: each)
@@ -60,6 +62,7 @@ struct PlaceBar<ID: Hashable>: View {
             .clipShape(.capsule)
             .accessibilityHidden(folded)
             .allowsHitTesting(!folded)
+            .background(Color.composer.opacity(overPage ? 0.78 : 0), in: .capsule)
             .glassEffect(.regular.interactive(), in: .capsule)
             .overlay {
                 if folded {

@@ -44,9 +44,9 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     private var zoom: CGFloat = 1
     /// How far the enlarged picture is pushed out at its top left.
     private var offset = CGPoint.zero
-    /// How far the page went under the finger beyond what the picture shows, and what of it the PC has yet to hear.
-    private var ahead: CGFloat = 0
-    private var unheard: CGFloat = 0
+    private var drag = PageDrag()
+    /// The touch only stopped the page.
+    private var caught = false
     private var settle: Task<Void, Never>?
     private var last = CGPoint.zero
     private var sideways = false
@@ -104,12 +104,11 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         guard photo?.number != shown?.number else { return }
         if photo?.page != shown?.page {
             glide.stop()
-            (zoom, offset, unheard) = (1, .zero, 0)
+            (zoom, offset, drag) = (1, .zero, PageDrag())
         }
         shown = photo
         picture.image = photo?.image
-        // The rest of what was dragged is in a later picture.
-        ahead = unheard
+        drag.picture()
         place()
     }
 
@@ -118,13 +117,13 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         let size = CGSize(width: shown.size.width * fit, height: shown.size.height * fit)
         offset.x = min(max(offset.x, 0), max(size.width * zoom - bounds.width, 0))
         offset.y = min(max(offset.y, 0), max(size.height * zoom - bounds.height, 0))
-        backgroundColor = ahead > 0 ? shown.top : shown.bottom
+        backgroundColor = drag.ahead > 0 ? shown.top : shown.bottom
         content.transform = .identity
         content.bounds.size = size
         content.center = CGPoint(x: -offset.x, y: -offset.y)
         content.transform = CGAffineTransform(scaleX: zoom, y: zoom)
         picture.bounds.size = size
-        picture.center = CGPoint(x: 0, y: ahead * fit)
+        picture.center = CGPoint(x: 0, y: drag.ahead * fit)
     }
 
     private func onPage(_ at: CGPoint) -> CGPoint {
@@ -134,12 +133,13 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     // MARK: Touches
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-        guard shown != nil else { return }
+        guard shown != nil, !caught else { return }
         if blocked { return nudge() }
         let at = gesture.location(in: self)
         ripple(at: at)
         let point = onPage(at)
-        act(.tap(x: Float(point.x), y: Float(point.y - ahead)))
+        // Not where the picture has it: all that was dragged is scrolled before the touch gets there.
+        act(.tap(x: Float(point.x), y: Float(point.y)))
     }
 
     private func ripple(at point: CGPoint) {
@@ -160,6 +160,7 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        caught = glide.isOn
         glide.stop()
         super.touchesBegan(touches, with: event)
     }
@@ -200,35 +201,43 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         if sideways { left.y = 0 } else { left.x = 0 }
         if !blocked, left != .zero {
             let (dx, dy) = (left.x / fit / zoom, left.y / fit / zoom)
-            ahead = min(max(ahead + dy, -shown.size.height), shown.size.height)
-            unheard += dy
+            drag.move(dy, height: shown.size.height)
             let point = onPage(at)
             act(.scroll(x: Float(point.x), y: Float(point.y), dx: Float(dx), dy: Float(dy)))
         }
         place()
     }
 
-    /// The PC has scrolled by this much. At the end of a page nothing moves and no picture comes, so ours goes back.
-    func confirm(_ dy: CGFloat) {
-        unheard -= dy
-        if abs(unheard) < 0.5 { unheard = 0 }
+    /// The PC has scrolled by this much, or nil where it did not hear of the rest. At the end of a page nothing moves
+    /// and no picture comes, so ours goes back.
+    func confirm(_ dy: CGFloat?) {
+        if let dy {
+            drag.heard(dy)
+        } else {
+            drag = PageDrag()
+            place()
+        }
         settle?.cancel()
         settle = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(600))
-            guard let self, !Task.isCancelled, unheard == 0, ahead != 0 else { return }
-            ahead = 0
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled, drag.isHeard, drag.ahead != 0 else { return }
+            drag.settle()
             UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.place() }
         }
     }
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        if gesture.state == .ended, zoom < 1.05 {
+            zoom = 1
+            return place()
+        }
         guard gesture.state == .changed, shown != nil else { return }
         glide.stop()
         let next = min(max(zoom * gesture.scale, 1), 4)
         gesture.scale = 1
         let at = gesture.location(in: self)
         offset = CGPoint(x: (offset.x + at.x) * next / zoom - at.x, y: (offset.y + at.y) * next / zoom - at.y)
-        zoom = next < 1.02 ? 1 : next
+        zoom = next
         place()
     }
 
@@ -269,6 +278,7 @@ private final class Glide: NSObject {
     var moved: (CGPoint) -> Void = { _ in }
     private var speed = CGPoint.zero
     private var link: CADisplayLink?
+    var isOn: Bool { link != nil }
 
     func start(_ speed: CGPoint) {
         guard max(abs(speed.x), abs(speed.y)) > 60 else { return }

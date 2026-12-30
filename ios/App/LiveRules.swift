@@ -121,6 +121,9 @@ nonisolated enum Output {
         return 0
     }
 
+    /// Letters of a line, near enough for a very long one.
+    static func length(_ text: String) -> Int { text.utf8.count > 4_000 ? text.utf8.count : text.count }
+
     /// How long a command took, or runs already.
     static func time(_ ms: Int64) -> String {
         let seconds = max(ms, 0) / 1000
@@ -160,14 +163,47 @@ nonisolated enum Output {
     }
 }
 
-/// Sends one thing at a time, in the order they came, and joins what comes meanwhile.
+/// How far a page went under the finger beyond what its picture shows, in points of the page.
+nonisolated struct PageDrag: Equatable {
+    private(set) var ahead: Double = 0
+    /// What of it the PC has yet to hear.
+    private var unheard: Double = 0
+    /// Which way the page went no further.
+    private var end = 0.0
+
+    var isHeard: Bool { unheard == 0 }
+
+    mutating func move(_ dy: Double, height: Double) {
+        unheard += dy
+        // It would only come back again.
+        if dy * end > 0 { return }
+        ahead = min(max(ahead + dy, -height), height)
+    }
+
+    mutating func heard(_ dy: Double) {
+        unheard -= dy
+        if abs(unheard) < 0.5 { unheard = 0 }
+    }
+
+    /// The rest of what was dragged is in a later picture.
+    mutating func picture() { (ahead, end) = (unheard, 0) }
+
+    /// The PC heard all of it and no other picture came, so the page is at its end.
+    mutating func settle() {
+        guard ahead != 0 else { return }
+        (end, ahead) = (ahead > 0 ? 1 : -1, 0)
+    }
+}
+
+/// Sends one thing at a time, in the order they came, and joins what comes meanwhile. What waits behind one that
+/// failed is dropped, as it would arrive with a hole before it.
 @MainActor final class OneByOne<Thing> {
     private var waiting: [Thing] = []
     private var sending = false
     private let join: @MainActor (Thing, Thing) -> Thing?
-    private let send: @MainActor (Thing) async -> Void
+    private let send: @MainActor (Thing) async -> Bool
 
-    init(join: @escaping @MainActor (Thing, Thing) -> Thing?, send: @escaping @MainActor (Thing) async -> Void) {
+    init(join: @escaping @MainActor (Thing, Thing) -> Thing?, send: @escaping @MainActor (Thing) async -> Bool) {
         (self.join, self.send) = (join, send)
     }
 
@@ -180,7 +216,7 @@ nonisolated enum Output {
         guard !sending else { return }
         sending = true
         Task {
-            while !waiting.isEmpty { await send(waiting.removeFirst()) }
+            while !waiting.isEmpty { if await !send(waiting.removeFirst()) { waiting = [] } }
             sending = false
         }
     }

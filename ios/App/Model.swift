@@ -20,6 +20,8 @@ import UserNotifications
     var drafts: [String: Draft] = [:]
     /// Written but not sent yet, by chat.
     var written: [String: Written] = Written.saved() { didSet { Written.save(written) } }
+    /// Commands typed but not sent yet, by terminal.
+    var commands: [String: String] = [:]
     var startDraft = StartDraft.saved() { didSet { startDraft.save() } }
     /// What a new session can start with on each device, as it last said.
     var startOptions: [String: StartOptions] = [:]
@@ -183,6 +185,7 @@ import UserNotifications
         refusals = [:]
         drafts = [:]
         written = [:]
+        commands = [:]
         startDraft = StartDraft()
         startOptions = [:]
         waiting = [:]

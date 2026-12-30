@@ -11,7 +11,8 @@ struct TerminalPlace: View {
     @ScaledMetric(relativeTo: .body) private var scale = 1.0
     /// The terminal picked here; until then the one used last.
     @State private var chosen: String?
-    @State private var text = ""
+    /// Never kept anywhere else.
+    @State private var password = ""
     @State private var typing = false
     @State private var ctrl = false
     @State private var atEnd = true
@@ -30,6 +31,8 @@ struct TerminalPlace: View {
     private struct Typed {
         let terminal: String
         var data: String
+        /// The command it sends, to be put back when that fails.
+        var command: String?
     }
 
     private var view: TerminalsView? { model.terminals.flatMap { $0.threadId == thread ? $0 : nil } }
@@ -69,16 +72,25 @@ struct TerminalPlace: View {
         }
         .background(Color.page.ignoresSafeArea())
         .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0 }
+        // They would stand over the cover, and over what waits.
+        .onChange(of: model.lock.covers || model.asking != nil) { _, covered in if covered { (output, ending) = (nil, nil) } }
+        // From here on another one used on the PC does not take its place.
+        .onChange(of: page?.terminalId, initial: true) { _, id in if chosen == nil, let id { chosen = id } }
+        .onChange(of: secret) {
+            // What was typed before is a part of it, or one that is no longer asked for.
+            password = ""
+            if secret, let terminal = page?.terminalId { model.commands[terminal] = nil }
+        }
         .sheet(item: $output) { shown in
             if let command = page?.commands.first(where: { $0.number == shown.id }) { CommandOutput(command: command) }
         }
         .confirmationDialog(
-            "\(ending?.title ?? "The terminal") is still busy", isPresented: .init { ending != nil } set: { if !$0 { ending = nil } },
+            "End \(ending?.title ?? "the terminal")?", isPresented: .init { ending != nil } set: { if !$0 { ending = nil } },
             titleVisibility: .visible, presenting: ending
         ) { tab in
             Button("End it", role: .destructive) { end(tab) }
         } message: { _ in
-            Text(running.map { "\($0.text) stops with it." } ?? "What runs in it stops too.")
+            Text(page?.terminalId == ending?.id ? running.map { "\($0.text) stops with it." } ?? "What runs in it stops too." : "What runs in it stops too.")
         }
         .task(id: chosen) { model.turn(to: .terminal(threadId: thread, terminalId: chosen)) }
         .onAppear(perform: open)
@@ -226,7 +238,8 @@ struct TerminalPlace: View {
     }
 
     private func askToEnd(_ tab: TerminalTab) {
-        if !tab.ended, running != nil || page?.screen != nil { ending = tab } else { end(tab) }
+        // Of one that has not come yet nobody knows.
+        if !tab.ended, page?.terminalId != tab.id || running != nil || page?.screen != nil { ending = tab } else { end(tab) }
     }
 
     private func end(_ tab: TerminalTab) {
@@ -298,7 +311,7 @@ struct TerminalPlace: View {
             HStack(spacing: 8) {
                 ForEach(again, id: \.self) { command in
                     Button {
-                        text = command
+                        text.wrappedValue = command
                         typing = true
                     } label: {
                         Text(command)
@@ -328,12 +341,18 @@ struct TerminalPlace: View {
         running?.lines.last.map { Output.asksForSecret([$0].plain) } ?? false
     }
 
+    private var text: Binding<String> {
+        if secret { return $password }
+        let terminal = page?.terminalId ?? ""
+        return Binding { model.commands[terminal] ?? "" } set: { model.commands[terminal] = $0.isEmpty ? nil : $0 }
+    }
+
     private var field: some View {
         // An empty answer is one too: many programs wait for Return alone.
-        let ready = !text.isEmpty || running != nil
+        let ready = !text.wrappedValue.isEmpty || running != nil
         return HStack(spacing: 8) {
             CodeField(
-                text: $text, active: $typing, prompt: secret ? "Type the password" : running == nil ? "Type a command" : "Answer it",
+                text: text, active: $typing, prompt: secret ? "Type the password" : running == nil ? "Type a command" : "Answer it",
                 kind: .init(secret: secret, enter: .send), enter: enter
             )
             .frame(height: Bar.button)
@@ -369,25 +388,32 @@ struct TerminalPlace: View {
     }
 
     private func enter() {
-        guard canType, !text.isEmpty || running != nil else { return }
-        send(text + Keys.enter)
-        text = ""
+        let command = text.wrappedValue
+        guard canType, !command.isEmpty || running != nil else { return }
+        send(command + Keys.enter, command: secret ? nil : command)
+        text.wrappedValue = ""
         place.scrollTo(edge: .bottom)
         atEnd = true
     }
 
-    private func send(_ data: String) {
+    private func send(_ data: String) { send(data, command: nil) }
+
+    private func send(_ data: String, command: String?) {
         guard let terminal = page?.terminalId else { return }
-        for part in Keys.parts(data) { line?.add(Typed(terminal: terminal, data: part)) }
+        for part in Keys.parts(data) { line?.add(Typed(terminal: terminal, data: part, command: command)) }
     }
 
     private func open() {
         guard line == nil else { return }
         line = OneByOne { one, next in
-            one.terminal == next.terminal && one.data.utf8.count + next.data.utf8.count <= 60_000 ? Typed(terminal: one.terminal, data: one.data + next.data) : nil
+            one.terminal == next.terminal && one.data.utf8.count + next.data.utf8.count <= 60_000 ? Typed(terminal: one.terminal, data: one.data + next.data, command: one.command ?? next.command) : nil
         } send: { [model, thread] typed in
             let said = await model.pass(typed.data, to: typed.terminal, of: thread)
             if said != trouble { withAnimation(.glide) { trouble = said } }
+            if said != nil, let command = typed.command, model.commands[typed.terminal] == nil {
+                model.commands[typed.terminal] = command
+            }
+            return said == nil
         }
     }
 

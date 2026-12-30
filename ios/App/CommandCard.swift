@@ -17,6 +17,37 @@ extension [TermLine] {
     }
 }
 
+extension TermLine {
+    var length: Int { runs.reduce(0) { $0 + Output.length($1.text) } }
+
+    /// Its last letters.
+    func tail(_ letters: Int) -> TermLine {
+        var left = letters
+        var kept: [TermRun] = []
+        for var run in runs.reversed() where left > 0 {
+            run.text = String(run.text.suffix(left))
+            left -= run.text.count
+            kept.insert(run, at: 0)
+        }
+        return TermLine(runs: kept)
+    }
+
+    /// In parts that can each be laid out at once.
+    var parts: [TermLine] {
+        guard length > 4_000 else { return [self] }
+        return runs.flatMap { run in
+            var (rest, parts) = (Substring(run.text), [TermLine]())
+            while !rest.isEmpty {
+                var part = run
+                part.text = String(rest.prefix(2_000))
+                rest = rest.dropFirst(2_000)
+                parts.append(TermLine(runs: [part]))
+            }
+            return parts
+        }
+    }
+}
+
 private extension TermRun {
     var words: AttributedString {
         var words = AttributedString(text)
@@ -100,13 +131,17 @@ struct CommandCard: View, Equatable {
         // What is left blank at the end says nothing.
         let end = command.lines.lastIndex { !$0.runs.allSatisfy { $0.text.allSatisfy(\.isWhitespace) } }
         let lines = command.lines[...(end ?? -1)]
-        let lengths = lines.map { $0.runs.reduce(0) { $0 + $1.text.count } }
+        let lengths = lines.map(\.length)
         return lines[Output.fold(lengths, cols: cols, most: Self.rows)...]
     }
 
     var body: some View {
         let shown = shown
-        let hidden = Int(command.cut) + shown.startIndex
+        // One line can be as long as a whole file.
+        let most = cols * Self.rows
+        let long = shown.last.map { $0.length > most } ?? false
+        let lines = long ? shown.dropLast() + shown.suffix(1).map { $0.tail(most) } : Array(shown)
+        let hidden = Int(command.cut) + shown.startIndex > 0 || long
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 CommandMark(command: command)
@@ -120,10 +155,10 @@ struct CommandCard: View, Equatable {
             .padding(.vertical, 14)
             .copies(command.text, radius: 14)
             .accessibilityElement(children: .combine)
-            if hidden > 0 {
+            if hidden {
                 Button { showAll(command.number) } label: {
                     HStack(spacing: 5) {
-                        Text("Show all \(command.length) lines")
+                        Text(command.length > 1 ? "Show all \(command.length) lines" : "Show the whole line")
                         Icon(.chevron, size: 14)
                     }
                     .type(14.5, .medium)
@@ -134,8 +169,8 @@ struct CommandCard: View, Equatable {
                 .buttonStyle(.plain)
                 .padding(.top, -10)
             }
-            if !shown.isEmpty {
-                Text(Array(shown).words)
+            if !lines.isEmpty {
+                Text(lines.words)
                     .type(14, .regular, .monospaced)
                     .lineSpacing(3)
                     .foregroundStyle(Color.text2)
@@ -172,7 +207,7 @@ struct CommandOutput: View {
                     Text("The first \(command.cut) lines are no longer kept.")
                         .type(14).foregroundStyle(Color.text3).padding(.bottom, 8)
                 }
-                ForEach(Array(command.lines.enumerated()), id: \.offset) { _, line in
+                ForEach(Array(command.lines.flatMap(\.parts).enumerated()), id: \.offset) { _, line in
                     Text(line.runs.isEmpty ? AttributedString(" ") : [line].words)
                         .type(14, .regular, .monospaced)
                         .foregroundStyle(Color.text2)

@@ -55,6 +55,37 @@ final class LiveCheck: XCTestCase {
     }
 
     @MainActor
+    func testAHalfTypedCommandStaysWithItsTerminal() throws {
+        launch("terminal")
+        let field = app.textFields["Answer it"]
+        XCTAssert(field.waitForExistence(timeout: 20), "no field")
+        field.tap()
+        app.typeText("half")
+        app.buttons["Terminal 2, harbor"].firstMatch.tap()
+        let other = app.textFields["Type a command"]
+        XCTAssert(other.waitForExistence(timeout: 5), "the other terminal did not come")
+        XCTAssertNotEqual(other.value as? String, "half", "it went to another terminal")
+        app.buttons["Terminal 1"].firstMatch.tap()
+        XCTAssert(field.waitForExistence(timeout: 5), "the first terminal did not come back")
+        XCTAssertEqual(field.value as? String, "half", "it was lost")
+        field.tap()
+        app.typeText(" unplugged\n")
+        XCTAssert(app.staticTexts["Studio can't be reached right now."].waitForExistence(timeout: 5), "nothing says it failed")
+        XCTAssertEqual(field.value as? String, "half unplugged", "what did not arrive was not put back")
+    }
+
+    @MainActor
+    func testThePageComesBackFromBehindAnother() throws {
+        launch("taken", ["-Cover", "1"])
+        XCTAssert(app.buttons["Back"].firstMatch.waitForExistence(timeout: 20), "nothing came over it")
+        sleep(1)
+        app.buttons["Back"].firstMatch.tap()
+        let page = app.images.matching(NSPredicate(format: "label BEGINSWITH %@", "The page")).firstMatch
+        XCTAssert(page.waitForExistence(timeout: 5), "the page did not come back")
+        waits("the PC was not asked again") { acts.filter { $0.hasPrefix("look") }.count == 2 }
+    }
+
+    @MainActor
     func testEveryLineCanBeSeen() throws {
         launch("terminal", ["-Lines", "500"])
         let all = app.buttons["Show all 500 lines"]
@@ -91,6 +122,7 @@ final class LiveCheck: XCTestCase {
         waits("nothing was deleted") { acts.last == "keys <127>" }
         try keep("fullscreen")
         app.descendants(matching: .any)["The terminal's screen"].firstMatch.pinch(withScale: 2, velocity: 2)
+        app.descendants(matching: .any)["The terminal's screen"].firstMatch.swipeDown()
         try keep("fullscreen-large")
     }
 
@@ -120,7 +152,7 @@ final class LiveCheck: XCTestCase {
         }
         try keep("page-typing")
         app.typeText("\n")
-        waits("Return did not arrive") { acts.last == "press enter" }
+        waits("Return did not arrive") { acts.last { !$0.hasPrefix("look") } == "press enter" }
         waits("the keyboard stayed after the field went") { app.keyboards.count == 0 }
 
         at(200, 520).press(forDuration: 0.05, thenDragTo: at(200, 220))
