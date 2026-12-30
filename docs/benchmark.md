@@ -53,7 +53,7 @@ Against the targets:
 | Agent killed, network cut: goes on by itself | both; after a kill it is the only one that does | met |
 | Every follow-up arrives, the box never locks | 3 of 3, never | met |
 
-No target covers it, but the CPU while chats stream is high too: about one core, most of it for the stars that twinkle beside working sessions (#320).
+No target covers it, but the CPU while chats stream was high too: about one core, most of it for the stars that twinkle beside working sessions. Since #320 it is 17 to 26 %, against 87 % before in the same short run (five chats streaming for 15 s, twelve stars), and 6 % with the stars standing still.
 
 ## Beside ADEMark's own table
 

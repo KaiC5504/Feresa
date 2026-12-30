@@ -1,0 +1,60 @@
+.twinkle {
+  position: absolute;
+  inset: 0;
+  animation: twinkle 2.6s infinite;
+  /* ease-in-out in 26 steps: a smooth one has the window drawn at the full rate of the monitor. */
+  animation-timing-function: linear(
+    0 0% 3.85%,
+    0.003 3.85% 7.69%,
+    0.012 7.69% 11.54%,
+    0.026 11.54% 15.38%,
+    0.048 15.38% 19.23%,
+    0.075 19.23% 23.08%,
+    0.11 23.08% 26.92%,
+    0.15 26.92% 30.77%,
+    0.197 30.77% 34.62%,
+    0.25 34.62% 38.46%,
+    0.308 38.46% 42.31%,
+    0.369 42.31% 46.15%,
+    0.434 46.15% 50%,
+    0.5 50% 53.85%,
+    0.566 53.85% 57.69%,
+    0.631 57.69% 61.54%,
+    0.692 61.54% 65.38%,
+    0.75 65.38% 69.23%,
+    0.803 69.23% 73.08%,
+    0.85 73.08% 76.92%,
+    0.89 76.92% 80.77%,
+    0.925 80.77% 84.62%,
+    0.952 84.62% 88.46%,
+    0.974 88.46% 92.31%,
+    0.988 92.31% 96.15%,
+    0.997 96.15% 100%
+  );
+}
+
+/* Half a turn behind, so the two stars of a mark twinkle one after the other. */
+.twinkle-late {
+  animation-delay: -1.3s;
+}
+
+.twinkle > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: currentColor;
+}
+
+@keyframes twinkle {
+  50% {
+    opacity: 0.55;
+    transform: scale(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .twinkle {
+    animation: none;
+  }
+}

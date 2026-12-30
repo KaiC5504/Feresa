@@ -869,3 +869,47 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(await hint('.right-panel-head button[aria-label="Hide right panel"]')).toEqual(["Hide right panel", "Ctrl+Shift+B"]);
   });
 });
+
+describe("the stars of working sessions", () => {
+  it("twinkle on the compositor alone, all in the same steps", async () => {
+    const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1.5 });
+    const page = await context.newPage();
+    // From before the page is there: Chrome writes an animation into the trace only as it starts.
+    await browser.startTracing(page, { categories: ["devtools.timeline", "blink.animations"] });
+    await page.goto(url);
+    await page.locator(".status-mark-running").first().waitFor();
+    await page.locator(".chat-row").first().waitFor();
+    await page.evaluate(async () => {
+      const fake = (window as unknown as { feresaFake: FakeConnection }).feresaFake;
+      const entries = [{ text: "Draft the filter", status: "in_progress" as const }];
+      const item = { id: "plan", at_ms: Date.now(), body: { type: "todo" as const, entries } };
+      for (const thread_id of fake.subscribed) {
+        const { seq } = await fake.request("thread.open", { thread_id });
+        fake.emit("thread.event", { thread_id, seq: seq + 1, event: { type: "upsert", item } });
+      }
+    });
+    await page.locator(".panel-step-in_progress").waitFor();
+    // Each sets out at a time of its own and falls in with the others once it runs.
+    const steps = () =>
+      page.evaluate(() =>
+        document
+          .getAnimations()
+          .filter((a) => (a as CSSAnimation).animationName === "twinkle")
+          .map((a) => (typeof a.startTime === "number" ? Math.abs(a.startTime - Math.round(a.startTime / 50) * 50) : Infinity)),
+      );
+    await expect.poll(async () => (await steps()).every((off) => off < 0.01)).toBe(true);
+    expect((await steps()).length).toBeGreaterThan(2);
+    const { traceEvents } = JSON.parse((await browser.stopTracing()).toString()) as {
+      traceEvents: { name: string; ph: string; id2?: { local?: string }; args?: { data?: { nodeName?: string; compositeFailed?: number } } }[];
+    };
+    await context.close();
+
+    const animations = traceEvents.filter((e) => e.name === "Animation");
+    const stars = new Set(
+      animations.filter((e) => e.ph === "b" && e.args?.data?.nodeName?.includes("twinkle")).map((e) => e.id2?.local),
+    );
+    expect(stars.size).toBeGreaterThan(2);
+    const failed = animations.filter((e) => stars.has(e.id2?.local) && (e.args?.data?.compositeFailed ?? 0) !== 0);
+    expect(failed, "stars Chrome could not composite").toEqual([]);
+  });
+});

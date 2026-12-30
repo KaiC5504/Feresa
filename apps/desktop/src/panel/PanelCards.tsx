@@ -17,6 +17,7 @@ import { Each, idOf } from "../ui/Each";
 import { IconButton } from "../ui/IconButton";
 import { STAR } from "../ui/PlanMark";
 import { Pulsar } from "../ui/Pulsar";
+import { Twinkle } from "../ui/Twinkle";
 import { createPrograms } from "./programsStore";
 import { backgroundPrograms, codeOf, ENDED_SHOWN_MS, elapsed, helperName, NO_NAME, programName, runningTasks } from "./running";
 import "./panel.css";
@@ -117,11 +118,11 @@ function StepRow(props: { step: Step; next?: Step }) {
         <g transform={`translate(${props.step.x} 15)`}>
           <circle r="7" class="panel-step-halo" />
           <circle r="1.8" class="panel-step-dot" />
-          <g class="panel-step-star">
-            <path d={STAR} transform="translate(-8 -8)" />
-          </g>
         </g>
       </svg>
+      <span class="panel-step-star" style={{ left: `${props.step.x - 8}px` }}>
+        <Twinkle d={STAR} />
+      </span>
       {props.step.entry.text}
     </li>
   );

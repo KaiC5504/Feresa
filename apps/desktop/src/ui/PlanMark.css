@@ -1,7 +1,16 @@
 .plan-mark {
+  position: relative;
+  display: inline-block;
   flex: none;
   width: 16px;
   height: 16px;
+  color: var(--accent-text);
+}
+
+.plan-mark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
   overflow: visible;
 }
 
@@ -15,30 +24,10 @@
   stroke: var(--accent-text);
 }
 
-.plan-mark-star {
-  fill: var(--accent-text);
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: plan-mark-twinkle 2.6s ease-in-out infinite;
-}
-
 .plan-mark-fill {
   fill: var(--done);
 }
 
 .plan-mark-cut {
   fill: var(--tab-on-text);
-}
-
-@keyframes plan-mark-twinkle {
-  50% {
-    opacity: 0.55;
-    transform: scale(0.8);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .plan-mark-star {
-    animation: none;
-  }
 }

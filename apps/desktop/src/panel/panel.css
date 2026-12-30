@@ -86,22 +86,24 @@
 }
 
 .panel-step-star {
-  fill: var(--text);
+  position: absolute;
+  top: 7px;
+  width: 16px;
+  height: 16px;
+  color: var(--text);
   transform: scale(1.05);
   transition:
     transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
-    fill 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    color 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .panel-step-in_progress .panel-step-star {
-  fill: var(--accent-text);
+  color: var(--accent-text);
   transform: scale(1.75);
 }
 
-.panel-step-in_progress .panel-step-star path {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: panel-step-twinkle 2.6s ease-in-out infinite;
+.panel-step:not(.panel-step-in_progress) .twinkle {
+  animation: none;
 }
 
 .panel-step-pending .panel-step-star {
@@ -112,21 +114,10 @@
   opacity: 0;
 }
 
-@keyframes panel-step-twinkle {
-  50% {
-    opacity: 0.55;
-    scale: 0.8;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .panel-step-line line,
   .panel-step-star {
     transition: none;
-  }
-
-  .panel-step-in_progress .panel-step-star path {
-    animation: none;
   }
 }
 
