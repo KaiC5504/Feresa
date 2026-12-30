@@ -21,8 +21,29 @@ pub(crate) struct Taken {
     pub number: Option<u32>,
     /// The branch that stands for the number.
     pub branch: Option<String>,
-    /// It lands in the repository, and is not only printed.
+    /// It lands in a repository, and is not only printed.
     pub here: bool,
+    /// That one is new.
+    pub clones: bool,
+}
+
+/// What a command does with the commits it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum By {
+    /// Only moves HEAD there.
+    Moving,
+    /// Puts the files of them in the folder.
+    Taking,
+    Printing,
+}
+
+/// A word that may name commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Named {
+    /// As in `Taken`.
+    pub folder: Option<String>,
+    pub name: String,
+    pub by: By,
 }
 
 /// What the commands do with others' code.
@@ -35,6 +56,11 @@ pub(crate) struct Code {
     pub updates_forks: Cell<bool>,
     /// Patches are applied, so that what was only printed lands too.
     pub applies: Cell<bool>,
+    pub named: RefCell<Vec<Named>>,
+    /// A `git pull` that names no branch.
+    pub pulls: Cell<bool>,
+    /// Other files can be in the folder after it.
+    pub moves: Cell<bool>,
     pub runs: Cell<Runs>,
 }
 
@@ -141,8 +167,11 @@ impl Reader<'_> {
     /// Looks at one program with its arguments; the ones inside it are looked at by themselves.
     pub(super) fn looks_at(&self, first: &Word, program: &str, rest: &[Word], fed: &[String]) {
         let code = &self.protected.code;
-        code.runs
-            .set(code.runs.get().max(self.runs(first, program, rest)));
+        let runs = self.runs(first, program, rest);
+        code.runs.set(code.runs.get().max(runs));
+        if runs == Runs::Hooks {
+            code.moves.set(true);
+        }
         match program {
             "gh" if rest.first().is_some_and(|word| word.text == "co") => {
                 // GitHub CLI's own short form of it.
@@ -312,6 +341,7 @@ impl Reader<'_> {
             return;
         };
         let code = &self.protected.code;
+        self.git_names(&folder, sub, rest, fed);
         match sub {
             "fetch" | "pull" => code.updates.set(true),
             "remote" | "clone" | "config" => {}
@@ -356,10 +386,44 @@ impl Reader<'_> {
                 &folder,
                 Taken {
                     repo,
+                    clones: sub == "clone",
                     here: true,
                     ..Taken::default()
                 },
             );
+        }
+    }
+
+    fn git_names(&self, folder: &str, sub: &str, rest: &[Word], fed: &[String]) {
+        let of_files = rest.iter().any(|word| word.text == "--");
+        let by = match sub {
+            "checkout" | "switch" | "worktree" if !of_files => By::Moving,
+            "checkout" | "merge" | "pull" | "rebase" | "cherry-pick" | "reset" | "restore"
+            | "read-tree" | "archive" => By::Taking,
+            "diff" | "show" | "format-patch" => By::Printing,
+            _ => return,
+        };
+        let names = rest.iter().take_while(|word| word.text != "--").cloned();
+        let values = self.values(&names.collect::<Vec<_>>(), fed);
+        let names = values
+            .iter()
+            .map(|value| value.strip_prefix("--source=").unwrap_or(value))
+            .filter(|value| !value.starts_with('-') && !value.contains([UNKNOWN, '$']))
+            .flat_map(|value| value.split(".."))
+            .map(|name| name.trim_start_matches(['.', '^']))
+            .filter(|name| !name.is_empty());
+        let folder = self.elsewhere(folder);
+        let code = &self.protected.code;
+        let mut named = code.named.borrow_mut();
+        let before = named.len();
+        named.extend(names.map(|name| Named {
+            folder: folder.clone(),
+            name: name.to_owned(),
+            by,
+        }));
+        // The first word of it is the remote.
+        if sub == "pull" && named.len() < before + 2 {
+            code.pulls.set(true);
         }
     }
 
@@ -419,6 +483,7 @@ impl Reader<'_> {
                             self.cwd(),
                             Taken {
                                 repo,
+                                clones: true,
                                 here: true,
                                 ..Taken::default()
                             },
@@ -491,7 +556,7 @@ fn pull_ref(text: &str) -> Option<Option<u32>> {
 }
 
 /// `owner/repo` in small letters of an address of a repository on GitHub.
-fn repo_at(address: &str) -> Option<String> {
+pub(crate) fn repo_at(address: &str) -> Option<String> {
     let address = address.to_lowercase();
     let (_, path) = address.split_once("github.com")?;
     let mut parts = path.trim_start_matches([':', '/']).split('/');

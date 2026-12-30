@@ -240,6 +240,17 @@ impl Agent {
             .await;
     }
 
+    /// The same for one that the owner is asked about first; returns why.
+    pub async fn shell_held(&mut self, command: &str, work: impl FnOnce()) -> String {
+        let (call, answer) = self.begin(command).await;
+        let HookAnswer::Ask(why) = answer else {
+            panic!("{command}: {answer:?}");
+        };
+        work();
+        self.ran(&call, command).await;
+        why
+    }
+
     /// Runs a command, with `work` in its place.
     pub async fn shell(&mut self, command: &str, work: impl FnOnce()) {
         let (call, answer) = self.begin(command).await;

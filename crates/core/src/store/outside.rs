@@ -113,7 +113,8 @@ pub fn take_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result
                    (session_id, repo, number, author, head, files, here, allowed)
                SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM sessions WHERE id = ?1
                ON CONFLICT (session_id, repo, number) DO UPDATE SET
-                   allowed = allowed AND head = excluded.head AND head <> '',
+                   allowed = excluded.allowed
+                       OR (allowed AND head = excluded.head AND head <> ''),
                    author = excluded.author,
                    head = excluded.head,
                    files = excluded.files,
@@ -160,14 +161,143 @@ pub fn waiting_code(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>
     Ok(code)
 }
 
-/// What was only printed is in the files now.
-pub fn code_lands(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
-    let sql = "UPDATE outside_code SET here = 1 WHERE session_id = ?1";
-    exec(db, sql, [&id.0])
+/// Who brought a commit that the project's default branch does not have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Whose {
+    pub repo: String,
+    /// 0 for one that came with no pull request.
+    pub number: u32,
+    /// Empty when GitHub could not say.
+    pub author: String,
 }
 
+/// `None` marks a commit as the owner's, which it stays. A pull request tells better than a branch
+/// whose code it is, and the first one that brought it stays.
+pub fn keep_commits(db: &Connection, commits: &[(String, Option<Whose>)]) -> anyhow::Result<()> {
+    let sql = "INSERT INTO outside_commits (id, repo, number, author) VALUES (?1, ?2, ?3, ?4)
+               ON CONFLICT (id) DO UPDATE SET
+                   repo = excluded.repo, number = excluded.number, author = excluded.author
+               WHERE outside_commits.author IS NOT NULL AND outside_commits.number = 0
+                   AND excluded.author <> '' AND excluded.number > 0";
+    for (id, whose) in commits {
+        let (repo, number, author) = match whose {
+            Some(it) => (it.repo.as_str(), it.number, Some(&it.author)),
+            None => ("", 0, None),
+        };
+        exec(db, sql, params![id, repo, number, author])?;
+    }
+    Ok(())
+}
+
+/// The commits of the code the session has.
+pub fn commits_in(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<(String, Option<Whose>)>> {
+    let sql = "SELECT id, repo, number, commits.author FROM outside_commits AS commits
+               JOIN outside_code USING (repo, number)
+               WHERE session_id = ?1 AND commits.author IS NOT NULL ORDER BY id";
+    rows(db, sql, [&id.0], |row| {
+        let whose = Whose {
+            repo: row.get(1)?,
+            number: row.get(2)?,
+            author: row.get(3)?,
+        };
+        Ok((row.get(0)?, Some(whose)))
+    })
+}
+
+/// The ones that are known of these commits.
+pub fn whose_are(
+    db: &Connection,
+    ids: &[String],
+) -> anyhow::Result<HashMap<String, Option<Whose>>> {
+    let sql = "SELECT id, repo, number, author FROM outside_commits
+               WHERE id IN (SELECT value FROM json_each(?1))";
+    let found = rows(db, sql, [serde_json::to_string(ids)?], |row| {
+        let author: Option<String> = row.get(3)?;
+        let (repo, number) = (row.get(1)?, row.get(2)?);
+        let whose = author.map(|author| Whose {
+            repo,
+            number,
+            author,
+        });
+        Ok((row.get(0)?, whose))
+    })?;
+    Ok(found.into_iter().collect())
+}
+
+/// How a command that has not ended brings code into a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum How {
+    Fetched {
+        /// The branch the pull request is for.
+        onto: String,
+    },
+    /// By a commit that is in the repository already.
+    Named {
+        /// The command only moves HEAD there, so HEAD tells whether it did.
+        moves: bool,
+    },
+    /// As a patch that was printed.
+    Applied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coming {
+    pub pull: Pull,
+    pub how: How,
+    /// Where the command puts it, empty when its text does not tell.
+    pub folder: String,
+}
+
+/// Keeps what the command may bring, in place of what an earlier one never did.
+pub fn comes(db: &Connection, id: &SessionId, call: &str, coming: &Coming) -> anyhow::Result<()> {
+    let sql = "INSERT OR REPLACE INTO outside_coming (session_id, repo, number, call, json)
+               SELECT id, ?2, ?3, ?4, ?5 FROM sessions WHERE id = ?1";
+    let Pull { repo, number, .. } = &coming.pull;
+    let json = serde_json::to_string(coming)?;
+    exec(db, sql, params![id.0, repo, number, call, json])
+}
+
+/// With the call of the command that brings each.
+pub fn coming(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<(String, Coming)>> {
+    let sql = "SELECT call, json FROM outside_coming WHERE session_id = ?1 ORDER BY rowid";
+    let found = rows(db, sql, [&id.0], |row| {
+        Ok((row.get(0)?, row.get::<_, String>(1)?))
+    })?;
+    let read = |(call, json): (String, String)| Ok((call, serde_json::from_str(&json)?));
+    found.into_iter().map(read).collect()
+}
+
+pub fn no_longer_comes(
+    db: &Connection,
+    id: &SessionId,
+    call: &str,
+    pull: &Pull,
+) -> anyhow::Result<()> {
+    let sql = "DELETE FROM outside_coming
+               WHERE session_id = ?1 AND call = ?2 AND repo = ?3 AND number = ?4";
+    exec(db, sql, params![id.0, call, pull.repo, pull.number])
+}
+
+/// The owner lets it run, as it is here or as it is about to come.
 pub fn allow_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
-    let sql = "UPDATE outside_code SET allowed = 1
-               WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND head = ?4";
-    exec(db, sql, params![id.0, pull.repo, pull.number, pull.head])
+    let allowed = Pull {
+        allowed: true,
+        ..pull.clone()
+    };
+    if pull.here {
+        let is_newer =
+            |it: &Pull| (&it.repo, it.number) == (&pull.repo, pull.number) && it.head != pull.head;
+        // The owner was asked about what it was before.
+        if waiting_code(db, id)?.iter().any(is_newer) {
+            return Ok(());
+        }
+        return take_code(db, id, &allowed);
+    }
+    for (call, one) in coming(db, id)? {
+        if one.pull == *pull {
+            let pull = allowed.clone();
+            comes(db, id, &call, &Coming { pull, ..one })?;
+        }
+    }
+    Ok(())
 }

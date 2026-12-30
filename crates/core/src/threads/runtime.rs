@@ -989,6 +989,7 @@ impl ThreadTask {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
                 core.programs.answered(&self.id, &ask);
+                outside::code::ended(&core, &self.session_id, &ask).await;
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 let closed = core.browser.take_closed(&self.id);
                 let told: Vec<String> = closed.into_iter().chain(warning.clone()).collect();

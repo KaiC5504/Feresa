@@ -143,7 +143,7 @@ async fn make_from(
     let starts_from = params.from.iter().chain(&params.more_issues);
     outside::may_start(core, &project, starts_from).await?;
     let in_folder = !project.is_git && params.from.as_ref().is_some_and(is_local);
-    let mut code = None;
+    let mut code = Vec::new();
     let place = if !in_folder && (params.worktree || params.from.is_some()) {
         ensure_git(&project)?;
         let made = match &params.from {
@@ -169,8 +169,10 @@ async fn make_from(
         let issue = issue.map(now).transpose()?;
         let more = params.more_issues.into_iter().map(now);
         let more = more.collect::<anyhow::Result<Vec<_>>>()?;
-        if let (Some(made), Some(code)) = (&session, &code) {
-            take_code(db, &made.id, code)?;
+        if let Some(made) = &session {
+            for code in &code {
+                take_code(db, &made.id, code)?;
+            }
         }
         if let Some(made) = &session
             && (issue.is_some() || pull.is_some())
@@ -229,7 +231,7 @@ async fn worktree_for(
     project: &Project,
     from: &GithubLink,
     more_issues: &[GithubLink],
-) -> Result<(Made, Option<Pull>), RpcError> {
+) -> Result<(Made, Vec<Pull>), RpcError> {
     let mut code = None;
     let head = match from.kind {
         GithubKind::Issue => None,
@@ -237,7 +239,8 @@ async fn worktree_for(
             let repo = project.github.as_ref();
             let repo = repo.ok_or_else(|| github_unavailable(github::NO_REMOTE))?;
             let head = github::pull_head(core, repo, from.number).await?;
-            code = outside::code::of(core, repo, from.number, &head, true).await;
+            let pull = outside::code::of(core, repo, from.number, &head, true).await;
+            code = pull.map(|pull| (pull, head.base.clone()));
             Some(head)
         }
     };
@@ -254,8 +257,19 @@ async fn worktree_for(
             from.number
         )),
         None => internal(err),
-    });
-    Ok((made?, code))
+    })?;
+    let code = match code {
+        Some((pull, onto)) => {
+            // Its commits as they came, which can be newer than what was looked up.
+            let there = outside::code::checked_out(core, &made.path, &pull, &onto).await;
+            there.unwrap_or_else(|err| {
+                tracing::error!("whose code a new worktree has is not known: {err:#}");
+                vec![Pull { here: true, ..pull }]
+            })
+        }
+        None => Vec::new(),
+    };
+    Ok((made, code))
 }
 
 /// Copies what the project's start settings name into its new worktree. When that fails the

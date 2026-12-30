@@ -46,6 +46,8 @@ pub struct Records {
     /// The code of others' pull requests in it.
     #[serde(default)]
     pub outside_code: Vec<outside::Pull>,
+    #[serde(default)]
+    pub outside_commits: Vec<(String, Option<outside::Whose>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,6 +130,7 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
         drafts,
         read_outside: outside::is_reader(db, id)?,
         outside_code: outside::code_of(db, id)?,
+        outside_commits: outside::commits_in(db, id)?,
         session,
     })
 }
@@ -249,6 +252,7 @@ pub fn write(
     for pull in &records.outside_code {
         outside::take_code(tx, &sent.id, pull)?;
     }
+    outside::keep_commits(tx, &records.outside_commits)?;
     for record in &records.threads {
         write_thread(tx, record)?;
     }
