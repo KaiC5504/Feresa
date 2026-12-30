@@ -2,47 +2,53 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { restCaret } from "./caret";
 
 let stop: () => void;
-let box: HTMLTextAreaElement;
-const set = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
-const removed = vi.spyOn(CSSStyleDeclaration.prototype, "removeProperty");
+let boxes: HTMLTextAreaElement[];
 
 beforeEach(() => {
   vi.useFakeTimers();
-  box = document.body.appendChild(document.createElement("textarea"));
+  boxes = [0, 1].map(() => document.body.appendChild(document.createElement("textarea")));
   stop = restCaret();
-  box.focus();
-  set.mockClear();
-  removed.mockClear();
+  boxes[0]!.focus();
 });
 
 afterEach(() => {
   stop();
-  box.remove();
+  for (const box of boxes) box.remove();
   vi.useRealTimers();
 });
 
-const press = () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+const still = () => [document.body, ...boxes].map((one) => one.dataset.caret === "still");
 
-it("stands_still_once_nobody_has_typed_for_5_s_and_blinks_again_at_the_next_key", () => {
+it.each(["keydown", "input", "pointerdown"])("stands_still_5_s_after_the_last_%s_and_blinks_again_at_the_next", (event) => {
+  const stir = () => boxes[0]!.dispatchEvent(new Event(event, { bubbles: true }));
   vi.advanceTimersByTime(4_000);
-  press();
+  stir();
   vi.advanceTimersByTime(4_900);
-  expect(set).not.toHaveBeenCalled();
+  expect(still()).toEqual([false, false, false]);
   vi.advanceTimersByTime(100);
-  expect(set.mock.calls).toEqual([["caret-animation", "manual"]]);
-  expect(set.mock.contexts).toEqual([box.style]);
-  expect(removed).not.toHaveBeenCalled();
-  press();
-  expect(removed.mock.calls).toEqual([["caret-animation"]]);
+  expect(still()).toEqual([false, true, false]);
+  stir();
+  expect(still()).toEqual([false, false, false]);
+});
+
+it("follows_the_focus_and_leaves_the_page_alone_without_one", () => {
   vi.advanceTimersByTime(5_000);
-  expect(set).toHaveBeenCalledTimes(2);
+  boxes[1]!.focus();
+  expect(still()).toEqual([false, false, false]);
+  vi.advanceTimersByTime(5_000);
+  expect(still()).toEqual([false, false, true]);
+  window.dispatchEvent(new Event("focus"));
+  expect(still()).toEqual([false, false, false]);
+  boxes[1]!.blur();
+  vi.advanceTimersByTime(5_000);
+  expect(still()).toEqual([false, false, false]);
 });
 
 it("blinks_as_ever_after_its_end", () => {
   vi.advanceTimersByTime(5_000);
   stop();
-  expect(removed).toHaveBeenCalledOnce();
-  press();
+  expect(still()).toEqual([false, false, false]);
+  boxes[0]!.dispatchEvent(new Event("keydown", { bubbles: true }));
   vi.advanceTimersByTime(60_000);
-  expect(set).toHaveBeenCalledOnce();
+  expect(still()).toEqual([false, false, false]);
 });

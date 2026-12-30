@@ -4,18 +4,19 @@ const BLINKS_FOR_MS = 5_000;
 /** Each blink of the text cursor draws the whole window anew, so it stands still while nobody types. */
 export function restCaret(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let still: HTMLElement | undefined;
+  let still: Element | undefined;
   const blink = () => {
-    still?.style.removeProperty("caret-animation");
+    still?.removeAttribute("data-caret");
     still = undefined;
   };
   const stir = () => {
     blink();
     clearTimeout(timer);
     timer = setTimeout(() => {
-      if (!(document.activeElement instanceof HTMLElement)) return;
-      still = document.activeElement;
-      still.style.setProperty("caret-animation", "manual");
+      const { activeElement, body } = document;
+      if (activeElement === null || activeElement === body) return;
+      still = activeElement;
+      still.setAttribute("data-caret", "still");
     }, BLINKS_FOR_MS);
   };
   stir();
