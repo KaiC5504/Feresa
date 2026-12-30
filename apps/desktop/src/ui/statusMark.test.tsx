@@ -8,33 +8,33 @@ describe("status mark", () => {
   it("draws every state in its own shape", () => {
     const drawn = (["running", "needs_you", "failed", "idle"] as const).map((status) => {
       const { container, unmount } = render(() => <StatusMark status={status} />);
-      const shape = container.querySelector("svg g")!.innerHTML;
+      const shape = container.querySelector(".status-mark-shape")!.innerHTML;
       unmount();
       return shape;
     });
     const { container } = render(() => <StatusMark status="idle" unread />);
-    drawn.push(container.querySelector("svg g")!.innerHTML);
+    drawn.push(container.querySelector(".status-mark-shape")!.innerHTML);
     expect(new Set(drawn).size).toBe(5);
   });
 
   it("twinkles only while running", () => {
     const [status, setStatus] = createSignal<SessionStatus>("running");
     const { container } = render(() => <StatusMark status={status()} />);
-    expect(container.querySelectorAll(".status-mark-star")).toHaveLength(2);
+    expect(container.querySelectorAll(".twinkle")).toHaveLength(2);
     for (const next of ["needs_you", "failed", "idle"] as const) {
       setStatus(next);
-      expect(container.querySelectorAll(".status-mark-star")).toHaveLength(0);
+      expect(container.querySelectorAll(".twinkle")).toHaveLength(0);
     }
   });
 
   it("eases in when the state changes, not when it first shows", () => {
     const [status, setStatus] = createSignal<SessionStatus>("running");
     const { container } = render(() => <StatusMark status={status()} />);
-    const svg = container.querySelector("svg");
+    const mark = container.querySelector(".status-mark");
     expect(container.querySelector(".status-mark-changed")).toBeNull();
     setStatus("needs_you");
     expect(container.querySelector(".status-mark-changed")).not.toBeNull();
-    expect(container.querySelector("svg")).toBe(svg);
+    expect(container.querySelector(".status-mark")).toBe(mark);
   });
 
   it("says unread with the status, and an unread idle chat as finished", () => {
