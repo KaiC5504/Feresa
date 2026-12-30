@@ -432,7 +432,8 @@ async fn input_under_way_arrives_whole_and_once() {
 async fn a_child_that_ends_meanwhile_keeps_its_last_words_and_exit_code() {
     let place = Place::new("").await;
     let mut core = Core::new(&place).await;
-    let piped = core.spawn(&["stream", "20", "exit", "7"], false).await;
+    let args = ["stream", "20", "stderr", "5000", "exit", "7"];
+    let piped = core.spawn(&args, false).await;
     let console = core.spawn(&["stream", "5", "exit", "8"], true).await;
     core.more(3).await;
     core.write(piped, b"stop\r\n").await;
@@ -442,6 +443,12 @@ async fn a_child_that_ends_meanwhile_keeps_its_last_words_and_exit_code() {
         .await;
     assert_eq!(exit_of(&core.streams[piped]), Some(Some(7)));
     assert_eq!(exit_of(&core.streams[console]), Some(Some(8)));
+    let last = &core.streams[piped].records.last().unwrap().body;
+    let RecordBody::Exit { stderr_tail, .. } = last else {
+        unreachable!()
+    };
+    let errors: String = (1..=5000).map(|i| format!("err {i}\n")).collect();
+    assert!(*stderr_tail == errors, "{} bytes", stderr_tail.len());
     core.streams
         .iter()
         .for_each(|it| numbers_run_on(it).unwrap());

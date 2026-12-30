@@ -1,6 +1,6 @@
 //! A stand-in child for the engine's tests. Its arguments are steps, run in order: `echo`,
 //! `tree N`, `sleep`, `flood N`, `exit C`, `stderr N`, `console`, `squat <pipe>`, `stream N`,
-//! `slurp`.
+//! `slurp`, `errors-at`.
 //!
 //! Copied as `feresa-core.exe`, it is the server tests' fake core instead: it notes each start,
 //! greets the helper and leaves without a word.
@@ -25,7 +25,8 @@ use windows_sys::Win32::System::Pipes::{
 };
 
 use windows_sys::Win32::System::Console::{
-    CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE,
+    CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle, STD_ERROR_HANDLE,
+    STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -59,6 +60,7 @@ fn main() {
             "console" => console(),
             "stream" => stream(number()),
             "slurp" => slurp(),
+            "errors-at" => errors_at(),
             "squat" => squat(steps.next().expect("squat needs a pipe name")),
             other => panic!("unknown step {other}"),
         }
@@ -161,6 +163,13 @@ fn slurp() {
         thread::sleep(Duration::from_millis(5));
     }
     println!("{count} {sum}");
+}
+
+/// Prints the value of its stderr handle, for a test that takes a copy of it.
+fn errors_at() {
+    // SAFETY: a plain call.
+    println!("errors at {}", unsafe { GetStdHandle(STD_ERROR_HANDLE) }
+        as usize);
 }
 
 /// Inside a console: `ready`, then `echo=<line>` for each typed line, or `size=<cols>x<rows>`
