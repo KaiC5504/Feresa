@@ -158,6 +158,17 @@ export default async function check(says) {
       is("what a page has", agent.split("|").slice(2), ["undefined", "undefined", "default"]);
       says("a page has no Node, no word of Electron in its name, and may still ask for notifications");
 
+      const named = await main(async (electron) => {
+        const pages = electron.session.fromPartition("persist:pages");
+        const sent = {};
+        pages.webRequest.onSendHeaders(({ url, requestHeaders }) => (sent[new URL(url).host] = requestHeaders["User-Agent"]));
+        await Promise.all(["accounts.google.com", "www.google.com"].map((host) => pages.fetch(`https://${host}/robots.txt`)));
+        pages.webRequest.onSendHeaders(null);
+        return sent;
+      });
+      if (!/ Electron\/[\d.]+ Safari/.test(named["accounts.google.com"]) || !/Chrome/.test(named["www.google.com"]) || /electron/i.test(named["www.google.com"])) fail(`it named itself ${JSON.stringify(named)}`);
+      says("only Google's sign-in is told that this is Electron");
+
       await press(main, home, "#open");
       await tab("Popup", true).waitFor();
       await when("the pop-up's message", () => inPage(main, home, "heard.length === 1 && popup.closed === false"));
