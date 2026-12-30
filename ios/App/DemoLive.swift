@@ -45,7 +45,10 @@ final class DemoLive {
             tell("look \(width)x\(height)@\(Int(scale))")
             if model.pages == nil {
                 var view = demo.pages
-                if settings.string(forKey: "Pages") == "none" { (view.pages?.tabs, view.pages?.shown) = ([], nil) }
+                if settings.string(forKey: "Pages") == "none" {
+                    view.pages?.tabs = []
+                    view.pages?.shown = nil
+                }
                 if settings.string(forKey: "Pages") == "closed" { view.pages = WebPages(window: false, tabs: [], shown: nil) }
                 model.pages = view
             }

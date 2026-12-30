@@ -343,7 +343,7 @@ struct TerminalPlace: View {
     private var screenTyping: some View {
         DirectTyping(
             kind: .init(), active: $typing,
-            type: { typed in
+            typed: { typed in
                 send(ctrl ? Keys.withCtrl(typed) : typed)
                 ctrl = false
             },

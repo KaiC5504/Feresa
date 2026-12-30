@@ -20,7 +20,7 @@ nonisolated enum Keys {
         switch code {
         case 0x20: return "\u{0}"
         case 0x3f: return backspace
-        case 0x40...0x5f, 0x61...0x7a: return UnicodeScalar(code & 0x1f).map(String.init) ?? key
+        case 0x40...0x5f, 0x61...0x7a: return UnicodeScalar(code & 0x1f).map { String($0) } ?? key
         default: return key
         }
     }
@@ -146,10 +146,10 @@ nonisolated enum Output {
 @MainActor final class OneByOne<Thing> {
     private var waiting: [Thing] = []
     private var sending = false
-    private let join: (Thing, Thing) -> Thing?
-    private let send: (Thing) async -> Void
+    private let join: @MainActor (Thing, Thing) -> Thing?
+    private let send: @MainActor (Thing) async -> Void
 
-    init(join: @escaping (Thing, Thing) -> Thing?, send: @escaping (Thing) async -> Void) {
+    init(join: @escaping @MainActor (Thing, Thing) -> Thing?, send: @escaping @MainActor (Thing) async -> Void) {
         (self.join, self.send) = (join, send)
     }
 

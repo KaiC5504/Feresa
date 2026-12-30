@@ -171,7 +171,7 @@ struct BrowserPlace: View {
 
     private var pageTyping: some View {
         DirectTyping(
-            kind: TypingKind(tab?.field), active: $typing, type: { act(.type(text: $0)) },
+            kind: TypingKind(tab?.field), active: $typing, typed: { act(.type(text: $0)) },
             delete: { act(.press(key: .backspace)) }, enter: { act(.press(key: .enter)) }
         )
         .frame(width: 1, height: 1)

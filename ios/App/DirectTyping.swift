@@ -14,14 +14,14 @@ struct TypingKind: Equatable {
 struct DirectTyping: UIViewRepresentable {
     let kind: TypingKind
     @Binding var active: Bool
-    let type: (String) -> Void
+    let typed: (String) -> Void
     let delete: () -> Void
     let enter: () -> Void
 
     func makeUIView(context: Context) -> Field { Field() }
 
     func updateUIView(_ field: Field, context: Context) {
-        (field.type, field.remove, field.enter) = (type, delete, enter)
+        (field.typed, field.remove, field.enter) = (typed, delete, enter)
         field.closed = { active = false }
         field.take(kind)
         // UIKit takes no change of the keyboard while SwiftUI draws.
@@ -29,7 +29,7 @@ struct DirectTyping: UIViewRepresentable {
     }
 
     final class Field: UITextField, UITextFieldDelegate {
-        var type: (String) -> Void = { _ in }
+        var typed: (String) -> Void = { _ in }
         var remove: () -> Void = {}
         var enter: () -> Void = {}
         var closed: () -> Void = {}
@@ -82,7 +82,7 @@ struct DirectTyping: UIViewRepresentable {
             let edit = TextEdit(from: passed, to: now)
             passed = now
             for _ in 0..<edit.deleted { remove() }
-            if !edit.typed.isEmpty { type(edit.typed) }
+            if !edit.typed.isEmpty { typed(edit.typed) }
         }
 
         override func deleteBackward() {
