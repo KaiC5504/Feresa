@@ -41,12 +41,19 @@ async function numberOf(view: WebviewTag): Promise<number> {
   }
 }
 
-async function copyOf(source: string): Promise<HTMLAudioElement> {
-  // Chromium's own way to name what is captured, which the types do not know.
-  const audio = { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: source } } as MediaTrackConstraints;
-  const copy = new Audio();
-  copy.srcObject = await navigator.mediaDevices.getUserMedia({ audio, video: false });
-  return copy;
+const CAPTURE_TRIES = 5;
+
+/** A capture that has not begun yet is lost when the page gets a new document. One that has goes on through it. */
+async function capture(sourceOf: () => Promise<string>): Promise<MediaStream> {
+  for (let tries = 1; ; tries++) {
+    try {
+      // Chromium's own way to name what is captured, which the types do not know.
+      const audio = { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: await sourceOf() } } as MediaTrackConstraints;
+      return await navigator.mediaDevices.getUserMedia({ audio, video: false });
+    } catch (error) {
+      if (tries === CAPTURE_TRIES) throw error;
+    }
+  }
 }
 
 /** Chromium plays nothing more in a page that slept until it has been in view. */
@@ -168,7 +175,8 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     endCopy(box);
     const before = await tell({ muted: true, silent });
     try {
-      const copy = await copyOf(await bridge.invoke<string>("browser_sound_source", { id }));
+      const copy = new Audio();
+      copy.srcObject = await capture(() => bridge.invoke<string>("browser_sound_source", { id }));
       copy.volume = wanted.volume / 100;
       box.append(copy);
       if (box.isConnected) await copy.play();

@@ -35,6 +35,28 @@ export default async function check(says) {
       await page.locator(".chat-row").getByText("ok", { exact: true }).waitFor();
       await listen();
 
+      await app.visit(at("Late"), "Late");
+      // Its document comes just as its sound is about to be captured, which loses that capture.
+      await main((electron) => {
+        for (const page of electron.webContents.getAllWebContents().filter((one) => one.getType() === "webview")) {
+          const named = page.getMediaSourceId;
+          page.getMediaSourceId = (...of) => {
+            page.getMediaSourceId = named;
+            const source = page.getMediaSourceId(...of);
+            globalThis.lateAsked = true;
+            return new Promise((resolve) => page.once("did-navigate", () => resolve(source)));
+          };
+        }
+      });
+      await volume(50);
+      await until("the capture of a page still to come", 5_000, () => main(() => globalThis.lateAsked === true), 20);
+      web.sendLate();
+      await plays("a page made quieter while it loads", 0.5);
+      if (await page.getByText("The sound of the page did not change").isVisible()) fail("a page made quieter while it loads shows an error");
+      await page.locator(".tab", { hasText: "Late" }).getByRole("button", { name: /^Close / }).click();
+      await page.locator(".tab", { hasText: "Late" }).waitFor({ state: "detached" });
+      says("a volume set while the page loads takes");
+
       await app.visit(at("First"), "First");
       await plays("a page left as it is", 1);
       await until("the hold of a page that plays", 5_000, async () => (await holds("First")) === "playing");
