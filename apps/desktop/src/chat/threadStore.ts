@@ -297,6 +297,8 @@ export function createThreadStore(
       status,
       meta,
       running: () => !["idle", "failed"].includes(status()),
+      /** What the core is at with a session it is still making. */
+      making: (): string | undefined => undefined,
       /** How far the owner has read the chat, here or anywhere else; undefined where that is not kept. */
       read,
       // One that is lost is shown as new again, and read again then.

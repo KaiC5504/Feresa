@@ -52,6 +52,8 @@ export function GithubPage(props: {
   onStart(projectId: string, from: GithubLink): void;
   /** Starts ticked issues straight from the list; resolves to the ones that did not start. */
   onStartIssues?(projectId: string, issues: GithubLink[], together: boolean): Promise<StartFailure[]>;
+  /** What such a start is at. */
+  startStep?(projectId: string): string | undefined;
   /** A session a start made but not its first chat; its issues can be ticked again. */
   leftover?(sessionId: string): boolean;
   onGoToSession(sessionId: string): void;
@@ -337,6 +339,7 @@ export function GithubPage(props: {
                   ? (issues, together) => props.onStartIssues!(props.view.projectId, issues, together)
                   : undefined
               }
+              startStep={props.startStep?.(props.view.projectId)}
               leftover={props.leftover}
               onRefresh={() => store().loadCounts(props.view.projectId)}
               openCount={openIn(store(), kind())}

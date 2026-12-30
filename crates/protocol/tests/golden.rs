@@ -870,6 +870,7 @@ fn event_names_are_unique_and_match_the_table() {
         "thread.changed",
         "session.changed",
         "project.changed",
+        "session.making",
         "session.removed",
         "project.removed",
         "terminal.output",

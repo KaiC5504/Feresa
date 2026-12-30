@@ -49,6 +49,7 @@ mod session_work;
 pub mod skills;
 pub mod ssh;
 mod start_settings;
+mod starts;
 pub mod store;
 pub mod terminals;
 pub mod threads;
@@ -106,6 +107,7 @@ use crate::runs::Runs;
 use crate::session_work::SessionWork;
 use crate::skills::{NoSkillLock, NoSkillReviewer, SkillLock, SkillReviewer, Skills};
 use crate::ssh::{Ssh, SshSetup};
+use crate::starts::Starts;
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
@@ -320,6 +322,7 @@ pub struct Core {
     pub(crate) told_losses: Mutex<VecDeque<(String, worktrees::Losses)>>,
     /// Held from finding out whether a deleted session's folder is shared until its row is gone.
     pub(crate) worktree_removals: tokio::sync::Mutex<()>,
+    pub(crate) starts: Starts,
     /// Woken when a session leaves a folder to be deleted.
     pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
@@ -703,6 +706,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         pull_lookups: github::PullLookups::default(),
         told_losses: Mutex::default(),
         worktree_removals: tokio::sync::Mutex::new(()),
+        starts: Starts::default(),
         leftover_added: Notify::new(),
         claude_updates,
         devices,

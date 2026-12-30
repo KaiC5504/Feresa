@@ -169,7 +169,7 @@ function Ready(props: {
             </Show>
           </Show>
         </span>
-        <span class="draft-meta">{props.isAfar ? `Starts on this PC. ${props.reason}` : props.reason}</span>
+        <span class="draft-meta">{(pressed() ? env.startStep?.(props.projectId) : undefined) ?? (props.isAfar ? `Starts on this PC. ${props.reason}` : props.reason)}</span>
       </div>
       <Show when={problem()}>{(text) => <p class="draft-problem">{text()}</p>}</Show>
       <ul class="batch-rows in-stack">
