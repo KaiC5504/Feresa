@@ -646,8 +646,12 @@ impl Guard {
         if started != 0 {
             self.console = Some(Instant::now());
         }
+        // One that came up by itself is given back instead, which may not wait for Terminal's answer.
         // SAFETY: takes nothing.
-        if !self.may_get_a_tab() || unsafe { GetForegroundWindow() } != self.home {
+        if self.risen.is_some()
+            || !self.may_get_a_tab()
+            || unsafe { GetForegroundWindow() } != self.home
+        {
             return;
         }
         let window = self.home;
@@ -712,8 +716,8 @@ impl Guard {
 
     fn look(&mut self) {
         self.clear_up();
-        self.stay_in_the_owners_tab();
         self.give_back_from_tab();
+        self.stay_in_the_owners_tab();
         // SAFETY: takes nothing.
         let front = unsafe { GetForegroundWindow() };
         // The owner may have gone to another window just before this one came up. Were that one told
