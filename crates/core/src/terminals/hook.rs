@@ -106,19 +106,35 @@ pub(super) fn read(mark: &str, nonce: &str) -> Option<Mark> {
     })
 }
 
+/// How much of what follows `MARK` is the mark, and with its end; `None` when the end has not come.
+/// Another shell's marks may end in `ESC \\`, and any other `ESC` cuts one short.
+pub(super) fn end_of(rest: &str) -> Option<(usize, usize)> {
+    let end = rest.find([MARK_END, '\x1b', '\x18', '\x1a'])?;
+    let after = &rest[end..];
+    match after {
+        "\x1b" => None,
+        _ if after.starts_with("\x1b\\") => Some((end, end + 2)),
+        _ if after.starts_with('\x1b') => Some((end, end)),
+        _ => Some((end, end + 1)),
+    }
+}
+
 /// The marks of `output` that still count after it: the console's size, and the start of a command
 /// that has not ended.
-pub(super) fn still_count(output: &str) -> String {
-    let mark = |at: usize| {
-        let mark = &output[at..];
-        mark.find(MARK_END).map(|end| &mark[..=end])
+pub(super) fn still_count(output: &str, nonce: &str) -> String {
+    let own = |at: usize| {
+        let rest = &output[at + MARK.len()..];
+        let (end, whole) = end_of(rest)?;
+        let mark = read(&rest[..end], nonce)?;
+        Some((mark, &output[at..at + MARK.len() + whole]))
     };
-    let is = |mark: &str, kind: &str| mark[MARK.len()..].starts_with(kind);
-    let marks = || output.rmatch_indices(MARK).filter_map(|(at, _)| mark(at));
-    let size = marks().find(|mark| is(mark, "S;")).unwrap_or_default();
-    let last = marks().find(|mark| !is(mark, "S;"));
-    let runs = last.filter(|mark| is(mark, "C;")).unwrap_or_default();
-    [size, runs].concat()
+    let marks = || output.rmatch_indices(MARK).filter_map(|(at, _)| own(at));
+    let is_size = |mark: &Mark| matches!(mark, Mark::Size { .. });
+    let size = marks().find(|(mark, _)| is_size(mark));
+    let last = marks().find(|(mark, _)| !is_size(mark));
+    let runs = last.filter(|(mark, _)| matches!(mark, Mark::Starts { .. }));
+    let text = |found: Option<(Mark, &str)>| found.map_or(String::new(), |(_, text)| text.into());
+    text(size) + &text(runs)
 }
 
 #[cfg(test)]
