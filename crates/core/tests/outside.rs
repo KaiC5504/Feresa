@@ -1078,6 +1078,16 @@ async fn a_strangers_commits_squashed_into_one_are_theirs_in_every_session() {
     };
     agent.shell(merges, runs).await;
     assert_eq!(held(&mut agent, "npm ci").await, None, "it is allowed here");
+    let runs = || git(&["commit", "-q", "--amend", "-m", "x2"]);
+    agent.shell("git commit --amend -m x2", runs).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "amended");
+    let runs = || {
+        git(&["checkout", "-q", "-b", "picked", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "other"]);
+        git(&["cherry-pick", "pr-7"]);
+    };
+    agent.shell("git cherry-pick pr-7", runs).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "picked");
     // With the owner's own changes to it.
     let resets = "git checkout -b reset pr-7 && git reset --soft main && git commit -am y";
     let runs = || {
@@ -1104,12 +1114,24 @@ async fn a_strangers_commits_squashed_into_one_are_theirs_in_every_session() {
         git(&["commit", "-q", "-m", "own"]);
     };
     agent.shell("git commit -m own", runs).await;
+    // What else is in such a commit, and one written in the same second, stays the owner's.
+    for (branch, file) in [("mixed", "package.json"), ("beside", "lib.js")] {
+        let runs = || {
+            writes(branch, file);
+            std::fs::write(app.join("lib.js"), branch).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "--date=@1800000000", "-m", "own"]);
+        };
+        agent.shell("git commit -m own", runs).await;
+    }
 
     for (branch, is_mikas) in [
         ("merged", true),
         ("reset", true),
         ("renamed", true),
+        ("mixed", true),
         ("own", false),
+        ("beside", false),
         ("earlier", false),
     ] {
         let session = desk.client.session(&desk.project, true).await;
@@ -1342,9 +1364,21 @@ async fn an_ok_does_not_cover_a_diff_that_can_be_newer() {
     desk.answers(&chat, &agent, &why, Decision::Allowed).await;
     let fails = || gh().reply("query Head(", "nothing to read");
     agent.shell(both, fails).await;
-    assert!(held(&mut agent, "npm ci").await.is_some());
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    let (call, _) = agent.begin(prints).await;
+    agent.left_running(&call, prints).await;
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
 
-    pushes("a5", "go.mod")();
+    // Once it says again, nothing is asked twice.
+    agent.shell(prints, pushes("a5", "go.mod")).await;
+    for command in [applies, prints, applies, "patch -p1 < own.diff"] {
+        let (call, _) = agent.begin(command).await;
+        agent.ran(&call, command).await;
+        assert_eq!(held(&mut agent, "npm ci").await, None, "{command}");
+    }
     for command in [
         "gh pr diff 7 | git apply && npm ci",
         "gh pr diff 7 | patch -p1 && npm ci",

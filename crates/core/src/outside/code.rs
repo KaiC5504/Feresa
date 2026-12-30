@@ -294,30 +294,44 @@ fn is_same(a: &Pull, b: &Pull) -> bool {
     (&a.repo, a.number) == (&b.repo, b.number)
 }
 
-/// Adds what a diff can be of too.
-fn join_printed(pull: &mut Pull, more: Pull) {
-    let is_known = !pull.head.is_empty() && !more.head.is_empty();
-    join(pull, more);
-    if !is_known {
-        pull.head.clear();
-    }
-}
-
 /// Looks up what a diff can be of by now, as somebody may have pushed since the look before it was
-/// printed. It stays to be looked up when GitHub cannot say.
-async fn read_again(core: &Core, mut it: Printed, until: Instant) -> Printed {
-    let repo = github_repo(&it.pull.repo).filter(|_| !it.pull.head.is_empty());
-    let now = match repo {
-        Some(repo) => looked_up(core, &repo, it.pull.number, false, until).await,
-        None => None,
+/// printed. It stays to be looked up while GitHub cannot say, and is `None` for the owner's own.
+async fn read_again(core: &Core, mut it: Printed, until: Instant) -> Option<Printed> {
+    let repo = github_repo(&it.pull.repo).filter(|_| it.pull.number > 0);
+    let Some(repo) = repo else {
+        it.by = None;
+        return Some(it);
     };
-    match now {
-        Some((now, _)) if now.head.is_empty() => return it,
-        Some((now, _)) if !has_head(&it.pull, &now.head) => join_printed(&mut it.pull, now),
-        _ => {}
+    let head = github::pull_head(core, &repo, it.pull.number);
+    let Ok(Ok(head)) = timeout_at(until, head).await else {
+        return Some(it);
+    };
+    if !has_head(&it.pull, &head.commit) {
+        let now = of(core, &repo, it.pull.number, &head, false);
+        let Ok(now) = timeout_at(until, now).await else {
+            return Some(it);
+        };
+        match it.pull.head.is_empty() {
+            true => it.pull = now?,
+            false => join(&mut it.pull, now?),
+        }
     }
     it.by = None;
-    it
+    Some(it)
+}
+
+async fn keep_printed(
+    core: &Core,
+    id: &SessionId,
+    pull: Pull,
+    it: Option<Printed>,
+) -> anyhow::Result<()> {
+    let session = id.clone();
+    let keep = move |db: &mut rusqlite::Connection| match it {
+        Some(it) => store::print_code(db, &session, &it),
+        None => store::forget_printed(db, &session, &pull),
+    };
+    core.store.call(keep).await
 }
 
 /// Keeps what code of others a command may bring into the session, until its end shows whether it
@@ -432,8 +446,11 @@ pub(crate) async fn takes(
     let mut prints: Vec<Printed> = Vec::new();
     for mut pull in printed {
         let had = before.iter().find(|it| is_same(&it.pull, &pull));
-        if let Some(had) = had {
-            join_printed(&mut pull, had.pull.clone());
+        if let Some(had) = had.filter(|it| !it.pull.head.is_empty()) {
+            let now = std::mem::replace(&mut pull, had.pull.clone());
+            if !now.head.is_empty() {
+                join(&mut pull, now);
+            }
         }
         if !prints.iter().any(|it| is_same(&it.pull, &pull)) {
             let by = Some(call.clone());
@@ -447,10 +464,15 @@ pub(crate) async fn takes(
                 continue;
             }
             if it.by.is_some() {
-                it = read_again(core, it, until).await;
-                prints.push(it.clone());
+                let pull = it.pull.clone();
+                let now = read_again(core, it, until).await;
+                keep_printed(core, id, pull, now.clone()).await?;
+                match now {
+                    Some(now) => it = now,
+                    None => continue,
+                }
             }
-            if !is_covered(Path::new(&own_folder()), &had, &it.pull).await {
+            if it.by.is_some() || !is_covered(Path::new(&own_folder()), &had, &it.pull).await {
                 patches.push(it.pull);
             }
         }
@@ -801,32 +823,40 @@ async fn has_printed(core: &Core, id: &SessionId, call: &str) -> anyhow::Result<
         if it.by.as_deref() != Some(call) {
             continue;
         }
-        let it = read_again(core, it, until).await;
-        let session = id.clone();
-        let keep = move |db: &mut rusqlite::Connection| store::print_code(db, &session, &it);
-        core.store.call(keep).await?;
+        let pull = it.pull.clone();
+        let now = read_again(core, it, until).await;
+        keep_printed(core, id, pull, now).await?;
     }
     Ok(())
 }
 
-/// Code that a patch brought, by what is known of the diff now. An OK from before counts only when
-/// it names every commit that the diff can be of.
-async fn patched(core: &Core, id: &SessionId, mut pull: Pull) -> anyhow::Result<Pull> {
+/// Code that a patch brought, by what is known of the diff now, and `None` when that is the owner's.
+/// An OK from before counts only when it names every commit that the diff can be of.
+async fn patched(core: &Core, id: &SessionId, pull: Pull) -> anyhow::Result<Option<Pull>> {
     let session = id.clone();
     let printed = core.store.call(move |db| store::printed(db, &session));
     let mut printed = printed.await?.into_iter();
     let Some(Printed { pull: now, by }) = printed.find(|it| is_same(&it.pull, &pull)) else {
-        return Ok(pull);
+        return Ok(None);
     };
-    if by.is_none() && now.head.split(' ').all(|head| has_head(&pull, head)) {
-        return Ok(pull);
-    }
-    pull.allowed = false;
-    join_printed(&mut pull, now);
     if by.is_some() {
-        pull.head.clear();
+        return Ok(Some(Pull {
+            head: String::new(),
+            allowed: false,
+            ..pull
+        }));
     }
-    Ok(pull)
+    if now.head.is_empty() {
+        // Nothing can tell later patches from it, and each would have the owner asked again.
+        keep_printed(core, id, now, None).await?;
+        return Ok(Some(pull));
+    }
+    let is_told = now.head.split(' ').all(|head| has_head(&pull, head));
+    Ok(Some(Pull {
+        here: true,
+        allowed: pull.allowed && is_told,
+        ..now
+    }))
 }
 
 /// Keeps whose the commits are that a session made out of a stranger's, which have no trace of who
@@ -908,7 +938,7 @@ async fn settle(
                 }
             }
             (_, None) => continue,
-            (How::Applied, Some(_)) => vec![patched(core, id, whole).await?],
+            (How::Applied, Some(_)) => patched(core, id, whole).await?.into_iter().collect(),
             (How::Named { moves }, Some((_, failed, goes_on))) => {
                 let was_refused = *moves && failed && !goes_on;
                 let mut is_here = !was_refused;
@@ -940,8 +970,8 @@ async fn waiting_in(
     let until = Instant::now() + LOOK_AROUND;
     settle(core, id, None, call).await?;
     let session = id.clone();
-    let had = core.store.call(move |db| store::code_of(db, &session));
-    let had = had.await?;
+    let had = core.store.call(move |db| store::came(db, &session));
+    let had: Vec<Pull> = had.await?.into_iter().map(|(pull, _)| pull).collect();
     let is_unknown = |it: &&Pull| {
         it.here && !it.allowed && it.author.is_empty() && it.number > 0 && !it.head.is_empty()
     };

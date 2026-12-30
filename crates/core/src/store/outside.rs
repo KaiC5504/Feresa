@@ -181,9 +181,9 @@ pub fn came_by(db: &Connection, id: &SessionId, pull: &Pull, since: i64) -> anyh
 /// The code of others that a command printed and that a patch can bring in later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Printed {
-    /// Its head is every commit that what was printed can be of, and empty when that is not known.
+    /// Its head is every commit that what was printed can be of, as far as that is known.
     pub pull: Pull,
-    /// The command that prints it, until it was looked up after its end what that was.
+    /// The command that prints it, until GitHub said after its end what that was.
     pub by: Option<String>,
 }
 
@@ -195,6 +195,15 @@ pub fn print_code(db: &Connection, id: &SessionId, printed: &Printed) -> anyhow:
     let Pull { repo, number, .. } = &printed.pull;
     let json = serde_json::to_string(printed)?;
     exec(db, sql, params![id.0, repo, number, json])
+}
+
+/// It is the owner's, or its code is there by now.
+pub fn forget_printed(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
+    let sql = "DELETE FROM outside_printed WHERE session_id = ?1 AND repo = ?2 AND number = ?3";
+    exec(db, sql, params![id.0, pull.repo, pull.number])?;
+    let sql = "DELETE FROM outside_code
+               WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND NOT here";
+    exec(db, sql, params![id.0, pull.repo, pull.number])
 }
 
 pub fn printed(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Printed>> {
@@ -240,7 +249,8 @@ pub struct Whose {
 pub struct Known {
     pub id: String,
     pub whose: Option<Whose>,
-    /// Who wrote it and when.
+    /// Who wrote it and when. Empty for one that is a stranger's only by what is in it, as it tells
+    /// of whoever put it together.
     pub written: String,
 }
 

@@ -825,8 +825,9 @@ fn down_from<'a>(commits: &'a [Commit], id: &'a str) -> Vec<&'a Commit> {
 }
 
 /// The commits made in this folder that have some of the code of others without standing on the
-/// commits it came with, as after a squash, each with that code. What is made before the code came
-/// (`came`, in seconds) has none of it.
+/// commits it came with, as after a squash, each with that code, and those that are the same as one
+/// of these but for what they stand on. What is made before the code came (`came`, in seconds) has
+/// none of it.
 pub(super) async fn made_of<'a>(
     core: &Core,
     folder: &Path,
@@ -850,8 +851,7 @@ pub(super) async fn made_of<'a>(
     let tips: Vec<String> = made.iter().map(|it| it.tip.clone()).collect();
     let commits = beyond(folder, &tips, &base).await?;
     let known = known_of(core, &commits).await?;
-    let mut new = not_in(&commits, &known);
-    new.retain(|it| tips.contains(&it.id));
+    let new: Vec<&Commit> = commits.iter().filter(|it| tips.contains(&it.id)).collect();
     if new.is_empty() {
         return Ok(found);
     }
@@ -861,10 +861,12 @@ pub(super) async fn made_of<'a>(
             heads.extend(commit(folder, head).await?);
         }
         let mut its = beyond(folder, &heads, &base).await?;
-        let known = known_of(core, &its).await?;
+        let brought = known_of(core, &its).await?;
         its.retain(|it| {
-            let whose = known.get(&it.id).and_then(Option::as_ref);
-            whose.is_some_and(|it| (&it.repo, it.number) == (&pull.repo, pull.number))
+            let whose = brought.get(&it.id).and_then(Option::as_ref);
+            let is_its = whose.is_some_and(|it| (&it.repo, it.number) == (&pull.repo, pull.number));
+            // The rest of what is in one made here is the owner's.
+            is_its && !tips.contains(&it.id)
         });
         if its.is_empty() {
             continue;
@@ -874,7 +876,15 @@ pub(super) async fn made_of<'a>(
         let changes = changes(folder, &ids).await?;
         for one in &new {
             let is_after = made.iter().any(|it| it.tip == one.id && it.at >= *since);
-            if !is_after || found.iter().any(|(_, it)| it.id == one.id) {
+            let is_told = pull.head.split(' ').any(|head| head == one.id);
+            if !is_after || is_told || found.iter().any(|(_, it)| it.id == one.id) {
+                continue;
+            }
+            // Rebased or picked, it is the same code, so that an OK stays.
+            if let Some(whose) = known.get(&one.id) {
+                if whose.is_some() && its.iter().any(|it| it.written == one.written) {
+                    found.push((pull, one.known(whose.clone())));
+                }
                 continue;
             }
             let below = down_from(&commits, &one.id);
@@ -894,7 +904,11 @@ pub(super) async fn made_of<'a>(
                     number: pull.number,
                     author: pull.author.clone(),
                 };
-                found.push((pull, one.known(Some(whose))));
+                let known = Known {
+                    written: String::new(),
+                    ..one.known(Some(whose))
+                };
+                found.push((pull, known));
             }
         }
     }
