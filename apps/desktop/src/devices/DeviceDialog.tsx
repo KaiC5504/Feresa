@@ -178,7 +178,14 @@ const NEARBY: Partial<Record<PairedPhone["link"], string>> = {
   relay: " · through a relay",
 };
 
-export function PhoneDialog(props: { phone: PairedPhone; store: PhoneStore; canPick: boolean; onOpen(): void; onClose(): void }) {
+export function PhoneDialog(props: {
+  phone: PairedPhone;
+  store: PhoneStore;
+  canPick: boolean;
+  onOpen(): void;
+  onRemove(): void;
+  onClose(): void;
+}) {
   const [problem, setProblem] = createSignal<string>();
   const on = () => props.phone.link !== "away" && !props.store.away();
   async function send() {
@@ -193,11 +200,22 @@ export function PhoneDialog(props: { phone: PairedPhone; store: PhoneStore; canP
       name={props.phone.name}
       drawing="phone"
       on={on()}
-      sub={<LastSeen on={on()} ms={props.phone.last_seen_ms} more={NEARBY[props.phone.link]} />}
+      sub={<LastSeen on={on()} ms={props.phone.last_seen_ms} pairedMs={props.phone.paired_ms} more={NEARBY[props.phone.link]} />}
       actions={
-        <Button kind="ghost" size="sm" onClick={() => props.onOpen()}>
-          Phone page
-        </Button>
+        <>
+          <Button kind="ghost" size="sm" onClick={() => props.onOpen()}>
+            Phone page
+          </Button>
+          <Button
+            kind="ghost"
+            size="sm"
+            label={`Remove ${props.phone.name}`}
+            disabled={props.store.away()}
+            onClick={() => props.onRemove()}
+          >
+            Remove
+          </Button>
+        </>
       }
       onClose={props.onClose}
     >
@@ -222,11 +240,12 @@ export function PhoneDialog(props: { phone: PairedPhone; store: PhoneStore; canP
   );
 }
 
-function LastSeen(props: { on: boolean; ms?: number; more?: string }) {
+function LastSeen(props: { on: boolean; ms?: number; pairedMs?: number; more?: string }) {
   const now = useNow();
   const more = () => {
     if (props.on) return props.more;
-    return props.ms === undefined ? undefined : ` · last seen ${dayAndTime(props.ms, now())}`;
+    if (props.ms !== undefined) return ` · last seen ${dayAndTime(props.ms, now())}`;
+    return props.pairedMs === undefined ? undefined : ` · paired ${dayAndTime(props.pairedMs, now())}, not seen since`;
   };
   return <DevicePoint on={props.on} more={more()} />;
 }
