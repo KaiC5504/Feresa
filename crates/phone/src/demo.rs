@@ -593,6 +593,7 @@ fn about(now: i64, mark: Mark) -> About {
     let at_work = matches!(mark, Mark::Running | Mark::NeedsYou);
     About {
         can_stop: at_work,
+        starting: false,
         can_retry: mark == Mark::Failed,
         plan: vec![
             step("Find why a failed upload is dropped", PlanState::Done),

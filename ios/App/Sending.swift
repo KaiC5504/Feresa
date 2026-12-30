@@ -52,6 +52,17 @@ struct PictureLink: Identifiable, Hashable {
     let id: String
 }
 
+private extension About {
+    /// Nil while an agent runs that can have been handed a message.
+    var lacksAgent: LacksAgent? { starting ? .starting : canStop ? nil : .atRest }
+}
+
+private enum LacksAgent { case starting, atRest }
+
+private extension Row {
+    var isQueued: Bool { if case .you(_, _, _, _, true, _) = body { true } else { false } }
+}
+
 extension Model {
     /// Out of the box and into the chat at once; the library brings it to the PC, once, however long that takes.
     func send(_ thread: String) {
@@ -144,9 +155,13 @@ extension Model {
     @discardableResult
     func act(_ thread: String, _ work: (Phone) async throws -> Void) async -> Bool {
         guard let phone else { return false }
+        return await attempt(thread) { try await work(phone) }
+    }
+
+    private func attempt(_ thread: String, _ work: () async throws -> Void) async -> Bool {
         chatTrouble[thread] = nil
         do {
-            try await work(phone)
+            try await work()
             return true
         } catch {
             chatTrouble[thread] = error.localizedDescription
@@ -156,6 +171,29 @@ extension Model {
 
     func stop(_ thread: String) async {
         if await act(thread, { try await $0.stop(threadId: thread) }) { feel() }
+    }
+
+    func sendNow(_ item: String, in thread: String) async {
+        guard sentNow[thread, default: []].insert(item).inserted else { return }
+        let taken = await attempt(thread) {
+            #if DEBUG
+            if let lateChats { return try await lateChats.sendNow(thread) }
+            #endif
+            guard let phone else { throw PhoneError.NotPaired }
+            try await phone.sendNow(threadId: thread, itemId: item)
+        }
+        if taken { feel() } else { sentNow[thread]?.remove(item) }
+    }
+
+    /// An agent that ended before it read them leaves them waiting like the others.
+    func settleSentNow(_ page: ChatPage, after before: ChatPage?) {
+        guard let sent = sentNow[page.threadId] else { return }
+        // One that lacked its agent all along can have been pressed since.
+        if let lacks = page.about?.lacksAgent, lacks != before?.about?.lacksAgent {
+            return sentNow[page.threadId] = nil
+        }
+        let still = sent.filter { id in page.rows.contains { $0.id == id && $0.isQueued } }
+        if still != sent { sentNow[page.threadId] = still }
     }
 
     /// A small tap in the hand: the PC has it.
