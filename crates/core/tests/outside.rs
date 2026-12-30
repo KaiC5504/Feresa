@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use feresa_agents::driver::HookAnswer;
-use feresa_core::github::FakeGh;
+use feresa_core::github::{FakeGh, GhError};
 use feresa_core::outside::{Advice, OutsideAdvisor};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
@@ -89,8 +89,7 @@ fn text(id: &str, by: &str, body: &str) -> Value {
     })
 }
 
-/// Issue 5 on GitHub from now on, by itself and in the list.
-fn github_has(by: &str, body: &str, comments: &[Value]) {
+fn issue_five(by: &str, body: &str, comments: &[Value]) -> Value {
     let mut issue = text("I_5", by, body);
     let own = json!({
         "__typename": "Issue",
@@ -119,6 +118,12 @@ fn github_has(by: &str, body: &str, comments: &[Value]) {
         .as_object_mut()
         .unwrap()
         .extend(own.as_object().unwrap().clone());
+    issue
+}
+
+/// Issue 5 on GitHub from now on, by itself and in the list.
+fn github_has(by: &str, body: &str, comments: &[Value]) {
+    let issue = issue_five(by, body, comments);
     let one = json!({"data": {"repository": {"nameWithOwner": "o/app", "issue": issue}}});
     gh().reply("query Issue(", one.to_string());
     let page = json!({"hasNextPage": false, "endCursor": null});
@@ -276,6 +281,143 @@ async fn an_agent_gets_a_strangers_text_only_as_the_owner_allowed_it() {
     desk.allow("C_1", OutsideChoice::Nothing).await;
     let given = read(&mut tools).await;
     assert!(!given.contains("plum"), "taken back: {given}");
+    desk.lab.stop().await;
+}
+
+/// One answer about `item`'s timeline, of 100 entries GitHub would give at most.
+fn part(item: &str, total: u32, info: Value, comments: &[Value]) -> String {
+    let timeline = json!({"totalCount": total, "pageInfo": info, "nodes": comments});
+    json!({"data": {"repository": {item: {"timelineItems": timeline}}}}).to_string()
+}
+
+fn comment(day: u32, body: &str) -> Value {
+    let mut comment = text(&format!("C_{day}"), "owner", body);
+    comment["createdAt"] = format!("2026-12-{day:02}T00:00:00Z").into();
+    comment
+}
+
+/// Issue 5 with `total` entries, of which GitHub first gives only the oldest.
+fn github_has_long(total: u32, oldest: &[Value]) {
+    let mut issue = issue_five("owner", "It stops at once.", oldest);
+    issue["timelineItems"]["totalCount"] = total.into();
+    issue["timelineItems"]["pageInfo"] = json!({"hasNextPage": true, "endCursor": "oldest"});
+    let one = json!({"data": {"repository": {"nameWithOwner": "o/app", "issue": issue}}});
+    gh().reply("query Issue(", one.to_string());
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_newest_of_a_long_issue_and_how_much_is_left_out() {
+    let mut desk = Desk::new().await;
+    let (_agent, mut tools) = desk.chat().await;
+
+    github_has_long(4, &[comment(1, "First apple.")]);
+    let info = json!({"hasPreviousPage": true, "startCursor": "c3"});
+    let newest = [comment(3, "Third cherry."), comment(4, "Fourth date.")];
+    gh().reply("query MoreIssueTimeline(", part("issue", 4, info, &newest));
+    let info = json!({"hasPreviousPage": false, "startCursor": "c2"});
+    let middle = [comment(2, "Second banana.")];
+    gh().reply("before=c3", part("issue", 4, info, &middle));
+    let given = read(&mut tools).await;
+    let places: Vec<_> = ["apple", "banana", "cherry", "date"]
+        .iter()
+        .map(|word| {
+            given
+                .find(word)
+                .unwrap_or_else(|| panic!("{word}: {given}"))
+        })
+        .collect();
+    assert!(places.is_sorted(), "{given}");
+    assert!(!given.contains("left out"), "{given}");
+    let calls = gh().calls();
+    let mut more = calls.iter().map(|call| call.line());
+    let first = more.find(|line| line.contains("query MoreIssueTimeline("));
+    let first = first.unwrap();
+    assert!(first.contains("after=oldest"), "{first}");
+    assert!(first.contains("last=100"), "{first}");
+
+    // One so long that Feresa does not read all of it.
+    github_has_long(900, &[comment(1, "First apple.")]);
+    let info = json!({"hasPreviousPage": true, "startCursor": "c10"});
+    let stranger = text("C_11", "Mika", "Mine stops at plum.");
+    let newest = [comment(10, "Last elderberry."), stranger];
+    let newest = part("issue", 900, info, &newest);
+    gh().reply("query MoreIssueTimeline(", newest);
+    for (before, day, start) in [("c10", 9, "c9"), ("c9", 8, "c8"), ("c8", 7, "c7")] {
+        let info = json!({"hasPreviousPage": true, "startCursor": start});
+        let page = [comment(day, "One of the newer.")];
+        gh().reply(&format!("before={before}"), part("issue", 900, info, &page));
+    }
+    let given = read(&mut tools).await;
+    assert!(given.contains("First apple."), "{given}");
+    assert!(given.contains("Last elderberry."), "{given}");
+    let gap = given.find("[Left out here: 894 entries").unwrap();
+    assert!(given.find("First apple.").unwrap() < gap, "{given}");
+    assert!(gap < given.find("One of the newer.").unwrap(), "{given}");
+    assert!(!given.contains("plum"), "{given}");
+    assert!(given.contains("Held back"), "{given}");
+
+    // GitHub fails for the newest: the rest is given, and says so.
+    gh().fail("query MoreIssueTimeline(", GhError::TimedOut);
+    let given = read(&mut tools).await;
+    let gap = given.find("[Left out here: 899 entries").unwrap();
+    assert!(given.find("First apple.").unwrap() < gap, "{given}");
+    assert!(given.contains("read it again"), "{given}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_newest_of_a_long_pull_request() {
+    let mut desk = Desk::new().await;
+    let (_agent, mut tools) = desk.chat().await;
+    let mut pull = recorded_pull();
+    let timeline = &mut pull["data"]["repository"]["pullRequest"]["timelineItems"];
+    timeline["pageInfo"] = json!({"hasNextPage": true, "endCursor": "oldest"});
+    for query in ["query Pull(", "query PullCommits("] {
+        gh().reply(query, pull.to_string());
+    }
+    let info = json!({"hasPreviousPage": false, "startCursor": "c2"});
+    let newest = [comment(30, "Last elderberry.")];
+    gh().reply(
+        "query MorePullTimeline(",
+        part("pullRequest", 300, info, &newest),
+    );
+    let asked = json!({"number": 15178, "kind": "pull"});
+    let (given, is_error) = tools.call_tool("read_issue", asked).await;
+    assert!(!is_error, "{given}");
+    assert!(given.contains("Last elderberry."), "{given}");
+    assert!(!given.contains("left out"), "{given}");
+
+    let info = json!({"hasPreviousPage": true, "startCursor": "c2"});
+    gh().reply(
+        "query MorePullTimeline(",
+        part("pullRequest", 300, info, &newest),
+    );
+    let asked = json!({"number": 15178, "kind": "pull"});
+    let (given, _) = tools.call_tool("read_issue", asked).await;
+    assert!(given.contains("[Left out here: up to "), "{given}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_long_answer_says_how_many_lines_are_left() {
+    let mut desk = Desk::new().await;
+    let (_agent, mut tools) = desk.chat().await;
+    let long = "Many plums stop here.\n".repeat(3000);
+    github_has("owner", &long, &[comment(2, "Last elderberry.")]);
+    let given = read(&mut tools).await;
+    assert!(!given.contains("elderberry"), "it fits one answer");
+    let (_, more) = given.split_once("[More: ").unwrap();
+    let numbers: Vec<usize> = more
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    let [left, from] = numbers[..] else {
+        panic!("{more}");
+    };
+    let asked = json!({"number": 5, "from": from + left - 1});
+    let (last, is_error) = tools.call_tool("read_issue", asked).await;
+    assert!(!is_error, "{last}");
+    assert_eq!(last.trim_end(), "Last elderberry.");
     desk.lab.stop().await;
 }
 

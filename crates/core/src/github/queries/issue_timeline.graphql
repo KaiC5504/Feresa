@@ -1,0 +1,38 @@
+fragment IssueTimeline on Issue {
+  timelineItems(
+    first: $first
+    last: $last
+    after: $after
+    before: $before
+    itemTypes: [ISSUE_COMMENT, LABELED_EVENT, UNLABELED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT, CROSS_REFERENCED_EVENT, CONNECTED_EVENT, RENAMED_TITLE_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, LOCKED_EVENT, UNLOCKED_EVENT, PINNED_EVENT, UNPINNED_EVENT, SUB_ISSUE_ADDED_EVENT, SUB_ISSUE_REMOVED_EVENT]
+  ) {
+    totalCount
+    pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+    nodes {
+      __typename
+      ...Comment
+      ...Labeled
+      ...Unlabeled
+      ...Assigned
+      ...Unassigned
+      ...Closed
+      ...Reopened
+      ...CrossReferenced
+      ...Renamed
+      ...Milestoned
+      ...Demilestoned
+      ...Locked
+      ...Unlocked
+      ... on PinnedEvent { actor { login avatarUrl(size: 64) } createdAt }
+      ... on UnpinnedEvent { actor { login avatarUrl(size: 64) } createdAt }
+      ... on SubIssueAddedEvent { actor { login avatarUrl(size: 64) } createdAt subIssue { number title repository { nameWithOwner } } }
+      ... on SubIssueRemovedEvent { actor { login avatarUrl(size: 64) } createdAt subIssue { number title repository { nameWithOwner } } }
+      ... on ConnectedEvent {
+        actor { login avatarUrl(size: 64) }
+        createdAt
+        source { ... on Issue { number title } ... on PullRequest { number title } }
+        subject { ... on Issue { number title } ... on PullRequest { number title } }
+      }
+    }
+  }
+}

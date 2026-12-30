@@ -320,6 +320,7 @@ pub(crate) async fn issue(core: &Core, params: &GithubItemParams) -> Result<Gith
         assignees: issue.assignees,
         timeline,
         more_on_github: false,
+        left_out: None,
         linked: Vec::new(),
     })
 }

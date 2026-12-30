@@ -950,7 +950,7 @@ fn tools(has_phone: bool, no_project: bool) -> Vec<Value> {
             json!({
                 "number": {"type": "integer", "minimum": 1},
                 "kind": {"type": "string", "enum": ["issue", "pull"], "description": "issue unless given."},
-                "from": {"type": "integer", "minimum": 0, "description": "The line to go on from."},
+                "from": {"type": "integer", "minimum": 0, "description": "The line to go on from. The newest comments are the last lines."},
             }),
             &["number"],
         ),
