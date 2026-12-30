@@ -48,6 +48,10 @@ final class LiveCheck: XCTestCase {
         app.buttons["git status --short"].firstMatch.tap()
         waits("the keyboard did not come up") { app.keyboards.count > 0 }
         app.typeText(" \"it's\" --x")
+        // Its last line, above the commands to pick from.
+        let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "http://localhost:5173/")).firstMatch
+        let chip = app.buttons["git status --short"].firstMatch
+        waits("the newest command is not in view") { newest.exists && newest.frame.maxY <= chip.frame.minY + 1 && newest.isHittable }
         try keep("typing")
         app.buttons["Send"].firstMatch.tap()
         // Straight quotes and two dashes: iOS would have made others of them.

@@ -86,7 +86,8 @@ final class DemoLive {
     func startTerminal(_ model: Model) -> String {
         made += 1
         let id = "demo-new-\(made)"
-        model.terminals?.tabs?.append(TerminalTab(id: id, title: "Terminal \((model.terminals?.tabs?.count ?? 0) + 1)", host: nil, ended: false))
+        let title = "Terminal \((model.terminals?.tabs?.count ?? 0) + 1)"
+        model.terminals?.tabs?.append(TerminalTab(id: id, title: title, host: nil, ended: false))
         return id
     }
 

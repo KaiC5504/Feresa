@@ -172,10 +172,9 @@ struct BrowserPlace: View {
         guard room.width > 0, room.height > 0 else { return }
         let now = Spot(page: chosen, room: room)
         guard now != looked else { return }
-        if let looked, looked.page == chosen {
-            // The keyboard and the bar move for a while.
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-        }
+        // The keyboard and the bar move for a while, and what has just opened is measured before it has its place.
+        let settles = looked.map { $0.page == chosen } ?? false
+        do { try await Task.sleep(for: .milliseconds(settles ? 250 : 50)) } catch { return }
         looked = now
         model.turn(to: .page(
             threadId: thread, pageId: chosen, width: UInt32(room.width), height: UInt32(room.height), scale: Float(displayScale)))

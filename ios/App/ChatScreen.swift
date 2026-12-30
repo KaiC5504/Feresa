@@ -90,7 +90,7 @@ struct ChatScreen: View {
             scrolling = now != .idle
             if scrolling { landing = nil }
         }
-        .onScrollGeometryChange(for: Seen.self) { Seen($0) } action: { was, now in
+        .onScrollGeometryChange(for: ScrollSeen.self) { ScrollSeen($0) } action: { was, now in
             if changedAbove, now.height != was.height {
                 changedAbove = false
                 landing = nil
@@ -257,26 +257,6 @@ struct ChatScreen: View {
         case .connected, .unpaired: forking ? "Forking…" : nil
         case .connecting: "Reconnecting…"
         case .away: "Can't reach \(model.pc(of: thread))"
-        }
-    }
-
-    private struct Seen: Equatable {
-        let offset: CGFloat
-        let height: CGFloat
-        /// The offset at which the content begins.
-        let top: CGFloat
-        /// The height of the page that nothing covers.
-        let room: CGFloat
-        /// How much of the content is still further down.
-        let below: CGFloat
-
-        init(_ page: ScrollGeometry) {
-            offset = page.contentOffset.y
-            height = page.contentSize.height
-            top = -page.contentInsets.top
-            // Already without what the insets cover, unlike the offset, which starts above the content.
-            room = page.containerSize.height
-            below = height - room - (offset - top)
         }
     }
 

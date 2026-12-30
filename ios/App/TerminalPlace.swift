@@ -16,6 +16,7 @@ struct TerminalPlace: View {
     @State private var typing = false
     @State private var ctrl = false
     @State private var atEnd = true
+    @State private var scrolling = false
     @State private var place = ScrollPosition(edge: .bottom)
     @State private var output: Shown?
     @State private var ending: TerminalTab?
@@ -141,11 +142,17 @@ struct TerminalPlace: View {
         .defaultScrollAnchor(.top, for: .alignment)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(atEnd ? .bottom : .top, for: .sizeChanges)
-        .onScrollGeometryChange(for: Bool.self) { page in
-            page.contentSize.height - page.containerSize.height - page.contentOffset.y + page.contentInsets.bottom < 40
-        } action: { _, now in
-            atEnd = now
+        .onScrollGeometryChange(for: ScrollSeen.self) { ScrollSeen($0) } action: { _, now in
+            if scrolling {
+                atEnd = now.below < 40
+            } else if atEnd, now.below > 1 {
+                // The keyboard and the row below take room without a finger having left the end.
+                place.scrollTo(y: now.offset + now.below - now.top)
+            } else if now.below < 40 {
+                atEnd = true
+            }
         }
+        .onScrollPhaseChange { _, phase in scrolling = phase != .idle }
         .foldsBar($barFolded)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
