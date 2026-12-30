@@ -143,6 +143,40 @@ shot() { xcrun simctl io "$udid" screenshot "$HERE/shots/$1.png" > /dev/null 2>&
 open_app() { xcrun simctl launch --terminate-running-process "$udid" __APP_ID__ "$@" > /dev/null; }
 """
 
+PICTURES = r"""
+small=$(mktemp -d)
+trap 'rm -rf "$small"' EXIT
+# A picture as the numbers of its 33 by 72 pixels, without the rows of the status bar.
+shrink() {
+  sips -s format bmp -z 72 33 "$1" --out "$small/one.bmp" > /dev/null 2>&1
+  od -An -v -tu1 "$small/one.bmp" | tr -s ' ' '\n' | awk 'NF && ++n > 138 + 33 * 4 * 5 && n % 4 != 2' > "$2"
+}
+blank() { sort -n "$1" | awk 'NR == 1 { low = $1 } END { exit !($1 - low < 12) }'; }
+# All but one number in a hundred: some marks never stop twinkling.
+same() { [ -s "$2" ] && paste "$1" "$2" | awk '($1 - $2) ^ 2 > 144 { n++ } END { exit !(n * 100 <= NR) }'; }
+
+xcrun simctl io "$udid" screenshot "$small/springboard.png" > /dev/null 2>&1
+shrink "$small/springboard.png" "$small/springboard"
+never=0
+# How long the app takes to draw depends on what else the Mac does, so the picture is the first that shows the app and
+# is like the one before it.
+picture() {
+  local name=$1 drawn=0
+  : > "$small/last"
+  open_app -Screen "$name"
+  for _ in $(seq 60); do
+    sleep 0.5
+    shot "$name"
+    shrink "$HERE/shots/$name.png" "$small/now"
+    if blank "$small/now" || same "$small/now" "$small/springboard"; then continue; fi
+    drawn=1
+    if same "$small/now" "$small/last"; then return; fi
+    mv "$small/now" "$small/last"
+  done
+  if [ $drawn = 1 ]; then echo "$name never came to rest"; else echo "$name stayed blank"; never=1; fi
+}
+"""
+
 CHECK = r"""
 check() {
   local name=$1 passed=$2
@@ -268,9 +302,8 @@ def main() -> None:
     elif args.files:
         steps = FILES
     else:
-        # The first start of a new build takes the longest.
-        steps = "open_app -Screen home\nsleep 10\n"
-        steps += "".join(f"open_app -Screen {name}\nsleep 4\nshot {name}\n" for name in args.screens or SCREENS)
+        steps = PICTURES + "".join(f"picture {name}\n" for name in args.screens or SCREENS)
+        steps += "[ $never = 0 ] || exit __CHECK_FAILED__\n"
     script = BUILD + SIM.replace("__TEXT_SIZE__", args.text_size) + steps
     script = script.replace("__CHECK_FAILED__", str(CHECK_FAILED))
     code = on_mac("sim", "RUST_TARGET=aarch64-apple-ios-sim\n" + script)

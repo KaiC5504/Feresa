@@ -34,7 +34,7 @@ extension View {
         let more = more()
         return contentShape(.contextMenuPreview, .rect(cornerRadius: radius, style: .continuous))
             .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                Button("Copy", menu: .copy) { UIPasteboard.general.string = text }
                 more
             }
     }

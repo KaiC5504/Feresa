@@ -27,8 +27,7 @@ struct ChatBar: View {
         ZStack {
             HStack {
                 Button { dismiss() } label: {
-                    Image(systemName: "chevron.left")
-                        .type(16, .semibold)
+                    Icon(.back, size: 22)
                         .foregroundStyle(Color.text1)
                         .frame(width: Self.size, height: Self.size)
                         .glassEffect(.regular.interactive(), in: .circle)
@@ -55,7 +54,7 @@ struct ChatBar: View {
                 if let mark { StatusMark(kind: mark, size: 16.5) }
                 Text(title).type(16, .semibold).foregroundStyle(Color.text1).lineLimit(1)
                 if open != nil {
-                    Image(systemName: "chevron.down").type(10.5, .bold).foregroundStyle(Color.text3)
+                    Icon(.chevronDown, size: 16).foregroundStyle(Color.text3)
                 }
             }
             .padding(.horizontal, 15)

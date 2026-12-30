@@ -103,11 +103,11 @@ struct FolderSheet: View {
     private func list(_ here: PcFolders) -> some View {
         LazyVStack(spacing: 0) {
             if let up = PcPath.up(here.path) {
-                Button { go(up) } label: { row("Up to \(PcPath.name(up))", "arrow.turn.left.up", quiet: true) }
+                Button { go(up) } label: { row("Up to \(PcPath.name(up))", .up, quiet: true) }
                     .buttonStyle(SurfaceButton())
             }
             ForEach(here.folders, id: \.self) { folder in
-                Button { go(PcPath.join(here.path, folder)) } label: { row(folder, "folder") }
+                Button { go(PcPath.join(here.path, folder)) } label: { row(folder, .folder) }
                     .buttonStyle(SurfaceButton())
             }
             if here.folders.isEmpty { words("No folders in here.") }
@@ -115,16 +115,14 @@ struct FolderSheet: View {
         .padding(.vertical, 4)
     }
 
-    private func row(_ name: String, _ icon: String, quiet: Bool = false) -> some View {
+    private func row(_ name: String, _ icon: IconName, quiet: Bool = false) -> some View {
         HStack(spacing: 13) {
-            Image(systemName: icon).type(17).foregroundStyle(Color.text2).frame(width: 26)
-                .accessibilityHidden(true)
+            Icon(icon, size: 23).foregroundStyle(Color.text2).frame(width: 26)
             Text(name).type(16.5, quiet ? .regular : .medium).foregroundStyle(quiet ? Color.text2 : .text1)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
             if !quiet {
-                Image(systemName: "chevron.right").type(14, .medium).foregroundStyle(Color.text3)
-                    .accessibilityHidden(true)
+                Icon(.chevron, size: 19).foregroundStyle(Color.text3)
             }
         }
         .padding(.horizontal, 20)

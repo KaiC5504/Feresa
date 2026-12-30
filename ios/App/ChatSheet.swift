@@ -45,7 +45,7 @@ struct ChatSheet: View {
                 }
                 .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
+                    Button { dismiss() } label: { Icon(.close, size: 23, label: "Close") }
                 }
             }
             .navigationDestination(for: String.self) { DiffPage(thread: thread, path: $0) }
@@ -242,19 +242,18 @@ private struct PlanSection: View {
 private struct RunningSection: View {
     let tasks: [RunningTask]
 
-    private static let kinds: [(TaskKind, String, String)] = [
-        (.agent, "Agents", "sparkles"), (.command, "Commands", "terminal"), (.monitor, "Monitors", "eye"),
-        (.workflow, "Workflows", "arrow.triangle.branch"),
+    private static let kinds: [(TaskKind, IconName)] = [
+        (.agent, .agents), (.command, .terminal), (.monitor, .eye), (.workflow, .flow), (.other, .tool),
     ]
 
     var body: some View {
         SheetSection(title: "Running", detail: "\(tasks.count)") {
             TimelineView(.periodic(from: .now, by: 1)) { now in
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Self.kinds, id: \.0) { kind, _, icon in
+                    ForEach(Self.kinds, id: \.0) { kind, icon in
                         ForEach(tasks.filter { $0.kind == kind }, id: \.id) { task in
                             HStack(spacing: 11) {
-                                Image(systemName: icon).type(14).foregroundStyle(Color.text3).frame(width: 20)
+                                Icon(icon, size: 19).foregroundStyle(Color.text3).frame(width: 20)
                                 Text(task.name).type(15.5).lineLimit(1)
                                 Spacer(minLength: 0)
                                 Text(elapsed(now.date.timeIntervalSince1970 - Double(task.startedMs) / 1000))
@@ -304,8 +303,7 @@ private struct FileRow: View {
             .type(14)
             .monospacedDigit()
             .fixedSize()
-            Image(systemName: "chevron.right").type(12, .semibold).foregroundStyle(Color.text3)
-                .accessibilityHidden(true)
+            Icon(.chevron, size: 17).foregroundStyle(Color.text3)
         }
         .frame(minHeight: 48)
     }
@@ -470,7 +468,7 @@ private struct PickRow: View {
         Menu {
             ForEach(choices, id: \.id) { choice in
                 Button { if choice.id != picked { pick(choice.id) } } label: {
-                    if choice.id == picked { Label(choice.label, systemImage: "checkmark") } else { Text(choice.label) }
+                    if choice.id == picked { Label { Text(choice.label) } icon: { Image(menu: .check) } } else { Text(choice.label) }
                 }
             }
         } label: {
@@ -481,7 +479,7 @@ private struct PickRow: View {
                     .type(15.5)
                     .foregroundStyle(Color.text2)
                     .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down").type(12, .semibold).foregroundStyle(Color.text3)
+                Icon(.choose, size: 17).foregroundStyle(Color.text3)
             }
             .frame(minHeight: 48)
             .contentShape(.rect)

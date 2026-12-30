@@ -100,8 +100,7 @@ struct WriteBox<Chips: View, Main: View>: View {
         .overlay(alignment: .bottom) {
             HStack(spacing: 0) {
                 Button { picking = true } label: {
-                    Image(systemName: "plus")
-                        .type(18)
+                    Icon(.attach, size: 22)
                         .foregroundStyle(Color.text1)
                         .frame(width: 36, height: 36)
                         .background(Color.button, in: .circle)
@@ -154,11 +153,11 @@ struct PhotoStrip: View {
                         .clipShape(.rect(cornerRadius: 14, style: .continuous))
                         .accessibilityLabel("Photo")
                         .overlay(alignment: .topTrailing) {
-                            Button("Remove", systemImage: "xmark") {
+                            Button {
                                 model.written[key]?.photos.removeAll { $0.id == photo.id }
+                            } label: {
+                                Icon(.close, size: 16, label: "Remove")
                             }
-                            .labelStyle(.iconOnly)
-                            .type(11, .bold)
                             .frame(width: 24, height: 24)
                             .background(Color.page.opacity(0.8), in: .circle)
                             .padding(4)
@@ -223,15 +222,19 @@ extension View {
 struct BoxButton: View {
     var stops = false
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: stops ? "stop.fill" : "arrow.up")
-                .type(stops ? 13 : 17, .bold)
-                .foregroundStyle(Color.page)
-                .frame(width: 36, height: 36)
-                .background(Color.text1, in: .circle)
-                .contentTransition(.symbolEffect(.replace))
+            ZStack {
+                Icon(stops ? .stop : .up, size: 22)
+                    .id(stops)
+                    .transition(still ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
+            }
+            .foregroundStyle(Color.page)
+            .frame(width: 36, height: 36)
+            .background(Color.text1, in: .circle)
+            .animation(.glide, value: stops)
         }
         .buttonStyle(RoundPress())
         .accessibilityLabel(stops ? "Stop" : "Send")
@@ -260,7 +263,7 @@ struct WaitingRow: View {
         VStack(alignment: .trailing, spacing: 5) {
             if !message.text.isEmpty { Bubble(text: message.text).opacity(message.refused == nil ? 0.6 : 1) }
             if message.pictures > 0 {
-                Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", systemImage: "photo")
+                Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", icon: .image, size: 17)
             }
             WaitingWords(message: message).multilineTextAlignment(.trailing)
             if message.canChange, message.refused != nil || model.isAway(message.threadId) { WaitingButtons(message: message) }
