@@ -14,10 +14,14 @@
 }
 
 /* Claude works in it: it has to go on drawing, though nobody sees it, and Chromium stops drawing what is fully clear. */
-.web-page:is(.is-live, .is-waking) {
+.web-page:is(.is-live, .is-waking, .is-afar) {
   z-index: -1;
   visibility: visible;
   opacity: 0.001;
+}
+
+.web-page.is-afar {
+  transform-origin: 0 0;
 }
 
 .web-page.is-front {

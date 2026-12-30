@@ -21,15 +21,19 @@ const DOMAINS: Record<ToolLevel, string[]> = {
 
 const LOOK_FOR_MOUSE_EVERY = 30;
 
+type Drawn = { screen: Screen; scale: number };
+
 type PageTools = {
   level: ToolLevel;
   /** Ends what `level` listens to. */
   ends: (() => void)[];
   screen?: Screen;
+  /** The phone the owner sees the page on, which goes before `screen`, and how much larger the page is drawn for it. */
+  live?: Drawn;
   /** In the window. The interface gives a phone's page an area of the phone's own shape. */
   area?: Rectangle;
   /** The screen the page has now, and how much smaller it is drawn. */
-  drawn?: { screen: Screen; scale: number; end(): void };
+  drawn?: Drawn & { end(): void };
   /** The owner's next click there picks an element. */
   picks: boolean;
 };
@@ -62,7 +66,7 @@ export class Tools {
     const of = this.pages.all().flatMap((page) => {
       const tools = this.of.get(page);
       if (tools === undefined) return [];
-      const { ends: _, drawn, ...more } = tools;
+      const { ends: _, live: _live, drawn, ...more } = tools;
       return [{ page: page.id, ...more, ...(drawn === undefined ? {} : { drawn: { screen: drawn.screen, scale: drawn.scale } }) }];
     });
     return { of, front: this.front, over: this.over };
@@ -91,6 +95,13 @@ export class Tools {
   /** How much smaller than its own size a phone's page is drawn. */
   scaleOf(id: string): number {
     return this.get(id)?.tools.drawn?.scale ?? 1;
+  }
+
+  setLive(id: string, live: Drawn | undefined) {
+    const found = this.get(id);
+    if (found === undefined) return;
+    found.tools.live = live;
+    this.draw(id);
   }
 
   private listen(id: string, level: ToolLevel) {
@@ -125,8 +136,9 @@ export class Tools {
       page: { cdp },
       tools,
     } = found;
-    const { screen, area, drawn } = tools;
-    if (screen === undefined) {
+    const { live, area, drawn } = tools;
+    const screen = live?.screen ?? tools.screen;
+    if (screen === undefined || (live === undefined && area === undefined)) {
       if (drawn === undefined) return;
       tools.drawn = undefined;
       cdp.tell("Emulation.clearDeviceMetricsOverride");
@@ -134,9 +146,8 @@ export class Tools {
       this.setMouse(id);
       return drawn.end();
     }
-    if (area === undefined) return;
     const { width, height, density } = screen;
-    const scale = Math.max(Math.min(area.width / width, area.height / height), 0.01);
+    const scale = live?.scale ?? Math.max(Math.min(area!.width / width, area!.height / height), 0.01);
     if (drawn?.screen === screen && drawn.scale === scale) return;
     tools.drawn = { screen, scale, end: drawn?.end ?? cdp.hold() };
     cdp.tell("Emulation.setDeviceMetricsOverride", {
@@ -188,7 +199,7 @@ export class Tools {
     const found = this.get(id);
     if (found === undefined) return;
     const { page, tools } = found;
-    const enabled = tools.drawn !== undefined && this.over === id && !page.claude && !tools.picks;
+    const enabled = tools.drawn !== undefined && tools.live === undefined && this.over === id && !page.claude && !tools.picks;
     page.cdp.tell("Emulation.setEmitTouchEventsForMouse", { enabled, configuration: enabled ? "mobile" : "desktop" });
   }
 

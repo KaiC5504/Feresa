@@ -3,38 +3,40 @@ use ts_rs::TS;
 
 use crate::{
     AgentKind, AppAsked, AppPrograms, AppUseParams, AtWork, Bookmark, BrowserAnswerParams,
-    BrowserAsked, BrowserForgetParams, BrowserHistoryParams, BrowserSetBookmarkParams,
-    BrowserSuggestParams, BrowserUseParams, BrowserVisitParams, Changes, ChatPrograms,
-    ContextReport, Decision, DefaultBranches, DeleteCheck, DeviceCheckProjectParams,
-    DeviceDefaultBranchParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
-    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams,
-    DeviceSendProjectParams, DeviceSetRunsFolderParams, DeviceStopFilesParams,
-    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
-    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
-    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
-    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubChangeIssueParams,
-    GithubChangeParams, GithubChangedIssue, GithubComment, GithubCommentParams, GithubCounts,
-    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
-    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
-    GithubProjectParams, GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams,
-    GithubStatus, GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
+    BrowserAsked, BrowserForgetParams, BrowserHistoryParams, BrowserLookedParams,
+    BrowserPictureParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
+    BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DefaultBranches,
+    DeleteCheck, DeviceCheckProjectParams, DeviceDefaultBranchParams, DeviceFolders,
+    DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams, DevicePairConfirmParams,
+    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
+    DeviceSendFilesParams, DeviceSendProjectParams, DeviceSetRunsFolderParams,
+    DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
+    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
+    DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
+    FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
+    FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangeParams, GithubChangedIssue,
+    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
+    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
+    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
+    GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams, GithubStatus,
+    GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
     GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles,
     LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
     LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move,
-    MoveCheck, OutsideAllowParams, OutsideOpinion, OutsideTextParams, PageAnswer, PageSuggestion,
-    PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams,
-    PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview, ProgramStopParams,
-    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck,
-    ProjectCreateParams, ProjectId, ProjectProposal, ProjectProposalParams, ProjectProposeParams,
-    ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId, SessionMoveCancelParams,
-    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SimulatorAsked,
-    SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams,
-    SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
-    SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
-    WorkThroughPickParams, WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
+    MoveCheck, OutsideAllowParams, OutsideOpinion, OutsideTextParams, OwnerAsked, PageAnswer,
+    PageLook, PageLookOver, PageSeen, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
+    PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
+    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectCreateParams, ProjectId,
+    ProjectProposal, ProjectProposalParams, ProjectProposeParams, ReadMark, ScreenAsked,
+    ScreenUseParams, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
+    SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
+    SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
+    SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WebImageParams,
+    WorkThrough, WorkThroughChanged, WorkThroughParams, WorkThroughPickParams,
+    WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1236,6 +1238,10 @@ methods! {
     BrowserUse = "browser.use": BrowserUseParams => PageAnswer;
     /// An answer nobody waits for any more is dropped.
     BrowserAnswer = "browser.answer": BrowserAnswerParams => Empty;
+    /// All pages of the session a phone looks at, again whenever something of them changes.
+    BrowserLooked = "browser.looked": BrowserLookedParams => Empty;
+    /// How the page that is shown looks now. The window sends the next one after `browser.seen`.
+    BrowserPicture = "browser.picture": BrowserPictureParams => Empty;
     /// As `browser.use`, for the iOS simulator; the window answers with `browser.answer` too.
     SimulatorUse = "simulator.use": SimulatorUseParams => PageAnswer;
     /// As `browser.use`, for the screen of another device; the window answers with `browser.answer` too.
@@ -1331,6 +1337,12 @@ events! {
     OnPrograms = "programs.changed": ChatPrograms;
     /// Only to the last connection that sent `browser.serve`, which owes a `browser.answer`.
     OnBrowserAsked = "browser.asked": BrowserAsked;
+    /// As `browser.asked`, in the order the owner did it on the phone.
+    OnOwnerAsked = "browser.owner_asked": OwnerAsked;
+    /// Only to the last connection that sent `browser.serve`, as the two below.
+    OnPageLook = "browser.look": PageLook;
+    OnPageLookOver = "browser.look_over": PageLookOver;
+    OnPageSeen = "browser.seen": PageSeen;
     /// As `browser.asked`.
     OnSimulatorAsked = "simulator.asked": SimulatorAsked;
     /// As `browser.asked`.

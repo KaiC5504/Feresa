@@ -2,6 +2,7 @@ import { session } from "electron";
 import { Claude } from "./claude";
 import { FromChrome } from "./fromChrome";
 import type { KeptBrowser } from "./kept";
+import { Live } from "./live";
 import { PARTITION, Pages } from "./pages";
 import type { Commands, Shell } from "./shell";
 import { SignIns } from "./signIns";
@@ -15,6 +16,7 @@ export class Browser {
   private readonly fromChrome: FromChrome;
   private readonly tools: Tools;
   private readonly claude: Claude;
+  private readonly live: Live;
 
   constructor(shell: Shell, kept?: KeptBrowser) {
     this.signIns = new SignIns(shell, kept?.signIns);
@@ -22,10 +24,15 @@ export class Browser {
     this.pages = new Pages(shell, kept?.pages);
     this.tools = new Tools(shell, this.pages, kept?.tools);
     this.claude = new Claude(shell, this.pages, this.tools, kept?.claude);
+    this.live = new Live(shell, this.pages, this.tools, this.claude.focus);
+    this.claude.pointed = (page, at) => this.live.pointed(page, at);
+    // The program before ended them.
+    if (kept !== undefined) shell.emit("feresa://browser/live-over", null);
     this.commands = {
       ...this.pages.commands,
       ...this.tools.commands,
       ...this.claude.commands,
+      ...this.live.commands,
       ...this.signIns.commands,
       ...this.fromChrome.commands,
       ...this.signIns.around(this.pages.commands),
@@ -39,6 +46,7 @@ export class Browser {
   }
 
   keep(): KeptBrowser {
+    this.live.endAll();
     return {
       signIns: this.signIns.keep(),
       copied: this.fromChrome.copied,

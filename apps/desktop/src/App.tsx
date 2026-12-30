@@ -2,6 +2,7 @@ import { batch, createEffect, createMemo, createSignal, type JSX, lazy, Match, o
 import "./App.css";
 import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
+import { createLooks } from "./browser/looks";
 import { AppPreview, ClaudePreview, ScreenPreview, SimulatorPreview } from "./browser/ClaudePreview";
 import { editAddress, PagePicture, PageTab } from "./browser/PageTab";
 import { createHomecoming } from "./browser/home";
@@ -225,6 +226,7 @@ export function App(props: {
   const notice = createNotice();
   const browsing = props.browser && createBrowsing(props.browser, chatConnection, state, pages, notice);
   const claudePages = props.browser && createClaudePages(props.browser, conn, state, pages, notice.attempt);
+  if (props.browser && browsing && claudePages) createLooks(props.browser, conn, state, pages, claudePages, browsing.tools);
   const simulators = props.simulators && createSimulators(props.simulators, state);
   const claudeSimulators = simulators && createClaudeSimulators(conn, state, simulators, notice.attempt);
   const screens = props.screens && createScreens(props.screens, state, devices);

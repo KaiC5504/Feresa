@@ -21,6 +21,26 @@
   fill: currentColor;
 }
 
+/* The page shows in the phone's size meanwhile. */
+.page-afar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.page-afar > .icon {
+  width: 14px;
+  height: 14px;
+}
+
 /* The page, and the developer tools at its right or under it. */
 .page-work[data-side="bottom"] {
   flex-direction: column;

@@ -1,10 +1,11 @@
 use feresa_protocol::{
     AppUse, BrowserAddDownload, BrowserAnswer, BrowserAnswerParams, BrowserBookmarks,
-    BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
-    BrowserSuggest, BrowserUse, BrowserVisit, Empty, MacClosedTell, ScreenUse, SimulatorUse,
+    BrowserDownloads, BrowserForget, BrowserHistory, BrowserLooked, BrowserPicture, BrowserServe,
+    BrowserSetBookmark, BrowserSuggest, BrowserUse, BrowserVisit, Empty, MacClosedTell, ScreenUse,
+    SimulatorUse,
 };
 
-use crate::browser_use;
+use crate::browser_use::{self, Looked};
 use crate::router::Router;
 use crate::store::browser as store;
 
@@ -69,6 +70,16 @@ pub(super) fn register(router: &mut Router) {
     router.on::<BrowserAnswer, _, _>(async |ctx, params| {
         let BrowserAnswerParams { id, answer } = params;
         ctx.core.browser.answer(ctx.conn.id(), id, answer);
+        Ok(Empty {})
+    });
+    router.on::<BrowserLooked, _, _>(async |ctx, looked| {
+        let (browser, conn, id) = (&ctx.core.browser, ctx.conn.id(), looked.id);
+        browser.looked(conn, id, Looked::Pages(looked));
+        Ok(Empty {})
+    });
+    router.on::<BrowserPicture, _, _>(async |ctx, picture| {
+        let (browser, conn, id) = (&ctx.core.browser, ctx.conn.id(), picture.id);
+        browser.looked(conn, id, Looked::Picture(picture));
         Ok(Empty {})
     });
     router.on::<SimulatorUse, _, _>(async |ctx, params| {

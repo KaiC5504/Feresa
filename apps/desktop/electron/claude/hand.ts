@@ -346,6 +346,7 @@ export class Hand {
   private async spot(at: string): Promise<Spot> {
     const place = twoNumbers(at);
     const spot = await this.hand<Spot>(place === undefined ? `place(${JSON.stringify(at)})` : `spot(${this.inPage(place).join(", ")})`);
+    this.claude.pointed(this.page, spot);
     await this.hand(`point(${spot.x}, ${spot.y})`);
     return spot;
   }

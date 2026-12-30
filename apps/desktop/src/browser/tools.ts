@@ -43,6 +43,7 @@ function createPageTools(shell: BrowserShell, id: string) {
   };
   const [how, set] = createStore<Standing>({ open: false, tab: "elements", turned: false });
   const [picking, setPicking] = createSignal<Picked>();
+  const [afar, setAfar] = createSignal<Screen>();
   const elements = createElements(ask);
   return {
     ask,
@@ -56,6 +57,9 @@ function createPageTools(shell: BrowserShell, id: string) {
     open: () => how.open,
     picking,
     setPicking,
+    /** The owner's phone, while it shows the page. */
+    afar,
+    setAfar,
     level: "off" as ToolLevel,
     console: createConsole(ask),
     network: createNetwork(ask),
@@ -176,6 +180,8 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   }
   function screenOf(id: string): Screen | undefined {
     const { device, turned } = of(id).how;
+    const afar = of(id).afar();
+    if (afar !== undefined) return afar;
     if (device === undefined) return undefined;
     const { width, height, density } = DEVICES[device];
     return turned ? { width: height, height: width, density } : { width, height, density };

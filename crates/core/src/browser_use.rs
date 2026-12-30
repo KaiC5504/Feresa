@@ -1,17 +1,20 @@
 //! Claude's use of the window's web pages, of its iOS simulator, of another device's screen and of
 //! the apps in its tabs: each task goes to the window that has them, and its answer back to the chat's MCP server that waits for it.
+//! A phone's look at the pages goes the same way.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AppAsked, AppPrograms, AppTask, AppUseParams, BrowserAsked, BrowserUseParams, EventKind,
-    FileAsked, MacClosed, MacCommands, MacProgram, OnAppAsked, OnAppPrograms, OnBrowserAsked,
-    OnFileAsked, OnMacCommands, OnScreenAsked, OnSimulatorAsked, PageAnswer, PageTask, RpcError,
+    AppAsked, AppPrograms, AppTask, AppUseParams, BrowserAsked, BrowserLookedParams,
+    BrowserPictureParams, BrowserUseParams, EventKind, FileAsked, MacClosed, MacCommands,
+    MacProgram, OnAppAsked, OnAppPrograms, OnBrowserAsked, OnFileAsked, OnMacCommands,
+    OnOwnerAsked, OnPageLook, OnPageLookOver, OnPageSeen, OnScreenAsked, OnSimulatorAsked,
+    OwnerAsked, OwnerDeed, PageAnswer, PageLook, PageLookOver, PageSeen, PageTask, RpcError,
     ScreenAsked, ScreenUseParams, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
 };
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::events::{Conn, ConnId};
 use crate::router::{conflict, unavailable};
@@ -28,6 +31,8 @@ const WINDOW_ANSWERS_WITHIN: Duration = Duration::from_secs(50);
 pub(crate) struct BrowserUse {
     state: Mutex<State>,
     served: Notify,
+    /// Ends once what the owner's phone asked for last has gone to the window.
+    last_sent: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 #[derive(Default)]
@@ -35,10 +40,62 @@ struct State {
     windows: Vec<Conn>,
     next_id: u64,
     waiting: HashMap<u64, (ConnId, oneshot::Sender<PageAnswer>)>,
+    looks: HashMap<u64, (PageLook, mpsc::UnboundedSender<Looked>)>,
     mac: MacCommands,
     apps: AppPrograms,
     /// What was closed on the Mac under a chat's command, until its Claude is told.
     closed: HashMap<ThreadId, Vec<MacProgram>>,
+}
+
+/// What a look at the pages hears.
+pub(crate) enum Looked {
+    /// Whether there is a window now, which from here on tells anew.
+    Window(bool),
+    Pages(BrowserLookedParams),
+    Picture(BrowserPictureParams),
+}
+
+/// A look at a session's pages, over when dropped.
+pub(crate) struct PagesLook<'a> {
+    browser: &'a BrowserUse,
+    id: u64,
+    told: mpsc::UnboundedReceiver<Looked>,
+}
+
+impl PagesLook<'_> {
+    pub(crate) async fn next(&mut self) -> Option<Looked> {
+        self.told.recv().await
+    }
+
+    /// The phone has the last picture of this page.
+    pub(crate) fn seen(&self, page: String) {
+        if let Some(window) = self.browser.state().windows.last() {
+            window.send::<OnPageSeen>(&PageSeen { id: self.id, page });
+        }
+    }
+}
+
+impl Drop for PagesLook<'_> {
+    fn drop(&mut self) {
+        let mut state = self.browser.state();
+        state.looks.remove(&self.id);
+        if let Some(window) = state.windows.last() {
+            window.send::<OnPageLookOver>(&PageLookOver { id: self.id });
+        }
+    }
+}
+
+impl State {
+    /// Has the window that is asked now tell every look anew, or says that there is none.
+    fn look_anew(&self) {
+        let window = self.windows.last();
+        for (look, told) in self.looks.values() {
+            let _ = told.send(Looked::Window(window.is_some()));
+            if let Some(window) = window {
+                window.send::<OnPageLook>(look);
+            }
+        }
+    }
 }
 
 impl BrowserUse {
@@ -52,11 +109,20 @@ impl BrowserUse {
 
     pub(crate) fn serve(&self, window: Conn) {
         let mut state = self.state();
+        let before = state.windows.last().map(Conn::id);
         state.windows.retain(|known| known.id() != window.id());
         // Also when there are none: it may know of some that ended while it was away.
         window.send::<OnMacCommands>(&state.mac);
         window.send::<OnAppPrograms>(&state.apps);
+        if let Some(old) = state.windows.last()
+            && before == Some(old.id())
+        {
+            for id in state.looks.keys() {
+                old.send::<OnPageLookOver>(&PageLookOver { id: *id });
+            }
+        }
         state.windows.push(window);
+        state.look_anew();
         drop(state);
         self.served.notify_waiters();
     }
@@ -128,8 +194,42 @@ impl BrowserUse {
     /// Whoever waits for this connection hears that it is gone.
     pub(crate) fn left(&self, conn: ConnId) {
         let mut state = self.state();
+        let was_asked = state.windows.last().map(Conn::id) == Some(conn);
         state.windows.retain(|window| window.id() != conn);
+        if was_asked {
+            state.look_anew();
+        }
         state.waiting.retain(|_, (window, _)| *window != conn);
+    }
+
+    /// `look` without its id, which it gets here.
+    pub(crate) fn look(&self, look: PageLook) -> PagesLook<'_> {
+        let mut state = self.state();
+        state.next_id += 1;
+        let id = state.next_id;
+        let (tell, told) = mpsc::unbounded_channel();
+        let look = PageLook { id, ..look };
+        let window = state.windows.last();
+        let _ = tell.send(Looked::Window(window.is_some()));
+        if let Some(window) = window {
+            window.send::<OnPageLook>(&look);
+        }
+        state.looks.insert(id, (look, tell));
+        PagesLook {
+            browser: self,
+            id,
+            told,
+        }
+    }
+
+    /// Only from the window that is asked now.
+    pub(crate) fn looked(&self, conn: ConnId, id: u64, news: Looked) {
+        let state = self.state();
+        if state.windows.last().map(Conn::id) == Some(conn)
+            && let Some((_, told)) = state.looks.get(&id)
+        {
+            let _ = told.send(news);
+        }
     }
 
     /// Only from the connection that was asked.
@@ -222,12 +322,61 @@ pub(crate) async fn run_app(core: &Core, params: AppUseParams) -> Result<PageAns
     ask::<OnAppAsked>(core, thread_id, words, asked).await
 }
 
-/// The words say what closes with the window, what to do once it did, and what is late.
+/// Has the owner's phone do something in the pages of the chat's session. It takes its turn at the
+/// call, behind those before it whose chats are still looked up.
+pub(crate) fn run_owners(
+    core: Arc<Core>,
+    thread_id: ThreadId,
+    page: Option<String>,
+    deed: OwnerDeed,
+) -> impl Future<Output = Result<String, RpcError>> + Send + 'static {
+    let (sent, is_sent) = oneshot::channel::<()>();
+    let before = lock(&core.browser.last_sent).replace(is_sent);
+    async move {
+        if let Some(before) = before {
+            let _ = before.await;
+        }
+        owners(&core, thread_id, page, deed, || drop(sent)).await
+    }
+}
+
+async fn owners(
+    core: &Core,
+    thread_id: ThreadId,
+    page: Option<String>,
+    deed: OwnerDeed,
+    sent: impl FnOnce(),
+) -> Result<String, RpcError> {
+    let words = ["browser", "Look at the page", "page"];
+    let asked = |id, _, session_id| OwnerAsked {
+        id,
+        session_id,
+        page,
+        deed,
+    };
+    let answer = ask_then::<OnOwnerAsked>(core, thread_id, words, asked, sent).await?;
+    if answer.failed {
+        return Err(conflict(answer.text));
+    }
+    Ok(answer.text)
+}
+
 async fn ask<E: EventKind>(
+    core: &Core,
+    thread_id: ThreadId,
+    words: [&str; 3],
+    asked: impl FnOnce(u64, ThreadId, SessionId) -> E::Data,
+) -> Result<PageAnswer, RpcError> {
+    ask_then::<E>(core, thread_id, words, asked, || ()).await
+}
+
+/// The words say what closes with the window, what to do once it did, and what is late.
+async fn ask_then<E: EventKind>(
     core: &Core,
     thread_id: ThreadId,
     [tab, look, late]: [&str; 3],
     asked: impl FnOnce(u64, ThreadId, SessionId) -> E::Data,
+    sent: impl FnOnce(),
 ) -> Result<PageAnswer, RpcError> {
     let thread = core.chat(&thread_id).await?;
     core.browser.comes_back().await;
@@ -245,6 +394,7 @@ async fn ask<E: EventKind>(
         window.send::<E>(&asked(id, thread_id, thread.session_id));
         (id, answered)
     };
+    sent();
     match tokio::time::timeout(WINDOW_ANSWERS_WITHIN, answered).await {
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(_)) => Err(unavailable(format!(

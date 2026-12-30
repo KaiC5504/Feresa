@@ -1,0 +1,11 @@
+{
+  "method": "browser.picture",
+  "params": {
+    "id": 7,
+    "page": "p1",
+    "width": 393.0,
+    "height": 700.0,
+    "data": "/9j/"
+  },
+  "result": {}
+}

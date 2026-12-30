@@ -25,6 +25,7 @@ mod strangers;
 mod tools;
 mod troubles;
 mod turn_back;
+mod web;
 
 use std::net::UdpSocket;
 use std::time::Duration;

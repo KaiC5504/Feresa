@@ -1,0 +1,34 @@
+{
+  "method": "browser.looked",
+  "params": {
+    "id": 7,
+    "pages": [
+      {
+        "id": "p1",
+        "title": "Sign in",
+        "url": "http://localhost:5173/",
+        "loading": false,
+        "can_back": true,
+        "can_forward": false,
+        "taken": false,
+        "field": "email"
+      },
+      {
+        "id": "p2",
+        "title": "Docs",
+        "url": "https://example.com/",
+        "loading": true,
+        "can_back": false,
+        "can_forward": false,
+        "claude": "Reading the page",
+        "taken": false,
+        "pointer": {
+          "x": 20.0,
+          "y": 30.0
+        }
+      }
+    ],
+    "shown": "p1"
+  },
+  "result": {}
+}
