@@ -29,10 +29,12 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN,
+    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU,
+    VK_RBUTTON, VK_RWIN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EnumWindows,
@@ -73,6 +75,10 @@ const UNCLEAR_FOR: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 3 
 const CONSOLE_BEFORE: Duration = Duration::from_secs(5);
 /// How long after the owner pressed the mouse a window can come up for that.
 const PRESSED_WITHIN: Duration = Duration::from_secs(1);
+/// A button is down longer than this, but for a tap on a touchpad.
+const PRESS_LOOK: Duration = Duration::from_millis(20);
+/// Windows brings a window up this soon after a tap on it.
+const TAP_WITHIN_MS: i32 = 200;
 /// Which tab the owner is in is not asked for more often than this, however many consoles start.
 const TAB_EVERY: Duration = Duration::from_millis(500);
 /// Terminal does not have a tab for a new console sooner than this.
@@ -303,6 +309,10 @@ struct Guard {
     home: HWND,
     /// When a press of the mouse was last noticed.
     pressed: Option<Instant>,
+    /// Where the mouse was last seen, and when it had moved there.
+    moved: Option<((i32, i32), Instant)>,
+    /// When Windows told of the window that is looked at, by its count of milliseconds.
+    told_at: Option<u32>,
     /// When a chat's program last got a console.
     console: Option<Instant>,
     shown_tab: Option<Before>,
@@ -328,6 +338,8 @@ impl Guard {
             before: front,
             home: front,
             pressed: None,
+            moved: None,
+            told_at: None,
             console: None,
             shown_tab: None,
             covered: None,
@@ -339,6 +351,19 @@ impl Guard {
         if was_pressed() {
             self.pressed = Some(Instant::now());
         }
+        let at = mouse().map(|it| (it.x, it.y));
+        if let Some(at) = at.filter(|at| self.moved.is_none_or(|(before, _)| before != *at)) {
+            self.moved = Some((at, Instant::now()));
+        }
+    }
+
+    /// Whether the mouse has just moved, and the owner's last key or press was as the window came
+    /// up. A press itself can go unseen: when it is short, Windows tells only the first that asks.
+    fn may_have_tapped(&self) -> bool {
+        let has_moved = self
+            .moved
+            .is_some_and(|(_, since)| since.elapsed() < PRESSED_WITHIN);
+        has_moved && self.told_at.is_some_and(is_from_last_input)
     }
 
     /// The owner may have opened a window with that, such as a folder from another app.
@@ -521,7 +546,7 @@ impl Guard {
     fn is_tapped(&self, window: HWND) -> bool {
         let Some(at) = mouse() else { return false };
         let under = window_at(at);
-        self.has_just_pressed()
+        (self.has_just_pressed() || self.may_have_tapped())
             // A press where the owner's window is was for that one, which this one now covers.
             && (is_switcher(under) || under == window && !covers(self.home, at))
     }
@@ -768,7 +793,7 @@ impl Guard {
 
 thread_local! {
     /// Told by Windows and not looked at yet. What is done about one can bring the next.
-    static TOLD: RefCell<Vec<(u32, HWND)>> = const { RefCell::new(Vec::new()) };
+    static TOLD: RefCell<Vec<(u32, HWND, u32)>> = const { RefCell::new(Vec::new()) };
     /// When the owner was last where they open programs, in ticks of 100 ns.
     static OPENING: Cell<u64> = const { Cell::new(0) };
 }
@@ -780,10 +805,10 @@ unsafe extern "system" fn told(
     object: i32,
     child: i32,
     _: u32,
-    _: u32,
+    at: u32,
 ) {
     if object == OBJID_WINDOW && child == CHILDID_SELF as i32 && !window.is_null() {
-        TOLD.with_borrow_mut(|it| it.push((event, window)));
+        TOLD.with_borrow_mut(|it| it.push((event, window, at)));
     }
 }
 
@@ -798,7 +823,7 @@ fn take_messages() {
 }
 
 fn has_told_of_front() -> bool {
-    let is_front = |(event, _): &(u32, HWND)| *event == EVENT_SYSTEM_FOREGROUND;
+    let is_front = |(event, ..): &(u32, HWND, u32)| *event == EVENT_SYSTEM_FOREGROUND;
     TOLD.with_borrow(|it| it.iter().any(is_front))
 }
 
@@ -836,7 +861,9 @@ fn hear() {
             || guard.windows.values().any(starts)
         {
             STARTING_LOOK
-        } else if may_ask || guard.windows.values().any(Window::kept) {
+        } else if may_ask {
+            PRESS_LOOK
+        } else if guard.windows.values().any(Window::kept) {
             LOOK_EVERY
         } else {
             TIDY_EVERY
@@ -850,7 +877,8 @@ fn hear() {
         if owner_may_open(guard.before) {
             OPENING.set(clock());
         }
-        for (event, window) in TOLD.take() {
+        for (event, window, at) in TOLD.take() {
+            guard.told_at = Some(at);
             match event {
                 // A console takes the front, and the keys, a moment before it shows.
                 EVENT_SYSTEM_FOREGROUND if is_whole(window) => {
@@ -864,6 +892,8 @@ fn hear() {
                 _ => {}
             }
         }
+        // SAFETY: takes nothing.
+        guard.told_at = Some(unsafe { GetTickCount() });
         guard.look();
         if tidied.elapsed() >= TIDY_EVERY {
             tidied = Instant::now();
@@ -1160,6 +1190,18 @@ fn was_pressed() -> bool {
     let buttons = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON];
     // SAFETY: takes a key's number only. Each is asked, as asking is what forgets a press.
     buttons.map(|it| unsafe { GetAsyncKeyState(it.into()) } != 0) != [false; 3]
+}
+
+/// Whether the owner last used the keyboard or the mouse at about `at`.
+fn is_from_last_input(at: u32) -> bool {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `last` is live and holds its size.
+    let is_known = unsafe { GetLastInputInfo(&mut last) } != 0;
+    // The count starts again at 0 after some weeks.
+    is_known && (at.wrapping_sub(last.dwTime) as i32).abs() < TAP_WITHIN_MS
 }
 
 fn is_down(keys: &[u16]) -> bool {

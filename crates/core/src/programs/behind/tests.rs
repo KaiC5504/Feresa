@@ -841,13 +841,16 @@ fn a_folder_that_a_chat_opens_stays_behind() {
     let mut shell = Shell::start();
     let _chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
-    owners.take_front();
-    until_blocking("the owner's window in front", || is_front(owners_window));
-    pause_blocking(
-        2 * PRESSED_WITHIN,
-        "the front was a folder's, where the owner opens programs, and a test before this one \
-         pressed the mouse; a longer pause is as good",
-    );
+    // Explorer brings a new folder up more than once.
+    until_blocking("the owner's window to stay in front", || {
+        owners.take_front();
+        pause_blocking(
+            2 * PRESSED_WITHIN,
+            "the front was a folder's, where the owner opens programs, and a test before this one \
+             pressed the mouse; a longer pause is as good",
+        );
+        is_front(owners_window)
+    });
     let chats = open(&mut shell, chats_folder.path());
     until_blocking("the owner's window in front again", || {
         is_front(owners_window) && is_above(owners_window, chats)
