@@ -432,7 +432,7 @@ pub async fn issue(core: &Core, params: &GithubItemParams) -> Result<GithubIssue
         let vars = item_vars(&repo, params.number);
         let data = gql(core, queries::ISSUE, vars.clone()).await?;
         let more = queries::MORE_ISSUE_TIMELINE;
-        let data = with_newest(core, more, vars, "issue", data).await?;
+        let data = with_newest(core, more, vars, "issue", data).await;
         parse::issue(data).map_err(unreadable)
     };
     let mut issue: GithubIssue = item(core, params, GithubKind::Issue, ask).await?;
@@ -455,7 +455,7 @@ pub async fn pull(core: &Core, params: &GithubItemParams) -> Result<GithubPull, 
         let whole = async {
             let data = gql(core, queries::PULL, vars.clone()).await?;
             let more = queries::MORE_PULL_TIMELINE;
-            with_newest(core, more, vars.clone(), "pullRequest", data).await
+            Ok(with_newest(core, more, vars.clone(), "pullRequest", data).await)
         };
         let commits = gql(core, queries::PULL_COMMITS, vars.clone());
         let (data, commits) = tokio::try_join!(whole, commits)?;

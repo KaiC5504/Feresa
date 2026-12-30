@@ -66,13 +66,13 @@ const helper = "fix-helper-77 commented";
 
 it("says_how_much_of_a_very_long_one_is_only_on_github", async () => {
   const seed = seedWith(({ issues, pulls }) => {
-    for (const item of [...issues, ...pulls]) Object.assign(item, { more_on_github: true, left_out: 130 });
+    for (const item of [...issues, ...pulls]) Object.assign(item, { more_on_github: true, left_out: { count: 130, after: 1 } });
   });
   const issue = await openItem(MINE, { seed });
-  issue.getByText(/^130 entries from the middle are only on GitHub\./);
+  issue.getByText(/^130 entries are only on GitHub\./);
   cleanup();
   const pull = await openItem(PULL, { seed, kind: "pull" });
-  pull.getByText(/^Up to 130 entries from the middle are only on GitHub\./);
+  pull.getByText(/^Up to 130 entries are only on GitHub\./);
 });
 
 describe("a text by an outsider that looks fine", () => {

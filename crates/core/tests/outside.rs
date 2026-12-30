@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use feresa_agents::driver::HookAnswer;
-use feresa_core::github::FakeGh;
+use feresa_core::github::{FakeGh, GhError};
 use feresa_core::outside::{Advice, OutsideAdvisor};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
@@ -350,9 +350,18 @@ async fn an_agent_gets_the_newest_of_a_long_issue_and_how_much_is_left_out() {
     let given = read(&mut tools).await;
     assert!(given.contains("First apple."), "{given}");
     assert!(given.contains("Last elderberry."), "{given}");
-    assert!(given.contains("894 entries"), "{given}");
+    let gap = given.find("[Left out here: 894 entries").unwrap();
+    assert!(given.find("First apple.").unwrap() < gap, "{given}");
+    assert!(gap < given.find("One of the newer.").unwrap(), "{given}");
     assert!(!given.contains("plum"), "{given}");
     assert!(given.contains("Held back"), "{given}");
+
+    // GitHub fails for the newest: the rest is given, and says so.
+    gh().fail("query MoreIssueTimeline(", GhError::TimedOut);
+    let given = read(&mut tools).await;
+    let gap = given.find("[Left out here: 899 entries").unwrap();
+    assert!(given.find("First apple.").unwrap() < gap, "{given}");
+    assert!(given.contains("read it again"), "{given}");
     desk.lab.stop().await;
 }
 
@@ -368,13 +377,24 @@ async fn an_agent_gets_the_newest_of_a_long_pull_request() {
     }
     let info = json!({"hasPreviousPage": false, "startCursor": "c2"});
     let newest = [comment(30, "Last elderberry.")];
-    let page = part("pullRequest", 300, info, &newest);
-    gh().reply("query MorePullTimeline(", page);
+    gh().reply(
+        "query MorePullTimeline(",
+        part("pullRequest", 300, info, &newest),
+    );
     let asked = json!({"number": 15178, "kind": "pull"});
     let (given, is_error) = tools.call_tool("read_issue", asked).await;
     assert!(!is_error, "{given}");
     assert!(given.contains("Last elderberry."), "{given}");
     assert!(!given.contains("left out"), "{given}");
+
+    let info = json!({"hasPreviousPage": true, "startCursor": "c2"});
+    gh().reply(
+        "query MorePullTimeline(",
+        part("pullRequest", 300, info, &newest),
+    );
+    let asked = json!({"number": 15178, "kind": "pull"});
+    let (given, _) = tools.call_tool("read_issue", asked).await;
+    assert!(given.contains("[Left out here: up to "), "{given}");
     desk.lab.stop().await;
 }
 

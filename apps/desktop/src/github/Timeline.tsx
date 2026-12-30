@@ -246,6 +246,10 @@ const idsIn = (entries: TimelineEntry[]) =>
  */
 export function Timeline(props: { projectId: string; item: GithubItem; tools: ItemTools; afterBody?: JSX.Element; children?: JSX.Element }) {
   const summary = () => props.item.summary;
+  const leftOut = () => {
+    const count = props.item.left_out?.count;
+    return count && `${summary().kind === "pull" ? "Up to " : ""}${count} ${count === 1 ? "entry is" : "entries are"} only on GitHub.`;
+  };
   /** Edits of comments that somebody deleted meanwhile, whose text only the owner may throw away. */
   const orphans = createMemo(() => {
     const there = new Set([TITLE, BODY, ...idsIn(props.item.timeline)]);
@@ -284,9 +288,7 @@ export function Timeline(props: { projectId: string; item: GithubItem; tools: It
       </For>
       <Show when={props.item.more_on_github}>
         <p class="gh-more-on-github">
-          {props.item.left_out
-            ? `${summary().kind === "pull" ? "Up to " : ""}${props.item.left_out} entries from the middle are only on GitHub.`
-            : "The rest is on GitHub."}{" "}
+          {leftOut() ?? "The rest is on GitHub."}{" "}
           <button type="button" class="gh-link" onClick={() => openLink(summary().url)}>
             Open it there
           </button>

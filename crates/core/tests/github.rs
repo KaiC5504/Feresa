@@ -1025,7 +1025,7 @@ async fn issue_timeline_is_in_time_order() {
         .await
         .unwrap();
     assert!(issue.more_on_github);
-    assert_eq!(issue.left_out, Some(700 - oldest as u32));
+    assert_eq!(issue.left_out.unwrap().count, 700 - oldest as u32);
     core.stop().await;
 }
 
