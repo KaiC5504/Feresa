@@ -45,6 +45,28 @@ async fn server(agent: &Agent, status: &str) {
     agent.emit(ThreadEvent::Meta { meta }).await;
 }
 
+#[tokio::test]
+async fn claude_is_reminded_of_its_steps_before_a_call_is_held() {
+    let mut lab = Lab::new().await;
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let session = client.session(&project, false).await;
+    let (_chat, mut agent) = lab.chat(&mut client, &session).await;
+    server(&agent, "connected").await;
+    let mut reminded = Vec::new();
+    for n in 1..=5 {
+        let id = format!("a{n}");
+        assert_eq!(call(&mut agent, &id).await, HookAnswer::Nothing);
+        if let HookAnswer::Tell(text) = agent.ran(&id, "ls").await {
+            assert!(text.contains("set_progress"), "{text}");
+            reminded.push(n);
+        }
+    }
+    assert_eq!(reminded, [4]);
+    assert!(held(&call(&mut agent, "a6").await));
+    lab.stop().await;
+}
+
 fn held(answer: &HookAnswer) -> bool {
     matches!(answer, HookAnswer::Refuse(why) if why.contains("set_progress"))
 }

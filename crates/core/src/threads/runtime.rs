@@ -59,7 +59,7 @@ use crate::store::threads::{self, ThreadChange};
 use crate::store::{new_id, now_ms, sessions};
 use crate::titles;
 use crate::works_in::{self, Step};
-use crate::{Core, guard, made, moves, outside, runs};
+use crate::{Core, areas, guard, made, moves, outside, runs};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -86,6 +86,27 @@ fn held(steps: &mut Steps, servers: &[McpServer], ask: &HookAsk) -> Option<Strin
     let of_main = ask.agent_id.is_none();
     let text = of_main.then(|| steps.hold(servers, std::time::Instant::now()))??;
     Some(text.to_owned())
+}
+
+/// The answer for the commands in what a tool of another server is asked.
+async fn judged_elsewhere(core: &Core, id: &SessionId, ask: &HookAsk) -> HookAnswer {
+    let commands = guard::commands_in(ask);
+    for command in &commands {
+        if let Some(reason) = guard::refuses(core, id, command).await {
+            tracing::info!(
+                tool = ask.tool,
+                reason,
+                "another server's command was refused"
+            );
+            return HookAnswer::Refuse(reason);
+        }
+    }
+    for command in &commands {
+        if let Some(held) = outside::holds(core, id, command).await {
+            return HookAnswer::Ask(held.why);
+        }
+    }
+    HookAnswer::Nothing
 }
 
 const NO_NAME: &str = "Feresa held this command; nothing is wrong with it. The owner sees what runs in the background by its description, and it has none. Make this call again with one: what the command is for, in a few plain words without command or file names, such as \"Waiting for the checks on GitHub\".";
@@ -977,8 +998,10 @@ impl ThreadTask {
     }
 
     async fn hook(&mut self, ask: HookAsk) {
-        if matches!(ask.point, HookPoint::BeforeShell | HookPoint::BeforeWork)
-            && !self.taking.is_empty()
+        if matches!(
+            ask.point,
+            HookPoint::BeforeShell | HookPoint::BeforeWork | HookPoint::BeforeOther
+        ) && !self.taking.is_empty()
         {
             return self.held_asks.push(ask);
         }
@@ -992,7 +1015,15 @@ impl ThreadTask {
                 outside::code::ended(&core, &self.session_id, &ask).await;
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 let closed = core.browser.take_closed(&self.id);
-                let told: Vec<String> = closed.into_iter().chain(warning.clone()).collect();
+                let reminder = ask.agent_id.is_none().then(|| {
+                    let servers = &self.state.meta.mcp_servers;
+                    self.steps.remind(servers).map(str::to_owned)
+                });
+                let told: Vec<String> = closed
+                    .into_iter()
+                    .chain(warning.clone())
+                    .chain(reminder.flatten())
+                    .collect();
                 match told.is_empty() {
                     true => HookAnswer::Nothing,
                     false => HookAnswer::Tell(told.join("\n\n")),
@@ -1034,7 +1065,12 @@ impl ThreadTask {
                     })
                 }
             }
-            HookPoint::AgentStart => HookAnswer::Tell(crate::mcp::AGENT_RULES.into()),
+            HookPoint::AgentStart => {
+                let folders = vec![Path::new(workdir).to_path_buf(), ask.cwd.clone()];
+                let here = tokio::task::spawn_blocking(move || areas::projects_in(folders)).await;
+                HookAnswer::Tell(areas::for_agents(here.unwrap_or_default()))
+            }
+            HookPoint::BeforeOther => judged_elsewhere(&core, &self.session_id, &ask).await,
             HookPoint::BeforeWeb => {
                 let url = ask.input["url"].as_str().unwrap_or_default();
                 match outside::page_held(&core, &self.session_id, url).await {

@@ -1467,7 +1467,9 @@ impl Mapper {
             Err(error) => {
                 tracing::warn!(?point, %error, "a hook request without the expected fields");
                 let answer = match point {
-                    HookPoint::BeforeShell => HookAnswer::Refuse(UNREADABLE_COMMAND.into()),
+                    HookPoint::BeforeShell | HookPoint::BeforeOther => {
+                        HookAnswer::Refuse(UNREADABLE_COMMAND.into())
+                    }
                     HookPoint::BeforeWork
                     | HookPoint::BeforeWeb
                     | HookPoint::AfterTool

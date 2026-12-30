@@ -839,7 +839,7 @@ async fn subagent_calls(told: HookAnswer) -> Vec<(String, Value)> {
 #[tokio::test]
 #[ignore = "runs the real claude on the signed-in subscription"]
 async fn real_claude_subagent_follows_its_rules() {
-    let rules = include_str!("../../core/src/guides/agents.md");
+    let rules = include_str!("../../core/tests/told/agents.md");
     let (with, without) = tokio::join!(
         subagent_calls(HookAnswer::Tell(rules.into())),
         subagent_calls(HookAnswer::Nothing),

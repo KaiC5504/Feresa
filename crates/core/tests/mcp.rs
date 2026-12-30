@@ -40,7 +40,7 @@ use feresa_testing::pause;
 
 const LABELS: [&str; 2] = ["bug", "priority: medium"];
 const TIMEOUT: Duration = Duration::from_secs(60);
-const INSTRUCTIONS: &str = include_str!("../src/guides/instructions.md");
+const INSTRUCTIONS: &str = include_str!("told/main.md");
 const MOVE_LINE: &str =
     "- Moving this session to another device: move_session, only when the owner asks.\n";
 

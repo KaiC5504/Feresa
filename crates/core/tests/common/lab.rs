@@ -172,6 +172,13 @@ impl Agent {
             .await
     }
 
+    /// Asks for a tool of another server.
+    pub async fn calls_other(&mut self, tool: &str, input: Value) -> HookAnswer {
+        let before = HookPoint::BeforeOther;
+        self.ask_for(tool, None, before, "other", input, Value::Null)
+            .await
+    }
+
     /// Asks for an edit, as a subagent when it is one's.
     pub async fn edits(&mut self, subagent: Option<&str>) -> HookAnswer {
         self.edits_file(subagent, Path::new("a.txt")).await

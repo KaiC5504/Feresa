@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use feresa_agents::driver::HookAnswer;
 use feresa_protocol::*;
 use lab::{Agent, Client, Lab, git};
+use serde_json::json;
 
 fn text(folder: &Path) -> String {
     folder.to_str().unwrap().to_owned()
@@ -472,6 +473,21 @@ async fn a_chat_may_not_delete_what_is_not_its_sessions() {
     ] {
         let (_, answer) = on.agent.begin(&command).await;
         assert!(matches!(answer, HookAnswer::Refuse(_)), "{command}");
+    }
+    let other = "mcp__terminator__run_command";
+    for (run, stops) in [
+        (
+            format!("Remove-Item -Recurse -Force '{their_folder}'"),
+            true,
+        ),
+        (format!("rm -rf '{their_folder}'"), true),
+        (format!("ls '{their_folder}'"), false),
+    ] {
+        let answer = on.agent.calls_other(other, json!({ "run": run })).await;
+        assert_eq!(matches!(answer, HookAnswer::Refuse(_)), stops, "{run}");
+        let steps = json!({"steps": [{"arguments": {"run": run, "shell": "bash"}}]});
+        let answer = on.agent.calls_other(other, steps).await;
+        assert!(stops || answer == HookAnswer::Nothing, "{run}: {answer:?}");
     }
     for command in [
         format!("rm -rf '{at}/mine'"),

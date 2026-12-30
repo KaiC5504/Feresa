@@ -10,6 +10,9 @@ use feresa_protocol::{Item, ItemBody, ItemId, MCP_SERVER, McpServer};
 const FIRST: u32 = 5;
 /// The tool calls after which one that did not change is asked about.
 const STALE: u32 = 15;
+/// The calls after which it is reminded, a little before the next would be refused.
+const SOON_FIRST: u32 = 4;
+const SOON_STALE: u32 = 12;
 /// Calls made together are refused together; one this much later is a new try.
 const ROUND: Duration = Duration::from_secs(3);
 /// The refused rounds with no change of the list after which its work goes first, as something
@@ -18,6 +21,9 @@ const MOST: u32 = 2;
 
 const NO_LIST: &str = "Feresa held this call; nothing is wrong with it. The owner follows your work as Progress, and has no list for it yet. Call set_progress (mcp__feresa__set_progress) with 3 to 7 short steps for all you are doing now, then make this call again. If you do not have that tool, just make this call again: it runs the third time at the latest.";
 const NOT_MOVED: &str = "Feresa held this call; nothing is wrong with it. Progress has not moved for a while. Call set_progress (mcp__feresa__set_progress) with the step you are at now, also when it is still the same one, then make this call again. If you do not have that tool, just make this call again: it runs the third time at the latest.";
+
+const REMIND_LIST: &str = "From Feresa: the owner follows your work as Progress and has no list for it yet. If more than a step or two is left, call set_progress (mcp__feresa__set_progress) next.";
+const REMIND_MOVE: &str = "From Feresa: Progress has shown the same step for a while. Call set_progress (mcp__feresa__set_progress) next, with the step you are at now.";
 
 #[derive(Debug, Default)]
 pub(super) struct Steps {
@@ -29,6 +35,7 @@ pub(super) struct Steps {
     counted: HashSet<ItemId>,
     /// The list is for the owner's last message.
     listed: bool,
+    reminded: bool,
     refused: u32,
     refused_at: Option<Instant>,
 }
@@ -61,21 +68,40 @@ impl Steps {
     fn set(&mut self) {
         self.calls = 0;
         self.listed = true;
+        self.reminded = false;
         self.refused = 0;
         self.refused_at = None;
     }
 
-    /// What to refuse the main agent's next call with, given the servers its Claude named.
-    pub fn hold(&mut self, servers: &[McpServer], now: Instant) -> Option<&'static str> {
+    /// Whether its Claude can set the list, given the servers it named.
+    fn can_set(&self, servers: &[McpServer]) -> bool {
         // The first turn may begin while the server still starts.
         let there = |s: &McpServer| {
             s.name == MCP_SERVER && matches!(s.status.as_str(), "connected" | "pending")
         };
-        if !servers.iter().any(there) {
+        self.has_tool && servers.iter().any(there)
+    }
+
+    /// What to tell the main agent beside a call's result, once for each list it lets rest: a
+    /// refusal later costs it a call.
+    pub fn remind(&mut self, servers: &[McpServer]) -> Option<&'static str> {
+        let (soon, text) = match self.listed {
+            false => (SOON_FIRST, REMIND_LIST),
+            true => (SOON_STALE, REMIND_MOVE),
+        };
+        if self.reminded || self.calls < soon || !self.can_set(servers) {
+            return None;
+        }
+        self.reminded = true;
+        Some(text)
+    }
+
+    /// What to refuse the main agent's next call with, given the servers its Claude named.
+    pub fn hold(&mut self, servers: &[McpServer], now: Instant) -> Option<&'static str> {
+        if !self.can_set(servers) {
             return None;
         }
         let text = match self.listed {
-            _ if !self.has_tool => return None,
             false if self.calls > FIRST => NO_LIST,
             true if self.calls > STALE => NOT_MOVED,
             _ => return None,
@@ -136,6 +162,30 @@ mod tests {
         steps.message();
         assert_eq!(after(FIRST, &mut steps), None);
         assert_eq!(after(1, &mut steps), Some(NO_LIST));
+    }
+
+    #[test]
+    fn it_is_reminded_once_before_its_work_is_held() {
+        let mut steps = new();
+        let there = servers("connected");
+        for (soon, held, text) in [
+            (SOON_FIRST, FIRST + 1, REMIND_LIST),
+            (SOON_STALE, STALE + 1, REMIND_MOVE),
+        ] {
+            steps.calls = soon - 1;
+            assert_eq!(steps.remind(&there), None);
+            steps.calls = soon;
+            assert_eq!(steps.hold(&there, Instant::now()), None);
+            assert_eq!(steps.remind(&servers("failed")), None);
+            assert_eq!(steps.remind(&there), Some(text));
+            steps.calls = held;
+            assert_eq!(steps.remind(&there), None);
+            assert!(steps.hold(&there, Instant::now()).is_some());
+            steps.set();
+        }
+        steps.message();
+        steps.calls = SOON_FIRST;
+        assert_eq!(steps.remind(&there), Some(REMIND_LIST));
     }
 
     #[test]
