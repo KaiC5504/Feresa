@@ -1033,7 +1033,16 @@ fn steps(id: &str, at_ms: i64, steps: &[(&str, Option<&str>, StepState)]) -> Row
             })
             .collect(),
     };
-    row(id, at_ms, &format!("Ran {} commands", steps.len()), body)
+    row(
+        id,
+        at_ms,
+        &format!(
+            "Ran {} command{}",
+            steps.len(),
+            if steps.len() == 1 { "" } else { "s" }
+        ),
+        body,
+    )
 }
 
 fn you(id: &str, at_ms: i64, text: &str, worked: Worked) -> Row {

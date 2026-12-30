@@ -33,6 +33,8 @@ struct Telling {
     sent: u64,
     /// The page of the picture the phone has not taken yet.
     awaited: Option<String>,
+    /// The page of a picture the phone never gets: the window waits for a word on it all the same.
+    passed_over: Option<String>,
 }
 
 impl Telling {
@@ -47,7 +49,10 @@ impl Telling {
             Looked::Picture(picture) if picture.data.len() <= MOST_PICTURE => {
                 self.picture = Some(picture);
             }
-            Looked::Picture(_) => tracing::warn!("a picture of a page is too big for a phone"),
+            Looked::Picture(picture) => {
+                tracing::warn!("a picture of a page is too big for a phone");
+                self.passed_over = Some(picture.page);
+            }
         }
     }
 
@@ -63,6 +68,7 @@ impl Telling {
         }
         let picture = self.picture.take()?;
         if self.shown.as_ref() != Some(&picture.page) {
+            self.passed_over = Some(picture.page);
             return None;
         }
         self.sent += 1;
@@ -111,6 +117,9 @@ pub(super) async fn follow(
     });
     let mut telling = Telling::default();
     loop {
+        if let Some(page) = telling.passed_over.take() {
+            pages.seen(page);
+        }
         tokio::select! {
             news = pages.next() => match news {
                 Some(news) => telling.hear(news),
