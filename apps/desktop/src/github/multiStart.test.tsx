@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { RpcFailure } from "../client/connection";
 import { ghIssues, githubFixtures } from "../dev/githubFixtures";
 import type { GithubLink } from "../protocol/GithubLink";
+import type { MakingStep } from "../protocol/MakingStep";
 import type { Session } from "../protocol/Session";
 import type { SessionCreateParams } from "../protocol/SessionCreateParams";
 import { issuesOf, startText, startTextFor } from "./links";
@@ -206,6 +207,51 @@ describe("starting several issues from the list", () => {
     fireEvent.click(start);
     await page.findByText("Started 2 sessions");
     expect(callsOf(page.conn, "session.create")).toHaveLength(2);
+  });
+
+  it("the_next_start_begins_once_the_one_before_has_the_newest_code", async () => {
+    const page = await open();
+    const request = page.conn.request.bind(page.conn);
+    const release = new Map<number, () => void>();
+    const asked: number[] = [];
+    page.conn.request = (async (method: string, params: SessionCreateParams) => {
+      if (method === "session.create") {
+        const number = params.from!.number;
+        asked.push(number);
+        await new Promise<void>((resolve) => release.set(number, resolve));
+      }
+      return request(method as never, params as never);
+    }) as never;
+    const tell = (number: number, step: MakingStep) => page.conn.emit("session.making", { project_id: "feresa", from: linkOf(number), step });
+    const bar = () => within(page.bar()!).getByRole("status").textContent;
+    for (const number of [57, 55, 54]) fireEvent.click(page.box(number));
+    fireEvent.click(within(page.bar()!).getByRole("button", { name: "3 sessions" }));
+    await settle();
+    expect(bar()).toBe("3 selected");
+
+    tell(54, { type: "fetching" });
+    await settle();
+    expect(bar()).toBe("Getting the newest code, 3 sessions to go");
+    expect(asked).toEqual([54]);
+    tell(54, { type: "adding" });
+    await settle();
+    expect(asked).toEqual([54, 55]);
+    tell(54, { type: "copying", files: 16129 });
+    // It goes on while the first one's files are copied, which is what the owner waits for.
+    tell(55, { type: "adding" });
+    await settle();
+    expect(asked).toEqual([54, 55, 57]);
+    expect(bar()).toBe("Copying 16,129 files, 3 sessions to go");
+
+    release.get(54)!();
+    await settle();
+    expect(bar()).toBe("Making the worktree, 2 sessions to go");
+    release.get(55)!();
+    release.get(57)!();
+    await page.findByText("Started 3 sessions");
+    expect(callsOf(page.conn, "thread.send").map((c) => c.text)).toEqual([54, 55, 57].map((n) => startText(linkOf(n))));
+    // Nothing opened a session before its first chat was made, which would give it a second one.
+    expect(callsOf(page.conn, "thread.create")).toHaveLength(3);
   });
 
   it("a_start_holds_through_the_list_shown_again", async () => {

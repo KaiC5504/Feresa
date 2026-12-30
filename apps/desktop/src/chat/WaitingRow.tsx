@@ -8,8 +8,8 @@ import "./WaitingRow.css";
 const STARS = ["·", "✢", "✳︎", "✶", "✻", "✽"];
 const FRAMES = [...STARS, ...[...STARS].reverse()];
 
-/** The agent's turn is under way with nothing new to show yet: Claude Code's star, "Thinking…" and the seconds since `since`. */
-export function WaitingRow(props: { since: number; agent: string }) {
+/** The agent's turn is under way with nothing new to show yet: Claude Code's star, "Thinking…" or what is `doing`, and the seconds since `since`. */
+export function WaitingRow(props: { since: number; agent: string; doing?: string }) {
   const elapsed = createElapsed(() => props.since);
   return (
     <div class="waiting">
@@ -24,7 +24,7 @@ export function WaitingRow(props: { since: number; agent: string }) {
         </span>
       </span>
       <span class="waiting-word" aria-hidden="true">
-        Thinking…
+        {props.doing ?? "Thinking"}…
       </span>
       <span class="waiting-time" aria-hidden="true">
         ({clock(elapsed())})

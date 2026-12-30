@@ -19,6 +19,7 @@ use crate::router::{
     unavailable,
 };
 use crate::session_work::not_here;
+use crate::starts::Start;
 use crate::store::items::{self, Row};
 use crate::store::sessions::{self, Place};
 use crate::store::{new_id, now_ms, outside, projects, threads};
@@ -83,9 +84,11 @@ async fn fork(ctx: Ctx, params: ForkParams) -> Result<Thread, RpcError> {
         return make(core, &source, &point, None).await;
     }
     ensure_git(&source.project)?;
-    let made = worktree(core, &source, &point).await.map_err(internal)?;
+    let start = make_session::begin(core, &source.project, None);
+    let made = worktree(core, &source, &point, &start).await;
+    let made = made.map_err(internal)?;
     let kept = made.clone();
-    let place = make_session::with_its_files(core, &source.project, made).await?;
+    let place = make_session::with_its_files(core, &source.project, made, &start).await?;
     let done = async {
         put_files(core, &source, &point, &kept.path)
             .await
@@ -103,7 +106,12 @@ async fn fork(ctx: Ctx, params: ForkParams) -> Result<Thread, RpcError> {
 }
 
 /// At the commit the first session was at with that reply, or else where it is now.
-async fn worktree(core: &Core, source: &Source, point: &ForkPoint) -> anyhow::Result<Made> {
+async fn worktree(
+    core: &Core,
+    source: &Source,
+    point: &ForkPoint,
+    start: &Start,
+) -> anyhow::Result<Made> {
     let head = point.files.as_ref().and_then(|files| files.head.clone());
     let commit = match head {
         Some(commit) => commit,
@@ -111,7 +119,7 @@ async fn worktree(core: &Core, source: &Source, point: &ForkPoint) -> anyhow::Re
     };
     let waiting = crate::outside::code::waiting(core, &source.session.id).await;
     let is_strangers = waiting.is_none_or(|waiting| !waiting.is_empty());
-    worktrees::create_at(&source.project, now_ms(), &commit, is_strangers).await
+    worktrees::create_at(&source.project, now_ms(), &commit, is_strangers, start).await
 }
 
 async fn put_files(

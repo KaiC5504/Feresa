@@ -72,7 +72,7 @@ const players = (more) => `<!doctype html><title>Loose</title><div></div><div></
   setInterval(() => fetch("/tick"), 200);
 </script>`;
 
-/** What the page of that title plays, in a frame of another site, which no volume of the page itself would reach. Any other plays Web Audio. */
+/** What the page of that title plays, in a frame of another site, which no volume of the page itself would reach. Any other plays Web Audio. `Late` comes only once `sendLate` is called. */
 const FRAMES = { First: "file", Asleep: "asleep" };
 
 export async function site() {
@@ -84,7 +84,9 @@ export async function site() {
   file.writeUInt32LE(8000, 24), file.writeUInt32LE(16000, 28), file.writeUInt16LE(2, 32), file.writeUInt16LE(16, 34), file.write("data", 36), file.writeUInt32LE(length * 2, 40);
   for (let i = 0; i < length; i++) file.writeInt16LE(Math.round(LOUD * 32767 * Math.sin(i / 3)), 44 + i * 2);
   let ticks = 0;
-  const server = createServer(({ url, headers }, answer) => {
+  let sendLate;
+  const late = new Promise((resolve) => (sendLate = resolve));
+  const server = createServer(async ({ url, headers }, answer) => {
     const name = url.slice(1);
     if (name === "file.wav") {
       // Without ranges Chromium can only play it from its start.
@@ -96,8 +98,9 @@ export async function site() {
     if (name === "file") return answer.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><audio autoplay loop src="/file.wav"></audio><script>setInterval(() => fetch("/tick"), 200)</script>`);
     if (name === "near") return answer.writeHead(200, { "content-type": "text/html" }).end(near);
     if (name === "loose" || name === "asleep") return answer.writeHead(200, { "content-type": "text/html" }).end(players(name === "asleep"));
+    if (name === "Late") await late;
     answer.writeHead(200, { "content-type": "text/html" }).end(name === "tone" ? tone : `<!doctype html><title>${name}</title><iframe allow=autoplay src="http://localhost:${port}/${FRAMES[name] ?? "tone"}"></iframe>`);
   });
   await new Promise((done) => server.listen(port, "127.0.0.1", done));
-  return { port, ticks: () => ticks, close: () => (server.closeAllConnections(), server.close()) };
+  return { port, sendLate, ticks: () => ticks, close: () => (server.closeAllConnections(), server.close()) };
 }

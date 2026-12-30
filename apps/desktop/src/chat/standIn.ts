@@ -51,6 +51,8 @@ export function createStandInStore(
     meta: ThreadMeta;
     workdir: string;
     sentAt: number;
+    /** What the core is at with the session. */
+    making?: Accessor<string | undefined>;
     real: Promise<string>;
     /** Called as a view of the chat goes, once its message box has saved its draft. */
     onGone(): void;
@@ -84,6 +86,7 @@ export function createStandInStore(
     status: () => "starting",
     meta,
     running: () => true,
+    making: () => options.making?.(),
     read: () => undefined,
     markRead: () => {},
     workdir: () => options.workdir,

@@ -551,6 +551,7 @@ export function App(props: {
     leftover: (sessionId) => state.leftover(sessionId),
     startIssues: (projectId, issues, together) =>
       issueStoreOf(projectId).startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
+    startStep: (projectId) => state.startStep(projectId),
     startingIn: (projectId) => issueStoreOf(projectId).starting(projectId),
     showSession,
     askDelete,
@@ -1558,6 +1559,7 @@ export function App(props: {
                       onlyOn={hub.onlyOn}
                       onStart={startFromGithub}
                       onStartIssues={startIssues}
+                      startStep={state.startStep}
                       leftover={state.leftover}
                       drafts={(projectId) => (
                         <ConnectionContext.Provider value={hub.connectionTo(hub.onlyOn(projectId)?.id ?? "") ?? conn}>

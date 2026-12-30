@@ -658,8 +658,11 @@ describe("app state", () => {
     const request = conn.request.bind(conn);
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
+    let haveCopied!: () => void;
+    const copied = new Promise<void>((resolve) => (haveCopied = resolve));
     conn.request = async (method, params) => {
       if (method === "thread.create") await held;
+      if (method === "session.create") await copied;
       return request(method, params);
     };
     const { state } = start(undefined, conn);
@@ -678,9 +681,15 @@ describe("app state", () => {
     const store = state.standInStore(started.threadId)!;
     expect(store.item(store.ids()[0]!)().body).toMatchObject({ type: "user_message", text: "Fix the login form" });
 
+    conn.emit("session.making", { project_id: "p1", step: { type: "copying", files: 1 } });
+    await settle();
+    expect(store.making()).toBe("Copying 1 file");
+    haveCopied();
+
     // The session the core made stays out of the list while its stand-in shows.
     await settle();
     expect(called(conn, "session.create")).toHaveLength(1);
+    expect(store.making()).toBeUndefined();
     expect(state.sessions().map((s) => s.id)).toEqual([started.sessionId]);
     // What was typed in the stand-in's box goes with it.
     localStorage.setItem(chatDraftKey(started.threadId), "And the tests");

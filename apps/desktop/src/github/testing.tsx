@@ -34,6 +34,7 @@ export function renderPage(options: { seed?: Seed; view?: Partial<GithubView>; s
                 ? {
                     onStartIssues: (projectId: string, issues: GithubLink[], together: boolean) =>
                       state.startIssues(projectId, issues, together, { agent: "claude" }, () => {}),
+                    startStep: (projectId: string) => state.startStep(projectId),
                     leftover: (sessionId: string) => state.leftover(sessionId),
                   }
                 : {})}

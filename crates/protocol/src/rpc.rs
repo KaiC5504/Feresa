@@ -312,6 +312,28 @@ pub struct SessionCreateParams {
     pub more_issues: Vec<GithubLink>,
 }
 
+/// What a session that gets a worktree is at while it is being made, told as each step begins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionMaking {
+    pub project_id: ProjectId,
+    /// What it starts from, as `session.create` was given it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<GithubLink>,
+    pub step: MakingStep,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MakingStep {
+    /// Left out when another session being made in the project just fetched.
+    Fetching,
+    /// Git checks out the branch.
+    Adding,
+    /// The files the project's start settings name; left out when there are none.
+    Copying { files: u32 },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(optional_fields)]
 pub struct SessionUpdateParams {
@@ -1276,6 +1298,7 @@ events! {
     OnThreadChanged = "thread.changed": Thread;
     OnSessionChanged = "session.changed": Session;
     OnProjectChanged = "project.changed": Project;
+    OnSessionMaking = "session.making": SessionMaking;
     /// The session's threads are gone with it; no event is sent for each of them.
     OnSessionRemoved = "session.removed": SessionRemoved;
     /// The project's sessions and their threads are gone with it; no event is sent for each of them.

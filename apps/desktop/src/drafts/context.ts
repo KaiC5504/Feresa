@@ -19,6 +19,8 @@ export type DraftsEnv = {
   leftover(sessionId: string): boolean;
   /** Starts issues as the GitHub page's start bar does; resolves to the ones that did not start. */
   startIssues?(projectId: string, issues: GithubLink[], together: boolean): Promise<StartFailure[]>;
+  /** What the start of the project's issues is at. */
+  startStep?(projectId: string): string | undefined;
   /** Whether a start of the project's issues is under way, from anywhere. */
   startingIn(projectId: string): boolean;
   showSession(sessionId: string): void;
