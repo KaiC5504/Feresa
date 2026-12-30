@@ -178,12 +178,16 @@ impl State {
         let at = live.look.thread_id();
         match (&mut live.view, event) {
             (
-                View::Terminals { tabs, .. },
+                View::Terminals { tabs, shown },
                 Event::Terminals {
                     thread_id,
                     terminals,
                 },
-            ) if thread_id == at => *tabs = Some(terminals),
+            ) if thread_id == at => {
+                let is_there = |id: &str| terminals.iter().any(|tab| tab.id == id);
+                *shown = shown.take().filter(|page| is_there(&page.terminal_id));
+                *tabs = Some(terminals);
+            }
             (View::Terminals { shown, .. }, Event::Terminal { thread_id, page })
                 if thread_id == at =>
             {
@@ -196,7 +200,13 @@ impl State {
                         terminal_id,
                         after,
                         commands,
-                    } if terminal_id == shown.terminal_id => shown.take_commands(after, commands),
+                        folder,
+                    } if terminal_id == shown.terminal_id => {
+                        shown.take_commands(after, commands);
+                        if folder.is_some() {
+                            shown.folder = folder;
+                        }
+                    }
                     Event::CommandLines {
                         terminal_id,
                         number,

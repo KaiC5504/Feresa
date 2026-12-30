@@ -17,6 +17,7 @@ mod pulls;
 mod pushes;
 mod starts;
 mod strangers;
+mod terminals;
 #[expect(
     clippy::disallowed_methods,
     reason = "in a test, a pipe end one of these takes only delays a child's exit"

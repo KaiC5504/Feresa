@@ -11,6 +11,7 @@ use feresa_protocol::{
 
 use crate::router::{Router, blocking};
 use crate::session_files;
+use crate::terminals::START_SIZE;
 
 pub(super) fn register(router: &mut Router) {
     router.on::<TerminalList, _, _>(async |ctx, params| {
@@ -27,7 +28,7 @@ pub(super) fn register(router: &mut Router) {
         };
         ctx.core
             .terminals
-            .create(&ctx.core, &session, params.host, run)
+            .create(&ctx.core, &session, params.host, run, START_SIZE)
             .await
     });
     router.on::<AttachTerminal, _, _>(async |ctx, params| {
