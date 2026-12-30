@@ -1,8 +1,8 @@
-/** One step of every endless animation, in ms: 20 a second. */
+/** One step of an animation that falls in, in ms: 20 a second. */
 const STEP = 50;
 
 /**
- * Moves the element's steps onto the same moments as those of every other mark that never stops moving, so that the
+ * Moves the element's steps onto the same moments as those of every other one that falls in, so that the
  * window is drawn once for all of them. Each keeps its own place in its round.
  */
 export async function fallIn(element: Element) {

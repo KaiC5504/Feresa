@@ -305,16 +305,21 @@ describe("the session's marks in the tab row", () => {
       () => checks,
       async (conn, minutes) => {
         const view = show(conn, () => session({ pull: pullLink }));
+        const shows = (mark: HTMLElement, tone: string) => {
+          expect(mark.querySelectorAll(".issue-mark")).toHaveLength(1);
+          expect(mark.querySelector(`.issue-mark-checks-${tone}`)).not.toBeNull();
+          expect(mark.querySelector(".issue-mark-light") !== null).toBe(tone === "pending");
+        };
         await minutes(0);
-        view.getByRole("button", { name: /Checks running$/ });
+        shows(view.getByRole("button", { name: /Checks running$/ }), "pending");
         // One failed while others still run: it says so, and what comes of the rest is still read.
         checks = { checks: { state: "failure", passed: 0, failed: 1, pending: 1 } };
         await minutes(1);
-        view.getByRole("button", { name: /Checks failed$/ });
+        shows(view.getByRole("button", { name: /Checks failed$/ }), "failure");
         expect(called(conn, "github.summary")).toHaveLength(2);
         checks = checksAre("success");
         await minutes(1);
-        view.getByRole("button", { name: /Checks passed$/ });
+        shows(view.getByRole("button", { name: /Checks passed$/ }), "success");
         expect(called(conn, "github.summary")).toHaveLength(3);
         await minutes(10);
         expect(called(conn, "github.summary")).toHaveLength(3);
