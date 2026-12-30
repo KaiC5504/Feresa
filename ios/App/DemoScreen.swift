@@ -6,6 +6,7 @@ import SwiftUI
 enum DemoScreen: String {
     case home, working, quiet, away, chat, question, plan, settings, pair, joined, card, unsent, sheet, diff, cards, chats, new, issues
     case turns, thinking, compacting, rewound, rewind
+    case nonotify, nonotifysettings
     case laptopoff, files, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
@@ -14,6 +15,7 @@ enum DemoScreen: String {
         let scene = switch self {
         case .filesaway: "away"
         case .laptopoff, .filesoff: "laptop_off"
+        case .nonotify, .nonotifysettings: "no_notify"
         case .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .rewind: "turns"
@@ -44,7 +46,7 @@ enum DemoScreen: String {
                 if case .ask(let ask) = row.body { ask.itemId } else { nil }
             }.last
             model.path = [.ask(thread: thread, item: item ?? "")]
-        case .settings: model.path = [.settings]
+        case .settings, .nonotifysettings: model.path = [.settings]
         case .new, .issues: model.path = [.newSession]
         case .files, .filesaway, .filesoff, .folders:
             model.path = [.files]

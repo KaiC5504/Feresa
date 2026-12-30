@@ -62,6 +62,7 @@ struct SettingsPage: View {
                         }
                         line
                     }
+                    NotifyRows()
                     row { Toggle(isOn: $cards.notify) { words("Notify me", "Permissions, questions and plans") } }
                     line
                     row { Toggle(isOn: $cards.sound) { words("Sound", nil) } }

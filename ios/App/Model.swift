@@ -158,7 +158,7 @@ enum Page: Hashable {
     }
 
     /// iOS asks once; when that was missed at pairing, the next launch asks.
-    private func askToNotify() async {
+    func askToNotify() async {
         let center = UNUserNotificationCenter.current()
         guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
         _ = try? await center.requestAuthorization(options: [.alert, .sound])

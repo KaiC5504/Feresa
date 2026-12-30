@@ -61,6 +61,7 @@ struct HomePage: View {
         let current = titles.last { passed.contains($0) } ?? first
         VStack(spacing: 0) {
             header
+            NotifyLine()
             list(entries, first: first)
                 .mask {
                     VStack(spacing: 0) {
