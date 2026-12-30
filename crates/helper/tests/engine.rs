@@ -1,6 +1,7 @@
 //! The engine against real children: `helper-test-child` in its various modes.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::process::Stdio;
@@ -11,9 +12,10 @@ use std::time::{Duration, Instant};
 use feresa_helper::engine::{Engine, EngineError, Limits, Outlet, start_alone};
 use feresa_helper_protocol::{Mode, Record, RecordBody, Spawn};
 use tokio::time::timeout;
-use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_SYNCHRONIZE,
+    WaitForSingleObject,
 };
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -564,6 +566,77 @@ async fn the_exit_comes_after_the_last_output_with_the_stderr_tail() {
     assert_eq!(stderr_tail, &stderr[stderr.len() - limits.stderr_tail..]);
     if let Some(grandchild) = grandchild {
         assert!(grandchild.ended().await, "the rest of the tree ends");
+    }
+}
+
+/// A copy of the stderr of a child that said where it is with `errors-at`.
+fn errors_of(pid: u32, said: &str) -> File {
+    let at: usize = said
+        .lines()
+        .find_map(|line| line.strip_prefix("errors at "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut copy = std::ptr::null_mut();
+    // SAFETY: plain calls; each handle is checked before it is owned, and `copy` is valid for the
+    // call that fills it.
+    unsafe {
+        let raw = OpenProcess(PROCESS_DUP_HANDLE, 0, pid);
+        assert!(!raw.is_null(), "process {pid} is not running");
+        let process = OwnedHandle::from_raw_handle(raw);
+        let copied = DuplicateHandle(
+            process.as_raw_handle(),
+            at as _,
+            GetCurrentProcess(),
+            &mut copy,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        );
+        assert_ne!(copied, 0, "{}", std::io::Error::last_os_error());
+        File::from(OwnedHandle::from_raw_handle(copy))
+    }
+}
+
+#[tokio::test]
+async fn all_errors_are_in_the_exit_though_a_process_outside_the_tree_holds_the_pipe() {
+    let engine = Engine::new(Limits {
+        settle: Duration::ZERO,
+        ..Limits::default()
+    });
+    let mut outlet = engine.open_outlet();
+    let args = ["errors-at", "echo", "stderr", "5000", "exit", "7"];
+    let children: Vec<u64> = (0..10).map(|_| spawn(&engine, &args)).collect();
+    let mut seen = Seen::new();
+    pump(&mut outlet, &engine, &mut seen, false, |seen| {
+        children
+            .iter()
+            .all(|&child| stdout(of(seen, child)).ends_with('\n'))
+    })
+    .await;
+    // This process is the one outside the tree.
+    let _held: Vec<File> = children
+        .iter()
+        .map(|&child| {
+            let pid = info(&engine, child).unwrap().pid;
+            errors_of(pid, &stdout(of(&seen, child)))
+        })
+        .collect();
+    for &child in &children {
+        engine.close_stdin(child).unwrap();
+    }
+    let all: String = numbered("err", 5000)
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    for &child in &children {
+        until_exit(&mut outlet, &engine, &mut seen, child).await;
+        let RecordBody::Exit { code, stderr_tail } = &of(&seen, child).last().unwrap().body else {
+            unreachable!()
+        };
+        assert_eq!(*code, Some(7));
+        let (got, want) = (stderr_tail.len(), all.len());
+        assert!(*stderr_tail == all, "{got} of {want} bytes");
     }
 }
 
