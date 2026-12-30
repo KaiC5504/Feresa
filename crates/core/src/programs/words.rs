@@ -74,6 +74,32 @@ pub(super) fn hands_over(line: &str) -> bool {
         || WAYS
             .iter()
             .any(|way| way.iter().all(|word| lower.contains(word)))
+        || lower.lines().any(opens)
+}
+
+/// Whether a line in lower case opens something the way a double click does. For a folder or an app
+/// from the Store that is up to Windows.
+fn opens(line: &str) -> bool {
+    const FROM_HERE: [&str; 6] = ["/c", "//c", "/k", "-c", "-command", "&"];
+    const BREAKS: [char; 6] = [';', '|', '&', '(', '{', '`'];
+    let mut begins = true;
+    let mut words = line.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let bare = |c: char| BREAKS.contains(&c) || matches!(c, '"' | '\'' | ')' | '}');
+        let name = word.trim_matches(bare);
+        if matches!(name, "start-process" | "saps" | "invoke-item") {
+            return true;
+        }
+        let begins_here = begins || word.starts_with(BREAKS);
+        // With `/b` it is a program in the same console.
+        let in_place = words.peek().is_none_or(|it| matches!(*it, "/b" | "//b"));
+        if begins_here && matches!(name, "start" | "ii" | "explorer" | "explorer.exe") && !in_place
+        {
+            return true;
+        }
+        begins = FROM_HERE.contains(&word) || word.ends_with(BREAKS);
+    }
+    false
 }
 
 /// A command line without the folder of its program.
@@ -182,6 +208,16 @@ mod tests {
             "schtasks -run -tn build",
             "powershell Start-ScheduledTask build",
             "powershell (New-Object -ComObject Shell.Application).ShellExecute('a.exe')",
+            "cmd /c start notepad",
+            "cmd //c \"start notes.txt\"",
+            "start ms-settings:",
+            "cd docs && start .",
+            "cd docs && explorer .",
+            "echo a; start \"\" notes.txt",
+            "make\nstart notes.txt",
+            "powershell -NoProfile -Command ii .",
+            "Get-ChildItem *.png | % { Invoke-Item $_ }",
+            "$it = Start-Process notes.txt -PassThru",
         ] {
             assert!(hands_over(line), "{line}");
         }
@@ -190,7 +226,11 @@ mod tests {
             "schtasks /query",
             "powershell Get-ScheduledTask",
             r"D:\explorer\build.exe",
-            "cmd /c start notepad",
+            "npm start --silent",
+            "npm run start -- --port 1",
+            "cmd /c start /b build",
+            "docker start db",
+            "git commit -m \"we start here\"",
         ] {
             assert!(!hands_over(line), "{line}");
         }

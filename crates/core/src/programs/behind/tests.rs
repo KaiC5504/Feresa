@@ -4,9 +4,12 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 
 use feresa_testing::{pause_blocking, until_blocking};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, RegisterClassW, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, PostMessageW, RegisterClassW,
+    SWP_NOZORDER, SetCursorPos, WM_CLOSE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use super::*;
@@ -63,6 +66,7 @@ fn a_window_is_let_go_of_after_a_while_or_once_the_owner_has_it() {
     let window = |since, free| Window {
         process: 1,
         is_console: false,
+        is_hosted: false,
         since,
         free,
         minimised: None,
@@ -351,6 +355,8 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
     let Some(_screen) = screen(test) else {
         return;
     };
+    // `start` asks Windows too.
+    let _asking = only_one_asking();
     let mut owners = Program::start();
     let owners_window = owners.take_front();
     // CI's own can be among them.
@@ -678,4 +684,200 @@ fn the_owners_new_tab_brings_up_their_terminal_while_a_chat_runs_commands() {
         "nothing may happen; a slow guard could only miss its mistake",
     );
     assert!(is_front(terminals_window));
+}
+
+#[test]
+fn a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab() {
+    let test = "a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab";
+    let Some(_screen) = screen(test) else {
+        return;
+    };
+    let mut terminal = Program::with_window(TERMINAL);
+    let terminals_window = terminal.take_front();
+    // Beside the others, where a tap reaches it.
+    let how = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: any number may be given.
+    unsafe { SetWindowPos(terminals_window, ptr::null_mut(), 600, 100, 200, 200, how) };
+    let mut owners = Program::start();
+    let owners_window = owners.take_front();
+    let mut chats = Program::start();
+    let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
+    until_blocking("Windows to tell of windows", || shared().hears);
+    until_blocking("the front to be given back", || {
+        let before = shared().from_tabs;
+        owners.take_front();
+        chats.open_tab_in(terminals_window);
+        terminal.ask_for_front_once();
+        pause_blocking(
+            Duration::from_millis(200),
+            "when the guard takes longer, or Windows refused, there is one more round",
+        );
+        shared().from_tabs > before && is_front(owners_window)
+    });
+
+    // SAFETY: these take numbers only.
+    unsafe {
+        assert!(SetCursorPos(700, 200) != 0);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+    until_blocking("the tap to bring it up", || is_front(terminals_window));
+    pause_blocking(
+        Duration::from_millis(500),
+        "nothing may happen; a slow guard could only miss its mistake",
+    );
+    assert!(is_front(terminals_window));
+}
+
+#[test]
+fn a_chats_tab_in_the_window_the_owner_is_in_is_noticed() {
+    let Some(_screen) = screen("a_chats_tab_in_the_window_the_owner_is_in_is_noticed") else {
+        return;
+    };
+    let mut terminal = Program::with_window(TERMINAL);
+    let terminals_window = terminal.take_front();
+    let mut chats = Program::start();
+    let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
+    until_blocking("Windows to tell of windows", || shared().hears);
+    let before = shared().in_home;
+    until_blocking("the tab to be noticed", || {
+        if !is_front(terminals_window) {
+            terminal.take_front();
+        }
+        chats.open_tab_in(terminals_window);
+        pause_blocking(
+            Duration::from_millis(200),
+            "when the guard takes longer there is one more tab",
+        );
+        shared().in_home > before
+    });
+}
+
+/// With the real Terminal, in a window of its own that it finds by the name.
+#[test]
+fn terminal_shows_the_tab_again_that_was_shown_before() {
+    let Some(_screen) = screen("terminal_shows_the_tab_again_that_was_shown_before") else {
+        return;
+    };
+    let before = all_shown();
+    let open_tab = || {
+        let mut shell = Shell::start();
+        shell.run("wt -w feresa-test new-tab cmd /d /k rem");
+        shell
+    };
+    let _first = open_tab();
+    let tabs = Tabs::new().unwrap();
+    let mut window = ptr::null_mut();
+    until_blocking("a tab of Terminal's", || {
+        let mut new = all_shown().into_iter().filter(|it| !before.contains(it));
+        window = new.find(|it| class_of(*it) == TERMINAL).unwrap_or(window);
+        !window.is_null() && tabs.shown_in(window).is_ok()
+    });
+    let first = tabs.shown_in(window).unwrap();
+    let _second = open_tab();
+    until_blocking("the second tab instead", || {
+        first.is_shown().is_ok_and(|it| !it)
+    });
+    let second = tabs.shown_in(window).unwrap();
+    first.show().unwrap();
+    until_blocking("the first tab again", || {
+        first.is_shown().unwrap() && !second.is_shown().unwrap()
+    });
+}
+
+fn folders() -> Vec<HWND> {
+    let mut all = all_shown();
+    all.retain(|it| class_of(*it) == HOSTED[0]);
+    all
+}
+
+/// Explorer has all of them, so no program ends with the test.
+struct ClosesFolders(Vec<HWND>);
+
+impl Drop for ClosesFolders {
+    fn drop(&mut self) {
+        for window in folders().into_iter().filter(|it| !self.0.contains(it)) {
+            // SAFETY: the message has no content; the window may be gone.
+            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_a_chat_opens_stays_behind() {
+    let Some(_screen) = screen("a_folder_that_a_chat_opens_stays_behind") else {
+        return;
+    };
+    let _asking = only_one_asking();
+    let folder = || feresa_testing::tempdir().unwrap();
+    let (frees_folder, chats_folder) = (folder(), folder());
+    let _closes = ClosesFolders(folders());
+    let mut owners = Program::start();
+    let owners_window = owners.take_front();
+    let open = |shell: &mut Shell, folder: &std::path::Path| {
+        let before = folders();
+        // The one that asks stays, so that a busy machine does not miss it.
+        shell.run(&format!(
+            "cmd /d /c \"explorer {} & set /p x=\"",
+            folder.display()
+        ));
+        let mut window = ptr::null_mut();
+        until_blocking("the folder's window", || {
+            let mut new = folders().into_iter().filter(|it| !before.contains(it));
+            window = new.next().unwrap_or(window);
+            !window.is_null()
+        });
+        window
+    };
+    let free = open(&mut Shell::start(), frees_folder.path());
+    until_blocking("a folder that is no chat's in front", || is_front(free));
+
+    let mut shell = Shell::start();
+    let _chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
+    until_blocking("Windows to tell of windows", || shared().hears);
+    owners.take_front();
+    until_blocking("the owner's window in front", || is_front(owners_window));
+    pause_blocking(
+        2 * OPENED_WITHIN,
+        "the front was a folder's, where the owner opens programs; a longer pause is as good",
+    );
+    let chats = open(&mut shell, chats_folder.path());
+    until_blocking("the owner's window in front again", || {
+        is_front(owners_window) && is_above(owners_window, chats)
+    });
+}
+
+/// A stand-in for a folder the owner has open, which Explorer brings up when a chat opens it too.
+#[test]
+fn a_folder_the_owner_had_open_does_not_come_up_for_a_chat() {
+    let Some(_screen) = screen("a_folder_the_owner_had_open_does_not_come_up_for_a_chat") else {
+        return;
+    };
+    let _asking = only_one_asking();
+    let mut folder = Program::with_window(HOSTED[0]);
+    let folders_window = folder.take_front();
+    let mut owners = Program::start();
+    let owners_window = owners.take_front();
+    let mut shell = Shell::start();
+    let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
+    until_blocking("Windows to tell of windows", || shared().hears);
+
+    owners.take_front();
+    folder.take_front();
+    pause_blocking(
+        Duration::from_millis(500),
+        "nothing may happen, as no chat has asked; a slow guard could only miss its mistake",
+    );
+    assert!(is_front(folders_window));
+
+    owners.take_front();
+    shell.run(r#"cmd /d /c "schtasks /run /tn feresa-test-none & set /p x=""#);
+    until_blocking("the chat to have asked Windows", || {
+        port::catch_up();
+        chat.asked_windows(clock()).is_some()
+    });
+    folder.take_front();
+    until_blocking("the owner's window in front again", || {
+        is_front(owners_window)
+    });
 }
