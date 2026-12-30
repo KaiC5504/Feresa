@@ -15,7 +15,7 @@ use feresa_phone_protocol::{
 };
 
 use super::cells;
-use super::hook::{self, MARK, MARK_END, Mark};
+use super::hook::{self, MARK, Mark};
 
 /// Rows kept above the screen. They are let go of here, where they are counted, so the emulator
 /// has room for all that one `CHUNK` can add before it would drop any itself.
@@ -116,6 +116,8 @@ impl Reading {
     }
 
     pub fn take(&mut self, output: &str) {
+        #[cfg(test)]
+        assert!(!output.contains(tests::BREAKS), "as a test wants it");
         let joined;
         let mut rest = output;
         if !self.held.is_empty() {
@@ -127,13 +129,13 @@ impl Reading {
         while let Some(at) = rest[from..].find('\x1b').map(|at| from + at) {
             let here = &rest[at..];
             if let Some(mark) = here.strip_prefix(MARK) {
-                match mark.find(MARK_END) {
-                    Some(end) => {
+                match hook::end_of(mark) {
+                    Some((end, whole)) => {
                         self.feed(&rest[..at]);
                         if let Some(mark) = hook::read(&mark[..end], &self.nonce) {
                             self.mark(mark);
                         }
-                        rest = &mark[end + 1..];
+                        rest = &mark[whole..];
                         from = 0;
                         continue;
                     }
@@ -231,6 +233,7 @@ impl Reading {
             self.let_go();
             return;
         };
+        self.find_start(&mut running);
         let (row, col) = running.start;
         let own = self.line_start(row);
         let within = (row - own) as usize * self.term.columns() + col;
@@ -246,6 +249,16 @@ impl Reading {
         running.start = (start + (within / columns) as u64, within % columns);
         self.running = Some(running);
         self.let_go();
+    }
+
+    /// Something was drawn from the top since, over where the output began.
+    fn find_start(&self, running: &mut Running) {
+        if self.cursor().0 < running.start.0 {
+            running.start = (self.top(), 0);
+            running.gone = 0;
+        } else if running.start.0 < self.gone {
+            running.start = (self.gone, 0);
+        }
     }
 
     /// The first row of the line that a row is of.
@@ -286,7 +299,8 @@ impl Reading {
     }
 
     fn wipe(&mut self, wipe: Wipe, text: &str) {
-        let on_alt = self.on_alt();
+        // A full reset leaves the program's screen too.
+        let on_alt = self.on_alt() && !matches!(wipe, Wipe::All);
         let from_top = self.term.grid().cursor.point.line == Line(0)
             && self.term.grid().cursor.point.column.0 == 0;
         match wipe {
@@ -360,10 +374,7 @@ impl Reading {
         if self.on_alt() {
             return;
         }
-        if self.cursor().0 < running.start.0 {
-            running.start = (self.top(), 0);
-            running.gone = 0;
-        }
+        self.find_start(running);
         let columns = self.term.columns();
         let all = self.gone + self.term.total_lines() as u64;
         let end = match end {

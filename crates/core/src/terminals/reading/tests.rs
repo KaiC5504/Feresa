@@ -2,11 +2,15 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{Event, MAX_FRAME, PcFrame, TermRun, encode};
 
-use super::super::Scrollback;
+use super::super::hook::MARK_END;
+use super::super::{Scrollback, following};
 use super::*;
 
 /// PowerShell 7 with its hook in a console of 60 by 20, as the console sent it.
 const POWERSHELL: &str = include_str!("powershell.vt");
+
+/// Output that no reading survives.
+pub(super) const BREAKS: &str = "\u{f0000}";
 
 fn recorded_nonce() -> &'static str {
     let first = POWERSHELL.split(MARK).nth(1).unwrap();
@@ -219,6 +223,109 @@ fn another_size_leaves_what_was_said_as_it_was() {
 }
 
 #[test]
+fn marks_of_others_hold_nothing_back() {
+    // Another shell's marks, such as fish's, end in `ESC \\`, or are cut short by what comes next.
+    let foreign =
+        "one\r\n\x1b]133;C\x1b\\two\r\n\x1b]133;D;0;other\x1b\\three\x1b]133;A\x1b[31m!\r\n";
+    let wanted = ["one", "two", "three!"];
+    assert_eq!(of(foreign), wanted);
+    let mut bits = reading();
+    bits.take(&starts(1, "it"));
+    for c in foreign.chars() {
+        bits.take(c.encode_utf8(&mut [0; 4]));
+    }
+    let now = page(&mut bits);
+    assert_eq!(said(&now.commands[0]), wanted);
+    assert_eq!(now.commands[0].lines[2].runs[1].color, Some(0xcc_0000));
+    assert_eq!(now.commands[0].ended_ms, None);
+}
+
+#[test]
+fn a_size_can_come_right_after_a_program_that_filled_the_screen() {
+    let mut reading = reading();
+    reading.take(&(starts(1, "vim") + "before\r\n\x1b[?1049h"));
+    reading.take(&hook::size("word", (50, 5)));
+    reading.take("\x1b[?1049l");
+    reading.take(&hook::size("word", (30, 8)));
+    reading.take("after\r\n");
+    let said = said(&page(&mut reading).commands[0]);
+    assert_eq!(said.last().unwrap(), "after");
+}
+
+#[test]
+fn a_terminal_goes_on_after_output_that_cannot_be_read() {
+    let mut scrollback = Scrollback::of("word".into());
+    scrollback.push(&(starts(1, "old") + "fine\r\n" + &ends(2, 0) + &starts(3, "runs")));
+    let read = |kept, output: &Scrollback| {
+        let more = |at| output.after(at).map(str::to_owned);
+        let whole = || (output.text(), output.end);
+        following::read(kept, more, whole, "word", page, (40, 10))
+    };
+    let (reading, at, now) = read(None, &scrollback);
+    assert_eq!(now.commands.len(), 2);
+    scrollback.push(BREAKS);
+    let (reading, at, now) = read(Some((reading, at)), &scrollback);
+    assert_eq!(now.commands[0].text, "runs", "what runs is forgotten");
+    scrollback.push(&("more\r\n".to_owned() + &ends(4, 1) + &reads(5)));
+    let (_, _, now) = read(Some((reading, at)), &scrollback);
+    let last = now.commands.last().unwrap();
+    assert_eq!((said(last), last.exit_code), (vec!["more".into()], Some(1)));
+}
+
+/// Whatever comes, nothing may go wrong: `FERESA_READING_SEEDS` says how many to try.
+#[test]
+fn any_output_can_be_read() {
+    let seeds = std::env::var("FERESA_READING_SEEDS").ok();
+    let seeds = seeds.map_or(300, |seeds| seeds.parse().unwrap());
+    for seed in 0..seeds {
+        let mut state = (seed as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let mut steps = Vec::new();
+        for _ in 0..40 {
+            let (a, b) = (next(130), next(40));
+            steps.push(match next(20) {
+                0 => "x".repeat(a as usize),
+                1 => "中😀".repeat(b as usize),
+                2 => "line\r\n".repeat(a as usize),
+                3 => "\r\n".repeat(b as usize),
+                4 => format!("\x1b[{b};{a}H"),
+                5 => format!("\x1b[{b}A\x1b[K"),
+                6 => "\x1b[?1049h".into(),
+                7 => "\x1b[?1049l".into(),
+                8 | 9 => hook::size("word", (a as u16, b as u16)),
+                10 => "\x1b[H\x1b[2J\x1b[3J".into(),
+                11 => ["\x1bc", "\x1b[J", "\x1b[2J", "\x1b[3J"][b as usize % 4].into(),
+                12 | 13 => starts(a as i64, "it"),
+                14 => format!("{MARK}A;word;{a};{MARK_END}PS> "),
+                15 => ends(a as i64, b as i32),
+                16 => reads(a as i64),
+                17 => format!("\x1b[{b};{a}r\x1b[{b}S\x1b[{b}T\x1b[{b}L"),
+                18 => ["\x1b[?2026h", "\x1b[?2026l", "\x1b]133;C\x1b\\", "\x1b"][b as usize % 4]
+                    .into(),
+                _ => format!("\t\x1b[7m{a}\x1b[m\x08"),
+            });
+        }
+        let reads_after: Vec<bool> = steps.iter().map(|_| next(3) == 0).collect();
+        let read = std::panic::catch_unwind(|| {
+            let mut reading = reading();
+            for (step, reads) in steps.iter().zip(&reads_after) {
+                reading.take(step);
+                if *reads {
+                    page(&mut reading);
+                }
+            }
+            page(&mut reading);
+        });
+        assert!(read.is_ok(), "seed {seed}: {steps:?} {reads_after:?}");
+    }
+}
+
+#[test]
 fn a_flood_keeps_its_last_lines_and_counts_the_rest() {
     let mut reading = reading();
     reading.take(&starts(1, "flood"));
@@ -303,10 +410,15 @@ fn only_pages_of_this_pc_are_found() {
 
 #[test]
 fn a_command_is_known_after_its_start_left_the_scrollback() {
-    let mut scrollback = Scrollback::default();
+    let mut scrollback = Scrollback::of("word".into());
     let size = hook::size("word", (120, 10));
     scrollback.push(&(reads(1) + &starts(2, "flood") + &size));
     let line = format!("{}\r\n", "z".repeat(98));
+    for _ in 0..25_000 {
+        scrollback.push(&line);
+    }
+    // Marks of others and those cut short end nothing.
+    scrollback.push("\x1b]133;D;0\x1b\\\x1b]133;C\x1b\\\x1b]133;D;0;other;3;\x07");
     for _ in 0..25_000 {
         scrollback.push(&line);
     }

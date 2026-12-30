@@ -7,6 +7,7 @@ mod cells;
 mod following;
 mod hook;
 mod reading;
+mod sequence;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -41,6 +42,7 @@ use crate::store::{now_ms, sessions, terminals as store};
 use crate::{Core, lock};
 
 pub(crate) use following::Following;
+use sequence::Sequence;
 
 const TITLE: &str = "Terminal";
 /// Windows refuses to start a program in a folder with a longer path.
@@ -556,6 +558,27 @@ struct Out {
     control: Option<ChildControl>,
     seq: u64,
     decoder: Utf8Decoder,
+    /// Whether the output stands within an escape sequence, and the mark of a new size that waits
+    /// for the end of it.
+    sequence: Sequence,
+    size: Option<String>,
+}
+
+impl Out {
+    /// Adds output of the shell.
+    fn add(&mut self, text: &str) {
+        self.sequence.take(text);
+        self.pending.push_str(text);
+        self.add_size();
+    }
+
+    fn add_size(&mut self) {
+        if self.sequence.is_over()
+            && let Some(mark) = self.size.take()
+        {
+            self.pending.push_str(&mark);
+        }
+    }
 }
 
 /// A log as read back: where it was saved, when it says, and its text.
@@ -573,6 +596,7 @@ impl Term {
         size: (u16, u16),
         changes: &Arc<watch::Sender<()>>,
     ) -> Arc<Term> {
+        let scrollback = Scrollback::of(hook::nonce(&terminal.id));
         Arc::new(Term {
             log: dir.join(format!("{}.log", terminal.id.0)),
             stored: terminal,
@@ -583,6 +607,7 @@ impl Term {
             }),
             out: Mutex::new(Out {
                 loaded: !restored,
+                scrollback,
                 ..Out::default()
             }),
             starting: tokio::sync::Mutex::new(()),
@@ -654,7 +679,10 @@ impl Term {
 
     fn say_size(&self, size: (u16, u16)) {
         let mark = hook::size(&hook::nonce(&self.stored.id), size);
-        self.push_output(|out| out.pending.push_str(&mark));
+        self.push_output(|out| {
+            out.size = Some(mark);
+            out.add_size();
+        });
     }
 
     /// The scrollback so far; `conn` gets every `terminal.output` after it.
@@ -732,6 +760,7 @@ impl Term {
         {
             let mut out = lock(&self.out);
             out.scrollback.push(&log.text);
+            out.sequence.take(&log.text);
             out.loaded = true;
             out.key = Some(key);
             out.seq = from - 1;
@@ -797,6 +826,8 @@ impl Term {
         };
 
         let key = ChildKey(uuid::Uuid::now_v7().to_string());
+        // What the shell before left unfinished stays so.
+        lock(&self.out).sequence = Sequence::default();
         let answer = self.cursor_answer(rows);
         self.say_size((cols, rows));
         {
@@ -927,7 +958,7 @@ impl Term {
                 _ => bytes,
             };
             let text = out.decoder.decode(bytes);
-            out.pending.push_str(&text);
+            out.add(&text);
             out.seq = seq;
             out.dirty = true;
         });
@@ -1107,7 +1138,7 @@ async fn read_records(term: Arc<Term>, core: Arc<Core>, generation: u64, mut chi
         {
             let mut out = lock(&term.out);
             let rest = mem::take(&mut out.decoder).finish();
-            out.pending.push_str(&rest);
+            out.add(&rest);
             if term.stored.host.is_none() {
                 let nonce = hook::nonce(&term.stored.id);
                 let ended = hook::ended(&nonce, code.unwrap_or(-1), now_ms());
@@ -1188,16 +1219,25 @@ struct Scrollback {
     /// How many bytes were ever pushed, and how many in front of the text are marks kept back.
     end: u64,
     led: usize,
+    /// The word in the terminal's own marks.
+    nonce: String,
 }
 
 impl Scrollback {
+    fn of(nonce: String) -> Scrollback {
+        Scrollback {
+            nonce,
+            ..Scrollback::default()
+        }
+    }
+
     fn push(&mut self, data: &str) {
         self.text.push_str(data);
         self.chars += data.chars().count();
         self.end += data.len() as u64;
         if self.chars > 2 * SCROLLBACK_CHARS {
             let start = self.kept_from();
-            let mark = hook::still_count(&self.text[..start]);
+            let mark = hook::still_count(&self.text[..start], &self.nonce);
             self.chars -= self.text[..start].chars().count();
             self.chars += mark.chars().count();
             self.led = mark.len();
@@ -1207,7 +1247,7 @@ impl Scrollback {
 
     fn text(&self) -> String {
         let (gone, kept) = self.text.split_at(self.kept_from());
-        hook::still_count(gone) + kept
+        hook::still_count(gone, &self.nonce) + kept
     }
 
     /// What was pushed after the first `at` bytes, while it is all still held.
@@ -1293,6 +1333,49 @@ mod tests {
         assert_eq!(read.text, "before\n");
         let read = parse_log(&encode_log(None, 0, &[], "text"));
         assert_eq!((read.saved, read.text.as_str()), (None, "text"));
+    }
+
+    #[test]
+    fn a_new_size_cuts_no_sequence_in_two() {
+        let dir = feresa_testing::tempdir().unwrap();
+        let terminal = Terminal {
+            id: TerminalId("t".into()),
+            session_id: SessionId("s".into()),
+            title: TITLE.into(),
+            shell: "pwsh.exe".into(),
+            host: None,
+            status: TerminalStatus::Running,
+            exit_code: None,
+            created_ms: 0,
+        };
+        let term = Term::new(terminal, dir.path(), false, START_SIZE, &Arc::default());
+        let nonce = hook::nonce(&term.stored.id);
+        let (older, mark) = (hook::size(&nonce, (70, 8)), hook::size(&nonce, (50, 9)));
+        let whole = [
+            "\x1b[38;5;1mred",
+            "\x1b]0;title\x07 a",
+            "\x1b]0;title\x1b\\ a",
+            "\x1b(Bb",
+            "é中",
+        ];
+        for whole in whole {
+            for cut in 1..whole.len() {
+                let (first, rest) = whole.as_bytes().split_at(cut);
+                lock(&term.out).pending.clear();
+                term.take_output(1, 9, first);
+                term.say_size((70, 8));
+                term.say_size((50, 9));
+                term.take_output(2, 9, rest);
+                let sent = mem::take(&mut lock(&term.out).pending);
+                assert!(sent.contains(&mark), "{whole:?} cut at {cut}: {sent:?}");
+                let (before, after) = sent.split_once(&mark).unwrap();
+                let before = before.replace(&older, "");
+                assert_eq!([&before, after].concat(), whole);
+                let mut sequence = Sequence::default();
+                sequence.take(&before);
+                assert!(sequence.is_over(), "{whole:?} cut at {cut}: {sent:?}");
+            }
+        }
     }
 
     #[test]

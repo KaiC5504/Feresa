@@ -1,5 +1,6 @@
 //! One terminal read for as long as somebody follows it. Nothing is read of the others.
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
@@ -95,34 +96,64 @@ impl Following {
     pub async fn page(&mut self) -> Result<TerminalPage, RpcError> {
         self.moved.borrow_and_update();
         let size = lock(&self.term.run).size;
-        let kept = self.reading.take();
-        let (term, at) = (self.term.clone(), self.at);
+        let kept = self.reading.take().map(|reading| (reading, self.at));
+        let term = self.term.clone();
         let started = Instant::now();
         let (reading, at, page) = blocking(move || {
-            let (more, end) = {
+            let more = |at| lock(&term.out).scrollback.after(at).map(str::to_owned);
+            let whole = || {
                 let out = lock(&term.out);
-                let more = kept.is_some().then(|| out.scrollback.after(at)).flatten();
-                (more.map(str::to_owned), out.scrollback.end)
+                (out.scrollback.text(), out.scrollback.end)
             };
-            let (mut reading, more, end) = match (kept, more) {
-                (Some(reading), Some(more)) => (reading, more, end),
-                // The first time, or too much came since: from the start.
-                _ => {
-                    let out = lock(&term.out);
-                    let nonce = hook::nonce(&term.stored.id);
-                    let reading = Reading::new(nonce, size);
-                    (reading, out.scrollback.text(), out.scrollback.end)
-                }
-            };
-            reading.take(&more);
-            let page = reading.page(&term.stored.id.0, term.stored.host.is_none());
-            (reading, end, page)
+            let page =
+                |reading: &mut Reading| reading.page(&term.stored.id.0, term.stored.host.is_none());
+            let nonce = hook::nonce(&term.stored.id);
+            read(kept, more, whole, &nonce, page, size)
         })
         .await?;
         self.took = started.elapsed();
         (self.reading, self.at) = (Some(reading), at);
         Ok(page)
     }
+}
+
+/// Goes on from what was `kept`, or reads the whole output when that is not possible. Output that
+/// cannot be read at all is passed over, but for the marks in it that still count.
+pub(super) fn read(
+    kept: Option<(Reading, u64)>,
+    more: impl Fn(u64) -> Option<String>,
+    whole: impl Fn() -> (String, u64),
+    nonce: &str,
+    page: impl Fn(&mut Reading) -> TerminalPage,
+    size: (u16, u16),
+) -> (Reading, u64, TerminalPage) {
+    let attempt = |mut reading: Reading, output: &str| {
+        let read = panic::catch_unwind(AssertUnwindSafe(|| {
+            reading.take(output);
+            let page = page(&mut reading);
+            (reading, page)
+        }));
+        if read.is_err() {
+            tracing::error!("a terminal's output could not be read");
+        }
+        read.ok()
+    };
+    let new = || Reading::new(nonce.to_owned(), size);
+    let further = kept.and_then(|(reading, at)| {
+        let output = more(at)?;
+        let (reading, page) = attempt(reading, &output)?;
+        Some((reading, at + output.len() as u64, page))
+    });
+    further.unwrap_or_else(|| {
+        let (output, end) = whole();
+        let (reading, page) = attempt(new(), &output).unwrap_or_else(|| {
+            let mut reading = new();
+            reading.take(&hook::still_count(&output, nonce));
+            let page = page(&mut reading);
+            (reading, page)
+        });
+        (reading, end, page)
+    })
 }
 
 /// A terminal's last use, as far as this core knows.
