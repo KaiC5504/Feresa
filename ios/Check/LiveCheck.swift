@@ -71,7 +71,7 @@ final class LiveCheck: XCTestCase {
         field.tap()
         app.typeText(" unplugged\n")
         XCTAssert(app.staticTexts["Studio can't be reached right now."].waitForExistence(timeout: 5), "nothing says it failed")
-        XCTAssertEqual(field.value as? String, "half unplugged", "what did not arrive was not put back")
+        waits("what did not arrive was not put back") { field.value as? String == "half unplugged" }
     }
 
     @MainActor
@@ -124,6 +124,21 @@ final class LiveCheck: XCTestCase {
         app.descendants(matching: .any)["The terminal's screen"].firstMatch.pinch(withScale: 2, velocity: 2)
         app.descendants(matching: .any)["The terminal's screen"].firstMatch.swipeDown()
         try keep("fullscreen-large")
+    }
+
+    @MainActor
+    func testNothingOpenSaysWhatToDo() throws {
+        launch("terminal", ["-Terminals", "none"])
+        XCTAssert(app.buttons["Open a terminal"].waitForExistence(timeout: 20), "no way to open a terminal")
+        try keep("no-terminal")
+        app.buttons["Open a terminal"].tap()
+        XCTAssert(app.textFields["Type a command"].waitForExistence(timeout: 5), "none opened")
+        launch("browser", ["-Pages", "none"])
+        XCTAssert(app.staticTexts["No page open"].waitForExistence(timeout: 20), "nothing says that no page is open")
+        try keep("no-page")
+        launch("browser", ["-Pages", "closed"])
+        XCTAssert(app.staticTexts["Feresa's window is closed"].waitForExistence(timeout: 20), "nothing says that the window is closed")
+        try keep("closed")
     }
 
     @MainActor
