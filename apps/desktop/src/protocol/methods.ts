@@ -238,7 +238,9 @@ import type { WebImageParams } from "./WebImageParams";
 import type { WorkThrough } from "./WorkThrough";
 import type { WorkThroughChanged } from "./WorkThroughChanged";
 import type { WorkThroughParams } from "./WorkThroughParams";
+import type { WorkThroughPickParams } from "./WorkThroughPickParams";
 import type { WorkThroughStartParams } from "./WorkThroughStartParams";
+import type { WorkThroughStartPickedParams } from "./WorkThroughStartPickedParams";
 import type { WrittenIssue } from "./WrittenIssue";
 
 export const PROTOCOL_VERSION = 6;
@@ -273,6 +275,8 @@ export interface Methods {
   "work_through.issues": { params: WorkThroughParams; result: Array<GithubSummary> };
   "work_through.list": { params: Empty; result: Array<WorkThrough> };
   "work_through.start": { params: WorkThroughStartParams; result: WorkThrough };
+  "work_through.pick": { params: WorkThroughPickParams; result: WorkThrough };
+  "work_through.start_picked": { params: WorkThroughStartPickedParams; result: WorkThrough };
   "work_through.stop": { params: WorkThroughParams; result: Empty };
   "work_through.clear": { params: WorkThroughParams; result: Empty };
   "folder.ask": { params: FoldersParams; result: FoldersAsked };
