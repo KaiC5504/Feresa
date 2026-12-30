@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_agents::host::{
-    Child, ChildKey, HelperHost, HelperOptions, Mode, ProcessHost, RecordBody, SpawnSpec, take_over,
+    Child, ChildKey, HelperHost, HelperOptions, Mode, NextHelper, ProcessHost, RecordBody,
+    SpawnSpec, take_over,
 };
 use feresa_helper_protocol::{HelperFile, Slot};
 use feresa_testing::{TempDir, tempdir, until};
@@ -83,14 +84,18 @@ impl Place {
         self.builds += 1;
     }
 
-    async fn core(&self) -> Arc<HelperHost> {
-        let taken = take_over(HelperOptions {
+    fn options(&self) -> HelperOptions {
+        HelperOptions {
             data_dir: self.data.path().to_path_buf(),
             helper_exe: self.helper(),
             dev: true,
             tapes: self.data.path().join("tapes"),
             trust_this_process: false,
-        });
+        }
+    }
+
+    async fn core(&self) -> Arc<HelperHost> {
+        let taken = take_over(self.options());
         let taken = taken.await.unwrap();
         assert!(!taken.ended_one);
         taken.host.unwrap()
@@ -223,6 +228,43 @@ async fn the_next_core_brings_in_a_new_helper_with_every_child() {
 }
 
 #[tokio::test]
+async fn the_new_helper_is_started_while_the_core_before_still_works() {
+    let mut place = Place::new(3);
+    let host = place.core().await;
+    let mut echo = Echo::start(&host, "a").await;
+    let same = NextHelper::start(&place.options()).await.unwrap();
+    assert!(same.is_none(), "the same build needs no other helper");
+
+    place.install_new();
+    let next = NextHelper::start(&place.options()).await.unwrap();
+    assert!(next.is_some());
+    echo.say("before;");
+    echo.hear("before;").await;
+    host.detach().await;
+    let host = place.core().await;
+    let log = fs::read_to_string(place.data.path().join("logs").join("helper.log")).unwrap();
+    let ahead = format!("started the helper {} for", host.helper_pid());
+    assert!(log.contains(&ahead), "{log}");
+    drop(next);
+    echo.attach(&host).await;
+    echo.say("after;");
+    echo.hear("after;").await;
+    echo.end().await;
+    assert_eq!(echo.lines(), ["before;", "after;", "end"]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_helper_that_cannot_start_the_next_one_ahead_is_not_asked_to() {
+    let mut place = Place::new(2);
+    let host = place.core().await;
+    place.install_new();
+    let next = NextHelper::start(&place.options()).await.unwrap();
+    assert!(next.is_none());
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn nobody_notices_that_a_new_helper_died() {
     let mut place = Place::new(2);
     let host = place.core().await;
@@ -331,6 +373,43 @@ async fn a_helper_that_cannot_hand_over_keeps_its_children_beside_the_new_one() 
     second.say("after;");
     second.hear("after;").await;
     until("the one before stops standing by", || !new_process.alive()).await;
+    second.end().await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_newer_of_two_helpers_starts_the_next_one_ahead() {
+    let mut place = Place::new(1);
+    let host = place.core().await;
+    let mut first = Echo::start(&host, "a").await;
+    host.detach().await;
+    place.speaks(3);
+    place.install_new();
+    let host = place.core().await;
+    let newer = host.helper_pid();
+    first.attach(&host).await;
+    let mut second = Echo::start(&host, "b").await;
+
+    place.install_new();
+    let next = NextHelper::start(&place.options()).await.unwrap();
+    assert!(next.is_some());
+    host.detach().await;
+    let host = place.core().await;
+    drop(next);
+    let pid = host.helper_pid();
+    assert_ne!(pid, newer);
+    let log = fs::read_to_string(place.data.path().join("logs").join("helper.log")).unwrap();
+    assert!(
+        log.contains(&format!("started the helper {pid} for")),
+        "{log}"
+    );
+    first.attach(&host).await;
+    second.attach(&host).await;
+    second.say("over;");
+    second.hear("over;").await;
+    first.end().await;
+    let named = || HelperFile::read(place.data.path()).is_ok_and(|file| file.pid == pid);
+    until("the newest takes the main name", named).await;
     second.end().await;
     host.shutdown().await;
 }

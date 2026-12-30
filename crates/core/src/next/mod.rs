@@ -91,6 +91,11 @@ impl Next {
         })
     }
 
+    /// Whether the running core is to stay.
+    pub fn differs(&self) -> bool {
+        self.file.differs.is_some()
+    }
+
     /// Says in `next.json` that everything is ready.
     pub fn announce(&self) -> anyhow::Result<()> {
         instance::write_whole(&self.data_dir, NEXT_FILE, &self.file)?;

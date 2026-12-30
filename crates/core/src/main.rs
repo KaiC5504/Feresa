@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use feresa_agents::host::{HelperOptions, ProcessHost};
+use feresa_agents::host::{HelperOptions, NextHelper, ProcessHost};
 use feresa_agents::{AgentDriver, ClaudeDriver, Install, find_claude};
 use feresa_core::claude_home::SystemClaudeHome;
 use feresa_core::claude_update::Releases;
@@ -171,8 +171,13 @@ async fn run(args: Args) -> ExitCode {
             Ok(next) => next,
             Err(err) => return not_started(err.into()),
         };
-        // Looked up beside the running core, so the switch does not wait for it.
-        let install = find_install().await;
+        // Both beside the running core, so the switch does not wait for them.
+        let (install, helper) = tokio::join!(find_install(), async {
+            match next.differs() {
+                true => None,
+                false => start_next_helper(helper_options(&args, &data_dir)).await,
+            }
+        });
         if let Err(err) = next.announce() {
             return not_started(err.into());
         }
@@ -180,6 +185,7 @@ async fn run(args: Args) -> ExitCode {
             Some(turn) => Begins {
                 turn: Some(turn),
                 install,
+                helper,
                 ..Begins::default()
             },
             None => return ExitCode::SUCCESS,
@@ -242,6 +248,7 @@ struct Begins {
     lock: Option<InstanceLock>,
     turn: Option<Turn>,
     install: Option<Install>,
+    helper: Option<NextHelper>,
     went_back: bool,
 }
 
@@ -289,14 +296,8 @@ async fn begin(
     config.install_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.to_owned()));
-    let opened = open_host(HelperOptions {
-        data_dir: data_dir.to_owned(),
-        helper_exe: helper_exe(),
-        dev: args.dev,
-        tapes: config.tapes_dir(),
-        trust_this_process: false,
-    })
-    .await?;
+    let opened = open_host(helper_options(args, data_dir)).await?;
+    drop(begins.helper);
     let host = opened.host;
     config.host = Some(host.clone());
     config.ended_a_helper = opened.ended_a_helper;
@@ -357,6 +358,27 @@ fn not_started(err: StartError) -> ExitCode {
     tracing::error!("cannot start: {err}");
     eprintln!("cannot start: {err}");
     ExitCode::FAILURE
+}
+
+fn helper_options(args: &Args, data_dir: &Path) -> HelperOptions {
+    HelperOptions {
+        data_dir: data_dir.to_owned(),
+        helper_exe: helper_exe(),
+        dev: args.dev,
+        tapes: CoreConfig::new(data_dir.to_owned(), args.dev).tapes_dir(),
+        trust_this_process: false,
+    }
+}
+
+/// Without it the hand-over starts the new helper itself, which only takes longer.
+async fn start_next_helper(opts: HelperOptions) -> Option<NextHelper> {
+    match NextHelper::start(&opts).await {
+        Ok(started) => started,
+        Err(err) => {
+            tracing::warn!("the next helper was not started ahead of the switch: {err}");
+            None
+        }
+    }
 }
 
 /// `feresa-helper.exe` beside this program.
