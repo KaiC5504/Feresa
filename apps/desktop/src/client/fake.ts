@@ -7,6 +7,8 @@ import type { DeviceFolders } from "../protocol/DeviceFolders";
 import type { Devices } from "../protocol/Devices";
 import type { FilesSent } from "../protocol/FilesSent";
 import type { FilesSentState } from "../protocol/FilesSentState";
+import type { DefaultBranch } from "../protocol/DefaultBranch";
+import type { DefaultBranches } from "../protocol/DefaultBranches";
 import type { LocalFiles } from "../protocol/LocalFiles";
 import type { DeviceTask } from "../protocol/DeviceTask";
 import type { DeviceTasks } from "../protocol/DeviceTasks";
@@ -199,6 +201,8 @@ export function createFakeConnection(seed: {
   devices?: Devices;
   /** What `device.local_files` answers per project; nothing to send unless given. */
   localFiles?: Record<string, LocalFiles>;
+  /** What `device.default_branch` answers per project; the same everywhere unless given. */
+  defaultBranches?: Record<string, DefaultBranches>;
   /** The moves the core already knows of. */
   moves?: Move[];
   /** GitHub as every project with a remote there sees it; one without has only `localIssues`. */
@@ -262,6 +266,7 @@ export function createFakeConnection(seed: {
   let proposals = [...(seed.proposals ?? [])];
   let works = [...(seed.workThroughs ?? [])];
   let localFiles = { ...seed.localFiles };
+  let defaultBranches = { ...seed.defaultBranches };
   let devices: Devices = seed.devices ?? {
     name: "PC",
     kind: "desktop",
@@ -1546,8 +1551,22 @@ export function createFakeConnection(seed: {
       saveDevices({ ...devices, devices: devices.devices.filter((d) => d.id !== device_id) });
       return {};
     },
-    "device.local_files": ({ project_id }) => {
-      const known = localFiles[project_id] ?? { files: [], folders: [], left_out: [] };
+    "device.default_branch": ({ project_id, update }) => {
+      const same = { branch: "main", remote: "GitHub", state: { type: "same" as const } };
+      const known = defaultBranches[project_id] ?? { here: same, there: same };
+      if (!update) return known;
+      const brought = (one: DefaultBranch) => (one.state.type === "behind" && one.state.held === undefined ? same : one);
+      const now = { here: brought(known.here), there: brought(known.there) };
+      defaultBranches = { ...defaultBranches, [project_id]: now };
+      return now;
+    },
+    "device.local_files": ({ project_id, pick }) => {
+      let known = localFiles[project_id] ?? { files: [], folders: [], left_out: [], only_there: [] };
+      if (pick !== undefined) {
+        const files = known.files.map((file) => (file.path === pick ? { ...file, state: "new" as const } : file));
+        known = { ...known, files };
+        localFiles = { ...localFiles, [project_id]: known };
+      }
       return known.missing_project === undefined ? known : { ...known, files: [] };
     },
     "device.send_project": ({ device_id, project_id }) => {

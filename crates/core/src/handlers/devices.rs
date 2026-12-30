@@ -1,10 +1,10 @@
 use std::future::ready;
 
 use feresa_protocol::{
-    DeviceCheckProject, DeviceFoldersGet, DeviceList, DeviceLocalFiles, DevicePairAddress,
-    DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceRun,
-    DeviceSendFiles, DeviceSendProject, DeviceSetRunsFolder, DeviceStopFiles, DeviceTaskStop,
-    DeviceTasksWatch, DeviceUnpair, Empty,
+    DeviceCheckProject, DeviceDefaultBranch, DeviceFoldersGet, DeviceList, DeviceLocalFiles,
+    DevicePairAddress, DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop,
+    DeviceRename, DeviceRun, DeviceSendFiles, DeviceSendProject, DeviceSetRunsFolder,
+    DeviceStopFiles, DeviceTaskStop, DeviceTasksWatch, DeviceUnpair, Empty,
 };
 
 use crate::devices::{self, files};
@@ -45,6 +45,9 @@ pub(super) fn register(router: &mut Router) {
     });
     router
         .on::<DeviceLocalFiles, _, _>(async |ctx, params| files::compare(&ctx.core, params).await);
+    router.on::<DeviceDefaultBranch, _, _>(async |ctx, params| {
+        files::compare_branch(&ctx.core, params).await
+    });
     router.on::<DeviceSendFiles, _, _>(async |ctx, params| {
         files::send(&ctx.core, params).await?;
         Ok(Empty {})

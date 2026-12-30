@@ -9,4 +9,9 @@ path: string, bytes: number, state: LocalFileState,
 /**
  * The hash of the one there, which sending this one replaces.
  */
-there?: string, };
+there?: string, 
+/**
+ * What it is when it holds a secret, such as "a key or certificate". It goes only when the
+ * owner ticks it, each time anew.
+ */
+key?: string, };

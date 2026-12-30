@@ -280,6 +280,12 @@ const load: Load = {
 
 /** What the start settings of a project can pick from. */
 export const startPicks = {
+  defaultBranches: {
+    feresa: {
+      here: { branch: "main", remote: "GitHub", state: { type: "same" as const } },
+      there: { branch: "main", remote: "GitHub", state: { type: "behind" as const, commits: 591 } },
+    },
+  },
   localFiles: {
     feresa: {
       files: [
@@ -287,14 +293,17 @@ export const startPicks = {
         { path: "apps/desktop/.env.local", bytes: 420, state: "both" as const, there: "b2" },
         { path: "docs/ui/send-files.html", bytes: 48_200, state: "new" as const },
         { path: "fixtures/recorded-run.jsonl", bytes: 6_150_000, state: "new" as const },
+        { path: "AuthKey.p8", bytes: 257, state: "not_compared" as const, key: "a key or certificate" },
       ],
       folders: ["node_modules", "target"],
-      left_out: ["AuthKey.p8 (a key or certificate)"],
+      left_out: [],
+      only_there: [],
     },
     lockbox: {
       files: [{ path: ".env", bytes: 310, state: "new" as const }],
       folders: [],
       left_out: [],
+      only_there: [],
       missing_project: { bytes: 120_000_000, folder: "C:\\Work\\Lockbox" },
     },
   },

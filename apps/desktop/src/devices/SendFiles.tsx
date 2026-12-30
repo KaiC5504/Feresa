@@ -3,6 +3,7 @@ import { ChatIcon } from "../chat/icons";
 import { count } from "../flows/losses";
 import { shownSize } from "../picker/listing";
 import { pick } from "../picker/request";
+import type { DefaultBranches } from "../protocol/DefaultBranches";
 import type { Device } from "../protocol/Device";
 import type { DeviceUpdateState } from "../protocol/DeviceUpdateState";
 import type { FilesGoTo } from "../protocol/FilesGoTo";
@@ -22,46 +23,96 @@ import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { foldersDisk } from "./foldersDisk";
-import { amountWords, canCancel, fileWords, filesWords, isUpToDate, megabytes, onTheWay, partOf, settledWords, staysWords } from "./words";
+import {
+  branchLines,
+  canCancel,
+  canUpdate,
+  fileWords,
+  filesWords,
+  isAtOdds,
+  isHeld,
+  isUpToDate,
+  megabytes,
+  onTheWay,
+  partOf,
+  projectWords,
+  saysNothing,
+  staysWords,
+} from "./words";
 import "../picker/FilePicker.css";
 import "./devices.css";
 
 /** Projects compared at the same time: each has git and the other device at work. */
 const AT_ONCE = 3;
 
-/** Only what cannot replace anything newer goes along unasked. */
-const goesAlong = ({ state }: LocalFile) => state === "new" || state === "newer";
+/** How long the lines wait for GitHub once every file was compared. */
+const LONGEST_HOLD_MS = 3000;
+
+/** Only what cannot replace anything newer and holds no secret goes along unasked. */
+const goesAlong = ({ state, key }: LocalFile) => key === undefined && (state === "new" || state === "newer");
+
+async function each(left: string[], work: (one: string) => Promise<void>) {
+  const next = async () => {
+    for (let one = left.shift(); one !== undefined; one = left.shift()) await work(one);
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, next));
+}
 
 /** What a project has here that the device lacks, a line each, and any other files last. */
 export function SendFiles(props: { device: Device; projects: Project[]; state: DevicesState; canPick: boolean }) {
   /** Whether all were compared once: until then no line shows, as each new one would move the rest. */
   const [ready, setReady] = createSignal(false);
   const [found, setFound] = createSignal<Record<string, LocalFiles>>({});
+  /** How each project's default branch stands, or why that is not known. */
+  const [branches, setBranches] = createSignal<Record<string, DefaultBranches | string>>({});
+  const [updating, setUpdating] = createSignal<ReadonlySet<string>>(new Set());
   /** The files whose tick the owner has turned, each as it was when they did (`keyOf`). */
   const [turned, setTurned] = createSignal<ReadonlySet<string>>(new Set());
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
   const { problem, run: act } = createAsk();
   const [opening, setOpening] = createSignal(false);
-  const latest = new Map<string, number>();
+  /** The keys being compared for the first time, as `project|path`. */
+  const [picking, setPicking] = createSignal<ReadonlySet<string>>(new Set());
+  const asking = new Map<string, Promise<void>>();
   let gone = false;
   onCleanup(() => (gone = true));
   const id = () => props.device.id;
 
-  async function compare(projectId: string) {
-    const mine = (latest.get(projectId) ?? 0) + 1;
-    latest.set(projectId, mine);
-    const nothing = { files: [], folders: [], left_out: [] };
-    const asked = props.state.localFiles(id(), projectId);
-    const files = await asked.catch((error: unknown): LocalFiles => ({ ...nothing, problem: messageOf(error) }));
-    if (!gone && latest.get(projectId) === mine) setFound((all) => ({ ...all, [projectId]: files }));
+  /** One after the other, so an older answer never lands on a newer one. */
+  function inTurn(what: string, ask: () => Promise<void>) {
+    const mine = (asking.get(what) ?? Promise.resolve()).then(ask);
+    asking.set(what, mine.catch(() => {}));
+    return mine;
   }
+  const compare = (projectId: string, picked?: string) =>
+    inTurn(`files ${projectId}`, async () => {
+      const nothing = { files: [], folders: [], left_out: [], only_there: [] };
+      const asked = props.state.localFiles(id(), projectId, picked);
+      const files = await asked.catch((error: unknown): LocalFiles => ({ ...nothing, problem: messageOf(error) }));
+      if (!gone) setFound((all) => ({ ...all, [projectId]: files }));
+    });
+  const askBranch = (projectId: string, update = false) =>
+    inTurn(`branch ${projectId}`, async () => {
+      const asked = props.state.defaultBranch(id(), projectId, update);
+      const now = update ? await asked : await asked.catch(messageOf);
+      if (!gone) setBranches((all) => ({ ...all, [projectId]: now }));
+    });
   const met = new Set<string>();
-  async function compareAll(left: string[]) {
-    for (const one of left) met.add(one);
-    const next = async () => {
-      for (let one = left.shift(); one !== undefined && !gone; one = left.shift()) await compare(one);
-    };
-    await Promise.all(Array.from({ length: AT_ONCE }, next));
+  async function compareAll(all: string[]) {
+    if (all.length === 0) return;
+    for (const one of all) met.add(one);
+    await each([...all], async (one) => {
+      if (!gone) await compare(one);
+    });
+    if (gone) return;
+    // GitHub can be slow, and no file waits long for it.
+    const enough = setTimeout(() => setReady(true), LONGEST_HOLD_MS);
+    // Only an update that was tried knows some of the reasons to stay behind, so those are kept.
+    const askable = all.filter((one) => !isHeld(branches()[one]) && found()[one]?.missing_project === undefined);
+    await each(askable, async (one) => {
+      if (!gone) await askBranch(one);
+    });
+    clearTimeout(enough);
     setReady(true);
   }
   const ids = () => props.projects.map((project) => project.id);
@@ -81,11 +132,33 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
   const isTicked = (project: Project, file: LocalFile) => goesAlong(file) !== turned().has(keyOf(project, file));
 
   const send = (to: FilesGoTo, files: FileToSend[]) => props.state.sendFiles({ device_id: id(), to, files });
-  const sendProject = (project: Project, files: LocalFile[]) =>
+  const sendProject = async (project: Project, files: LocalFile[]) => {
+    const going = files.map(({ path, there }) => (there === undefined ? { path } : { path, replaces: there }));
+    await send({ type: "project", project_id: project.id }, going);
+    const keys = files.filter((file) => file.key !== undefined).map((file) => keyOf(project, file));
+    setTurned((all) => new Set([...all].filter((one) => !keys.includes(one))));
+  };
+  /** Brings the default branch up to date where it is behind, and sends the files. */
+  const bringUp = (project: Project, files: LocalFile[]) =>
     act(async () => {
-      const going = files.map(({ path, there }) => (there === undefined ? { path } : { path, replaces: there }));
-      await send({ type: "project", project_id: project.id }, going);
+      setUpdating((all) => withMember(all, project.id, true));
+      try {
+        if (canUpdate(branches()[project.id])) await askBranch(project.id, true);
+        if (files.length > 0) await sendProject(project, files);
+        else await compare(project.id);
+      } finally {
+        setUpdating((all) => withMember(all, project.id, false));
+      }
     });
+  /** A key is compared before it can be sent, so the owner sees what it would replace. */
+  async function pickKey(project: Project, path: string) {
+    const key = `${project.id}|${path}`;
+    setPicking((all) => withMember(all, key, true));
+    await compare(project.id, path);
+    setPicking((all) => withMember(all, key, false));
+    const now = found()[project.id]?.files.find((file) => file.path === path);
+    if (now !== undefined && now.state !== "not_compared") setTurned((all) => withMember(all, keyOf(project, now), true));
+  }
   const sendWhole = (project: Project, folder: string) =>
     act(async () => {
       await props.state.sendProject({ device_id: id(), project_id: project.id, folder });
@@ -103,9 +176,16 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
       if (paths.length > 0) await send({ type: "folder", path: folder() }, paths.map((path) => ({ path })));
     });
 
-  const comparing = () => props.projects.filter((project) => found()[project.id] === undefined).length;
-  const settled = () => props.projects.filter((project) => found()[project.id] !== undefined && isUpToDate(found()[project.id]!));
-  const shown = () => props.projects.filter((project) => ready() && found()[project.id] !== undefined && !settled().includes(project));
+  const isWaiting = ({ id }: Project) =>
+    found()[id] === undefined || (branches()[id] === undefined && found()[id]!.missing_project === undefined);
+  const comparing = () => props.projects.filter(isWaiting).length;
+  const settled = () => props.projects.filter(({ id }) => found()[id] !== undefined && isUpToDate(found()[id]!, branches()[id]));
+  const shown = () =>
+    props.projects.filter((project) => {
+      const local = found()[project.id];
+      if (!ready() || local === undefined || settled().includes(project)) return false;
+      return !(isWaiting(project) && saysNothing(local));
+    });
   const rest = () => {
     if (comparing() > 0) return `Comparing ${count(comparing(), "project")}…`;
     return settled().length === 0 ? "" : `${count(settled().length, "project")} up to date`;
@@ -120,18 +200,40 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
           const files = () => local()?.files ?? [];
           const ticked = createMemo(() => files().filter((file) => isTicked(project, file)));
           const isOpen = () => open().has(project.id);
+          const about = () => {
+            const known = local();
+            return known === undefined ? "Comparing…" : projectWords(known, ticked(), branches()[project.id], props.device.name);
+          };
+          const behind = () => canUpdate(branches()[project.id]);
+          const isUpdating = () => updating().has(project.id);
+          const Bring = () => (
+            <Button
+              size="sm"
+              label={behind() ? `Update ${project.name}` : `Send ${project.name}'s files`}
+              disabled={(!behind() && ticked().length === 0) || updating().size > 0 || onTheWay(props.device.files)}
+              onClick={() => void bringUp(project, ticked())}
+            >
+              {isUpdating() ? "Updating…" : behind() ? "Update" : "Send"}
+            </Button>
+          );
+          const Branch = () => (
+            <For each={branchLines(branches()[project.id], local(), props.device.name)}>{(line) => <p class="send-branch">{line}</p>}</For>
+          );
           return (
             <Show
-              when={files().length > 0}
+              when={files().length + (local()?.only_there.length ?? 0) > 0}
               fallback={
                 <>
                   <div class="send-row ui-row">
-                    <span class="send-name ui-cut ui-grow" data-truncate>
-                      {project.name}
+                    <span class="send-head ui-stack ui-grow">
+                      <span class="send-name ui-cut" data-truncate>
+                        {project.name}
+                      </span>
+                      <span class="send-about">{about()}</span>
                     </span>
-                    <span class="send-about ui-cut" data-truncate>
-                      {settledWords(local()!)}
-                    </span>
+                    <Show when={behind()}>
+                      <Bring />
+                    </Show>
                     <Show when={local()?.missing_project}>
                       <Button
                         kind="ghost"
@@ -145,6 +247,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
                       </Button>
                     </Show>
                   </div>
+                  <Branch />
                   <Show when={isOpen() && local()?.missing_project}>
                     {(missing) => (
                       <MissingOffer
@@ -167,34 +270,34 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
                   onClick={() => setOpen((all) => flip(all, project.id))}
                 >
                   <Icon name="forward" />
-                  <span class="send-name ui-cut ui-grow" data-truncate>
-                    {project.name}
-                  </span>
-                  <span class="send-about ui-cut">
-                    {amountWords(ticked(), files().filter((file) => !isTicked(project, file)))}
+                  <span class="ui-stack ui-grow">
+                    <span class="send-name ui-cut" data-truncate>
+                      {project.name}
+                    </span>
+                    <span class="send-about">{about()}</span>
                   </span>
                 </button>
-                <Button
-                  size="sm"
-                  label={`Send ${project.name}'s files`}
-                  disabled={ticked().length === 0 || onTheWay(props.device.files)}
-                  onClick={() => void sendProject(project, ticked())}
-                >
-                  Send
-                </Button>
+                <Bring />
               </div>
+              <Branch />
               <Show when={isOpen()}>
                 <div id={listId} class="send-files">
                   <For each={files()}>
                     {(file) => {
                       const on = () => isTicked(project, file);
+                      const isPicking = () => picking().has(`${project.id}|${file.path}`);
                       return (
                         <button
                           type="button"
                           class="send-file ui-row"
                           role="checkbox"
                           aria-checked={on()}
-                          onClick={() => setTurned((all) => flip(all, keyOf(project, file)))}
+                          disabled={file.state === "refused" || isPicking()}
+                          onClick={() =>
+                            file.state === "not_compared"
+                              ? void pickKey(project, file.path)
+                              : setTurned((all) => flip(all, keyOf(project, file)))
+                          }
                         >
                           <span class="disk-tick ui-center" data-on={on() ? "" : undefined}>
                             <ChatIcon name="check" />
@@ -202,15 +305,15 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
                           <span class="ui-cut ui-grow" data-truncate>
                             {file.path}
                           </span>
-                          <span class="send-state" data-warn={goesAlong(file) ? undefined : ""}>
-                            {fileWords(file, on())}
+                          <span class="send-state" data-warn={isAtOdds(file) ? "" : undefined}>
+                            {isPicking() ? "Comparing…" : fileWords(file, on(), props.device.name)}
                           </span>
                           <span class="send-size">{shownSize(file.bytes)}</span>
                         </button>
                       );
                     }}
                   </For>
-                  <For each={staysWords(local()!)}>{(line) => <p class="send-stays">{line}</p>}</For>
+                  <For each={staysWords(local()!, props.device.name)}>{(line) => <p class="send-stays">{line}</p>}</For>
                 </div>
               </Show>
             </Show>

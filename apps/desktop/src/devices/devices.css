@@ -198,7 +198,7 @@
 
 .dialog.device-dialog {
   gap: 16px;
-  width: min(480px, 100%);
+  width: min(520px, 100%);
   max-height: 100%;
   padding: 20px 20px 14px;
 }
@@ -226,6 +226,7 @@
 
 .device-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   min-height: 0;
   overflow-y: auto;
@@ -321,11 +322,19 @@
   min-height: 44px;
 }
 
+.send-row:has(.send-about) {
+  padding: 8px 0;
+}
+
+.send-row:has(+ .send-branch) {
+  padding-bottom: 0;
+}
+
 .send-row ~ .send-row {
   border-top: 1px solid var(--line);
 }
 
-.send-row > .send-name:first-child {
+.send-row > :is(.send-name, .send-head) {
   padding-left: 26px;
 }
 
@@ -344,8 +353,15 @@
   rotate: 90deg;
 }
 
-.send-about {
-  max-width: 68%;
+.send-branch {
+  margin: 0 8px 0 26px;
+  padding-bottom: 10px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.send-branch + .send-branch {
+  margin-top: -6px;
 }
 
 .send-files {
@@ -361,7 +377,7 @@
   text-align: left;
 }
 
-.send-file:hover {
+.send-file:hover:enabled {
   background: var(--tone);
 }
 

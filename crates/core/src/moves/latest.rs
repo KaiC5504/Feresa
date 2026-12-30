@@ -7,6 +7,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use anyhow::Context;
+use feresa_protocol::{DefaultBranch, DefaultBranchState};
 
 use crate::git::{self, Extra};
 use crate::worktrees;
@@ -47,15 +48,7 @@ enum State {
 /// Fetches `origin`'s default branch and fast-forwards the local one, which stays as it is with
 /// commits of its own, with uncommitted changes, or when it is `own`, the session's branch.
 pub(super) async fn bring_up(repo: &Path, own: Option<&str>) -> Latest {
-    let remote = match git::github_origin(repo).await {
-        Some(_) => "GitHub",
-        None => "origin",
-    };
-    let mut latest = Latest {
-        branch: None,
-        remote,
-        state: State::UpToDate,
-    };
+    let mut latest = Latest::begin(repo).await;
     if let Err(err) = update(repo, own, &mut latest).await {
         tracing::error!("cannot bring the default branch up to date: {err:#}");
         latest.state = State::NotFetched("Git could not update it".into());
@@ -63,12 +56,75 @@ pub(super) async fn bring_up(repo: &Path, own: Option<&str>) -> Latest {
     latest
 }
 
-async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::Result<()> {
+/// Compares the default branch with `origin`'s, once `bring` has brought it up to date.
+pub(crate) async fn compare(repo: &Path, bring: bool) -> DefaultBranch {
+    let mut latest = Latest::begin(repo).await;
+    let state = match stand(repo, bring, &mut latest).await {
+        Ok(state) => state,
+        Err(err) => {
+            tracing::error!("cannot compare the default branch: {err:#}");
+            DefaultBranchState::Unchecked {
+                why: "Git could not compare it".into(),
+            }
+        }
+    };
+    DefaultBranch {
+        branch: latest.branch,
+        remote: latest.remote.into(),
+        state,
+    }
+}
+
+async fn stand(
+    repo: &Path,
+    bring: bool,
+    latest: &mut Latest,
+) -> anyhow::Result<DefaultBranchState> {
+    if bring {
+        update(repo, None, latest).await?;
+    } else if let Some(branch) = fetch(repo, latest).await?
+        && let Step::Held(why) = next_step(repo, &branch, latest.remote).await?
+    {
+        latest.state = State::Behind(why);
+    }
+    let held = match &latest.state {
+        State::Alone => return Ok(DefaultBranchState::NoRemote),
+        State::NotFetched(why) => return Ok(DefaultBranchState::Unchecked { why: why.clone() }),
+        State::Behind(why) => Some(why.clone()),
+        State::UpToDate | State::Own => None,
+    };
+    let branch = latest.branch.as_deref().context("it has no name")?;
+    let (ours, theirs) = refs(branch);
+    if !worktrees::commit_exists(repo, &ours).await? {
+        return Ok(DefaultBranchState::Same);
+    }
+    let range = format!("{ours}...{theirs}");
+    let args = ["rev-list", "--left-right", "--count", &range];
+    let counted = git::run(repo, &args).await?;
+    let counted = String::from_utf8_lossy(&counted);
+    let (ahead, behind) = counted.trim().split_once('\t').context("no two counts")?;
+    Ok(match (ahead.parse()?, behind.parse()?) {
+        (0, 0) => DefaultBranchState::Same,
+        (commits, 0) => DefaultBranchState::Ahead { commits },
+        (_, commits) => DefaultBranchState::Behind { commits, held },
+    })
+}
+
+/// The local branch and `origin`'s, as last fetched.
+fn refs(branch: &str) -> (String, String) {
+    (
+        format!("refs/heads/{branch}"),
+        format!("refs/remotes/origin/{branch}"),
+    )
+}
+
+/// Fetches `origin`'s default branch and answers its name; `None` when `latest` says why not.
+async fn fetch(repo: &Path, latest: &mut Latest) -> anyhow::Result<Option<String>> {
     // Exits 2 when there is none.
     let origin = git::run_unless(repo, &["remote", "get-url", "origin"], 2).await?;
     if origin.is_none() {
         latest.state = State::Alone;
-        return Ok(());
+        return Ok(None);
     }
     let known = worktrees::origin_head(repo).await?;
     let known = known.and_then(|head| Some(head.strip_prefix("origin/")?.to_owned()));
@@ -80,7 +136,7 @@ async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::
                 Ok(said) => String::from_utf8_lossy(&said.stdout).into_owned(),
                 Err(why) => {
                     latest.state = State::NotFetched(why);
-                    return Ok(());
+                    return Ok(None);
                 }
             };
             let named = |line: &str| {
@@ -93,10 +149,7 @@ async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::
     };
     latest.branch = Some(branch.clone());
 
-    let (ours, theirs) = (
-        format!("refs/heads/{branch}"),
-        format!("refs/remotes/origin/{branch}"),
-    );
+    let (ours, theirs) = refs(&branch);
     let spec = format!("+{ours}:{theirs}");
     let args = [
         "fetch",
@@ -110,15 +163,22 @@ async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::
     ];
     if let Err(why) = ask_origin(repo, &args, latest.remote).await {
         latest.state = State::NotFetched(why);
-        return Ok(());
+        return Ok(None);
     }
+    Ok(Some(branch))
+}
+
+async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::Result<()> {
+    let Some(branch) = fetch(repo, latest).await? else {
+        return Ok(());
+    };
     if let Some(own) = own
         && worktrees::same_name(repo, own, &branch).await?
     {
         latest.state = State::Own;
         return Ok(());
     }
-    latest.state = match forward(repo, &branch, &ours, &theirs, latest.remote).await {
+    latest.state = match forward(repo, &branch, latest.remote).await {
         Ok(None) => State::UpToDate,
         Ok(Some(why)) => State::Behind(why),
         Err(err) => {
@@ -129,25 +189,49 @@ async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::
     Ok(())
 }
 
-/// Moves the local branch forward, or answers why it stays behind.
-async fn forward(
-    repo: &Path,
-    branch: &str,
-    ours: &str,
-    theirs: &str,
-    remote: &str,
-) -> anyhow::Result<Option<String>> {
-    if !worktrees::commit_exists(repo, ours).await?
-        || worktrees::is_ancestor(repo, theirs, ours).await?
+/// What bringing the local branch up to date takes.
+enum Step {
+    Nothing,
+    /// It stays behind, and why.
+    Held(String),
+    /// Moving it, along with the folder that has it checked out.
+    Move(Option<PathBuf>),
+}
+
+async fn next_step(repo: &Path, branch: &str, remote: &str) -> anyhow::Result<Step> {
+    let (ours, theirs) = refs(branch);
+    if !worktrees::commit_exists(repo, &ours).await?
+        || worktrees::is_ancestor(repo, &theirs, &ours).await?
     {
-        return Ok(None);
+        return Ok(Step::Nothing);
     }
-    if !worktrees::is_ancestor(repo, ours, theirs).await? {
-        return Ok(Some(format!(
+    if !worktrees::is_ancestor(repo, &ours, &theirs).await? {
+        return Ok(Step::Held(format!(
             "it has commits of its own that are not on {remote}"
         )));
     }
-    let Some(folder) = folder_on(repo, branch).await? else {
+    let folder = folder_on(repo, branch).await?;
+    if let Some(folder) = &folder {
+        let args = ["status", "--porcelain", "--untracked-files=no"];
+        let changed = git::run_within(folder, &args, LOOKING).await?;
+        if !changed.is_empty() {
+            let shown = dunce::simplified(folder).display();
+            return Ok(Step::Held(format!("{shown} has uncommitted changes")));
+        }
+    }
+    Ok(Step::Move(folder))
+}
+
+/// Moves the local branch forward, or answers why it stays behind.
+async fn forward(repo: &Path, branch: &str, remote: &str) -> anyhow::Result<Option<String>> {
+    let (ours, theirs) = refs(branch);
+    let (ours, theirs) = (&*ours, &*theirs);
+    let folder = match next_step(repo, branch, remote).await? {
+        Step::Nothing => return Ok(None),
+        Step::Held(why) => return Ok(Some(why)),
+        Step::Move(folder) => folder,
+    };
+    let Some(folder) = folder else {
         // Unlike `update-ref`, a fetch leaves a branch alone that a rebase is under way on.
         let spec = format!("{theirs}:{ours}");
         let args = [
@@ -162,11 +246,6 @@ async fn forward(
         return Ok(None);
     };
     let shown = dunce::simplified(&folder).display();
-    let args = ["status", "--porcelain", "--untracked-files=no"];
-    let changed = git::run_within(&folder, &args, LOOKING).await?;
-    if !changed.is_empty() {
-        return Ok(Some(format!("{shown} has uncommitted changes")));
-    }
     // By default a merge writes over files that git ignores, such as a `.env`.
     let args = [
         "merge",
@@ -330,6 +409,17 @@ fn why_not(said: &str, remote: &str) -> String {
 }
 
 impl Latest {
+    async fn begin(repo: &Path) -> Latest {
+        Latest {
+            branch: None,
+            remote: match git::github_origin(repo).await {
+                Some(_) => "GitHub",
+                None => "origin",
+            },
+            state: State::UpToDate,
+        }
+    }
+
     /// What the owner and Claude are told. `you` is the device, and `session` the session's
     /// branch there.
     pub(super) async fn words(&self, repo: &Path, you: &str, session: &str) -> String {
@@ -509,6 +599,37 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn how_main_stands_is_told_without_moving_it() {
+        use DefaultBranchState::{Ahead, Behind, NoRemote, Same, Unchecked};
+        let dir = tempfile::tempdir().unwrap();
+        let app = one_behind(dir.path()).await;
+        let before = at(&app, "main").await;
+        let state = async |bring| compare(&app, bring).await.state;
+        let behind = |held: Option<String>| Behind { commits: 1, held };
+        assert_eq!(state(false).await, behind(None));
+        std::fs::write(app.join("a.txt"), "the owner's\n").unwrap();
+        let Behind { held, .. } = state(false).await else {
+            panic!("it is behind");
+        };
+        assert!(held.is_some_and(|why| why.ends_with("has uncommitted changes")));
+        assert_eq!(at(&app, "main").await, before);
+
+        git(&app, &["checkout", "-q", "a.txt"]).await;
+        assert_eq!(state(true).await, Same);
+        commit(&app, "mine.txt", "mine\n").await;
+        assert_eq!(state(true).await, Ahead { commits: 1 });
+        commit(&dir.path().join("origin"), "b.txt", "theirs\n").await;
+        let why = "it has commits of its own that are not on origin";
+        assert_eq!(state(true).await, behind(Some(why.into())));
+
+        std::fs::rename(dir.path().join("origin"), dir.path().join("gone")).unwrap();
+        let why = "it could not reach origin".into();
+        assert_eq!(state(false).await, Unchecked { why });
+        git(&app, &["remote", "remove", "origin"]).await;
+        assert_eq!(state(false).await, NoRemote);
     }
 
     #[cfg(windows)]
