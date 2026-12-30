@@ -118,7 +118,7 @@
 .device-caption {
   display: grid;
   justify-items: center;
-  grid-template-rows: auto 20px 3px;
+  grid-template-rows: auto minmax(20px, auto) 3px;
   gap: 4px;
   min-width: 0;
 }
@@ -180,6 +180,11 @@
 
 :is(.device-sub, .device-update, .device-files)[data-failed] {
   color: var(--del);
+}
+
+.device-sub[data-warn],
+.device-trouble[data-warn] {
+  color: var(--warn);
 }
 
 /* No colour: blue only ever means working. */

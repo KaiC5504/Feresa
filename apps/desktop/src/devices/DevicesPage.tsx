@@ -18,6 +18,7 @@ import type { PairConfirm } from "../protocol/PairConfirm";
 import type { Pairing } from "../protocol/Pairing";
 import type { Project } from "../protocol/Project";
 import type { PhoneStore } from "../phone/store";
+import { cannotNotify } from "../phone/trouble";
 import { createAsk } from "../state/ask";
 import { useSeconds } from "../state/clock";
 import type { DevicesState } from "../state/devices";
@@ -208,6 +209,7 @@ export function DevicesPage(props: {
                     drawing="phone"
                     on={phoneOn(phone())}
                     doing={doing(phoneOn(phone()), phone().files)}
+                    warning={props.phone.away() ? undefined : cannotNotify(phone().notify_trouble)}
                     onOpen={() => setOpened(phone().id)}
                   />
                 )}
@@ -294,8 +296,9 @@ export function DevicesPage(props: {
   );
 }
 
-/** One device: its drawing, its name, and `says` or else whether it is on and what it is doing. */
-function Tile(props: { name: string; drawing: Drawing; on: boolean; says?: string; doing?: Doing; onOpen(): void }) {
+/** One device: its drawing, its name, and `says` or else whether it is on and what it is doing, or `warning`. */
+function Tile(props: { name: string; drawing: Drawing; on: boolean; says?: string; doing?: Doing; warning?: string; onOpen(): void }) {
+  const warning = () => (props.doing === undefined ? props.warning : undefined);
   return (
     <button type="button" class="device-tile" data-off={props.on ? undefined : ""} onClick={() => props.onOpen()}>
       <DeviceDrawing drawing={props.drawing} on={props.on} />
@@ -303,9 +306,9 @@ function Tile(props: { name: string; drawing: Drawing; on: boolean; says?: strin
         <span class="device-name ui-cut" data-truncate>
           {props.name}
         </span>
-        <span class="device-sub ui-row" data-failed={props.doing?.failed ? "" : undefined}>
+        <span class="device-sub ui-row" data-failed={props.doing?.failed ? "" : undefined} data-warn={warning() && ""}>
           <Show when={props.says === undefined} fallback={props.says}>
-            <DevicePoint on={props.on} word={props.doing?.text} />
+            <DevicePoint on={props.on} word={props.doing?.text ?? warning()} />
           </Show>
         </span>
         <span class="device-progress">

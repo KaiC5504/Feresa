@@ -1,5 +1,6 @@
 import { createEffect, createSignal, createUniqueId, on, Show } from "solid-js";
 import { fileName } from "../chat/fileDrop";
+import { openLink } from "../chat/links";
 import { RpcFailure } from "../client/connection";
 import { pick } from "../picker/request";
 import { messageOf } from "../state/app";
@@ -10,6 +11,7 @@ import type { PhoneStore } from "./store";
 
 /** The name Apple gives the file, which says the key's id. */
 const NAMED_KEY = /^AuthKey_[A-Z0-9]{10}\.p8$/i;
+const APPLE_KEYS = "https://developer.apple.com/account/resources/authkeys/list";
 const KEY_ID = /^[A-Z0-9]{10}$/;
 
 /** Apple's push key, which lets this PC notify the phones. */
@@ -88,8 +90,8 @@ export function PushKeyCard(props: { store: PhoneStore }) {
             when={key()}
             fallback={
               <>
-                No push key yet
-                <small>With Apple's .p8 file this PC can notify your iPhone while Feresa is closed on it.</small>
+                <span class="phone-warn">Your iPhone gets no notifications until you choose a push key</span>
+                <small>It is a file from Apple that lets your devices notify it. You need to do this once.</small>
               </>
             }
           >
@@ -114,6 +116,9 @@ export function PushKeyCard(props: { store: PhoneStore }) {
           </Button>
         </div>
       </div>
+      <Show when={key() === undefined}>
+        <KeySteps />
+      </Show>
       <Show when={unnamed()} keyed>
         {(path) => (
           <KeyIdField
@@ -133,6 +138,30 @@ export function PushKeyCard(props: { store: PhoneStore }) {
         <Show when={said()}>{(text) => <p class="phone-note">{text()}</p>}</Show>
       </div>
     </>
+  );
+}
+
+function KeySteps() {
+  return (
+    <ol class="phone-steps" aria-label="How to get a push key">
+      <li>
+        Sign in to{" "}
+        <a
+          href={APPLE_KEYS}
+          onClick={(event) => {
+            event.preventDefault();
+            openLink(APPLE_KEYS);
+          }}
+        >
+          developer.apple.com
+        </a>{" "}
+        and open Certificates, Identifiers & Profiles, then Keys.
+      </li>
+      <li>Press +, give the key a name and tick Apple Push Notifications service (APNs).</li>
+      <li>Press Configure and choose Sandbox & Production, then save, continue and Register.</li>
+      <li>Download the .p8 file. Apple gives it only once, so keep it.</li>
+      <li>Press Choose a key here and pick that file.</li>
+    </ol>
   );
 }
 

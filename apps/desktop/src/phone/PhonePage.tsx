@@ -11,6 +11,7 @@ import { Skeleton } from "../ui/Skeleton";
 import { AddPhone } from "./AddPhone";
 import { PushKeyCard } from "./PushKeyCard";
 import type { PhoneStore } from "./store";
+import { whyNot } from "./trouble";
 import "../flows/flows.css";
 import "../ui/Card.css";
 import "./PhonePage.css";
@@ -80,6 +81,9 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
                           <div class="phone-row-text ui-grow">
                             <span class="phone-name">{phone().name}</span>
                             <small>{linkOf(phone())}</small>
+                            <Show when={!store.away() && phone().notify_trouble}>
+                              {(trouble) => <small classList={{ "phone-warn": trouble() !== "switched_off" }}>{whyNot(trouble())}</small>}
+                            </Show>
                           </div>
                           <Button
                             kind="ghost"
