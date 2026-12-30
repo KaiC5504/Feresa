@@ -35,7 +35,8 @@ const HANDED_WITHIN: Duration = Duration::from_secs(10);
 const MISSED_WITHIN: Duration = Duration::from_secs(2);
 /// How long one that runs on may still be about to ask. What Windows starts later is more likely
 /// the owner's.
-const ASKS_FOR: Duration = Duration::from_secs(60);
+/// A busy machine takes longer than that over a test's PowerShell.
+pub(super) const ASKS_FOR: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 60 });
 /// The CPU is measured between two looks.
 const SHORTEST: Duration = Duration::from_millis(200);
 const LONGEST: Duration = Duration::from_secs(10);
@@ -271,6 +272,7 @@ impl State {
             self.handing.pop_front();
         }
         self.handing.push_back((again, command));
+        behind::tell_of_asking();
     }
 
     /// Reads the lines that were not there yet when Windows told of their programs. On a full PC

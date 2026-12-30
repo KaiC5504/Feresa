@@ -693,7 +693,9 @@ fn a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab() {
         return;
     };
     let mut terminal = Program::with_window(TERMINAL);
+    let mut free = Program::start();
     let terminals_window = terminal.take_front();
+    free.open_tab_in(terminals_window);
     // Beside the others, where a tap reaches it.
     let how = SWP_NOZORDER | SWP_NOACTIVATE;
     // SAFETY: any number may be given.
@@ -735,7 +737,9 @@ fn a_chats_tab_in_the_window_the_owner_is_in_is_noticed() {
         return;
     };
     let mut terminal = Program::with_window(TERMINAL);
+    let mut free = Program::start();
     let terminals_window = terminal.take_front();
+    free.open_tab_in(terminals_window);
     let mut chats = Program::start();
     let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
@@ -762,7 +766,9 @@ fn terminal_shows_the_tab_again_that_was_shown_before() {
     let before = all_shown();
     let open_tab = || {
         let mut shell = Shell::start();
-        shell.run("wt -w feresa-test new-tab cmd /d /k rem");
+        // One that a run before left open is not this one.
+        let name = format!("feresa-test-{}", std::process::id());
+        shell.run(&format!("wt -w {name} new-tab cmd /d /k rem"));
         shell
     };
     let _first = open_tab();
@@ -838,8 +844,9 @@ fn a_folder_that_a_chat_opens_stays_behind() {
     owners.take_front();
     until_blocking("the owner's window in front", || is_front(owners_window));
     pause_blocking(
-        2 * OPENED_WITHIN,
-        "the front was a folder's, where the owner opens programs; a longer pause is as good",
+        2 * PRESSED_WITHIN,
+        "the front was a folder's, where the owner opens programs, and a test before this one \
+         pressed the mouse; a longer pause is as good",
     );
     let chats = open(&mut shell, chats_folder.path());
     until_blocking("the owner's window in front again", || {
@@ -865,8 +872,9 @@ fn a_folder_the_owner_had_open_does_not_come_up_for_a_chat() {
     owners.take_front();
     folder.take_front();
     pause_blocking(
-        Duration::from_millis(500),
-        "nothing may happen, as no chat has asked; a slow guard could only miss its mistake",
+        2 * PRESSED_WITHIN,
+        "nothing may happen, as no chat has asked, and a test before this one pressed the mouse; \
+         a longer pause is as good",
     );
     assert!(is_front(folders_window));
 

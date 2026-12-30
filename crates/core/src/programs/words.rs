@@ -80,22 +80,43 @@ pub(super) fn hands_over(line: &str) -> bool {
 /// Whether a line in lower case opens something the way a double click does. For a folder or an app
 /// from the Store that is up to Windows.
 fn opens(line: &str) -> bool {
-    const FROM_HERE: [&str; 6] = ["/c", "//c", "/k", "-c", "-command", "&"];
+    const FROM_HERE: [&str; 9] = [
+        "/c",
+        "//c",
+        "/k",
+        "-c",
+        "-command",
+        "-noprofile",
+        "powershell",
+        "pwsh",
+        "=",
+    ];
     const BREAKS: [char; 6] = [';', '|', '&', '(', '{', '`'];
     let mut begins = true;
     let mut words = line.split_whitespace().peekable();
     while let Some(word) = words.next() {
         let bare = |c: char| BREAKS.contains(&c) || matches!(c, '"' | '\'' | ')' | '}');
         let name = word.trim_matches(bare);
-        if matches!(name, "start-process" | "saps" | "invoke-item") {
-            return true;
-        }
-        let begins_here = begins || word.starts_with(BREAKS);
-        // With `/b` it is a program in the same console.
-        let in_place = words.peek().is_none_or(|it| matches!(*it, "/b" | "//b"));
-        if begins_here && matches!(name, "start" | "ii" | "explorer" | "explorer.exe") && !in_place
-        {
-            return true;
+        if begins || word.starts_with(BREAKS) {
+            match name {
+                "start-process" | "saps" | "invoke-item" => return true,
+                "ii" | "explorer" | "explorer.exe" if words.peek().is_some_and(|it| *it != "=") => {
+                    return true;
+                }
+                "start" => {
+                    // The title of the window, which can have more than one word.
+                    let title = words.next_if(|it| it.starts_with('"'));
+                    if title.is_some_and(|it| it == "\"" || !it.ends_with('"')) {
+                        words.by_ref().find(|it| it.ends_with('"'));
+                    }
+                    // With `/b` it is a program in the same console, and with `=` a name in code.
+                    let next = words.peek();
+                    if next.map_or(title.is_some(), |it| !matches!(*it, "/b" | "//b" | "=")) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
         }
         begins = FROM_HERE.contains(&word) || word.ends_with(BREAKS);
     }
@@ -214,6 +235,9 @@ mod tests {
             "cd docs && start .",
             "cd docs && explorer .",
             "echo a; start \"\" notes.txt",
+            "start \"my notes\" notes.txt",
+            "start \"notes.txt\"",
+            "cd /d d: && explorer \"my notes\"",
             "make\nstart notes.txt",
             "powershell -NoProfile -Command ii .",
             "Get-ChildItem *.png | % { Invoke-Item $_ }",
@@ -227,6 +251,10 @@ mod tests {
             "powershell Get-ScheduledTask",
             r"D:\explorer\build.exe",
             "npm start --silent",
+            "start = time.time()",
+            "grep -rn start-process src",
+            "start \"\" /b build",
+            "start \"my build\" /b build",
             "npm run start -- --port 1",
             "cmd /c start /b build",
             "docker start db",
