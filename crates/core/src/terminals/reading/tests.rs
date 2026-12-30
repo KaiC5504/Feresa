@@ -177,6 +177,16 @@ fn a_wiped_screen_starts_the_output_over() {
 }
 
 #[test]
+fn a_command_that_draws_from_the_top_shows_what_is_there() {
+    let mut reading = reading();
+    reading.take(&("PS>\r\nPS> it\r\n".to_owned() + &starts(1, "it") + "one\r\n"));
+    reading.take("\x1b[H\x1b[K");
+    assert_eq!(said(&page(&mut reading).commands[0]), ["", "PS> it", "one"]);
+    reading.take("new\r\n\x1b[K\r\n\x1b[K");
+    assert_eq!(said(&page(&mut reading).commands[0]), ["new"]);
+}
+
+#[test]
 fn a_flood_keeps_its_last_lines_and_counts_the_rest() {
     let mut reading = reading();
     reading.take(&starts(1, "flood"));

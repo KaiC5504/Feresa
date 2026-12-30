@@ -239,7 +239,7 @@ impl Reading {
         if on_alt || matches!(wipe, Wipe::Below) && !from_top {
             return;
         }
-        let top = self.gone + self.term.history_size() as u64;
+        let top = self.top();
         if let Some(running) = &mut self.running
             && running.over.is_none()
         {
@@ -250,6 +250,10 @@ impl Reading {
 
     fn on_alt(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    fn top(&self) -> u64 {
+        self.gone + self.term.history_size() as u64
     }
 
     /// The row and column it writes at next.
@@ -295,6 +299,10 @@ impl Reading {
         if self.on_alt() {
             return;
         }
+        if self.cursor().0 < running.start.0 {
+            running.start = (self.top(), 0);
+            running.gone = 0;
+        }
         let columns = self.term.columns();
         let all = self.gone + self.term.total_lines() as u64;
         let end = match end {
@@ -329,7 +337,8 @@ impl Reading {
         command.lines = lines.into();
         if command.page.is_none() {
             // The line it still writes may name only the start of an address.
-            let whole = command.lines.len() - usize::from(self.cursor().0 < end);
+            let unfinished = usize::from(self.cursor().0 < end);
+            let whole = command.lines.len().saturating_sub(unfinished);
             let mut lines = command.lines[..whole].iter();
             command.page = lines.find_map(|line| page_in(&cells::text(line)));
         }
