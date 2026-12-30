@@ -37,8 +37,8 @@ export const atRest = (work) =>
     await app.say("say hello");
     await app.page.locator(".chat-row").filter({ hasText: "hello" }).last().waitFor({ timeout: 20_000 });
     await app.page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
-    // What the start and the answer leave to do goes on for some 20 s.
-    await sleep(30_000);
+    // The load's readout slows down a minute after the last key or click.
+    await sleep(65_000);
     return work(app);
   });
 

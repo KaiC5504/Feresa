@@ -5,9 +5,11 @@ import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import { LoadRings } from "./LoadRings";
+import { ALONE_AFTER_MS, ALONE_EVERY_MS } from "./loadStore";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   localStorage.clear();
   vi.restoreAllMocks();
 });
@@ -92,6 +94,50 @@ describe("PC load", () => {
     expect(rows()[0]![1]).toBe("61% of 24 threads");
     readout().focus();
     expect(rows()[0]![1]).toBe("62% of 24 threads");
+  });
+
+  describe("with_nobody_at_the_window", () => {
+    async function alone() {
+      vi.useFakeTimers();
+      const it = setup(load);
+      await vi.advanceTimersByTimeAsync(0);
+      const read = async (cpu: number) => {
+        it.conn.emit("load.changed", { ...load, cpu });
+        await vi.advanceTimersByTimeAsync(2_000);
+      };
+      fireEvent.pointerMove(window, { screenX: 5, screenY: 5 });
+      await vi.advanceTimersByTimeAsync(ALONE_AFTER_MS - 2_000);
+      await read(20);
+      expect(it.value("CPU")).toBe("20%");
+      return { ...it, read };
+    }
+
+    it("shows_a_reading_every_10_s_and_always_the_last_one", async () => {
+      const { read, value } = await alone();
+      for (const cpu of [30, 31, 32]) {
+        await read(cpu);
+        expect(value("CPU")).toBe("20%");
+      }
+      await vi.advanceTimersByTimeAsync(ALONE_EVERY_MS);
+      expect(value("CPU")).toBe("32%");
+    });
+
+    it.each([
+      ["a key", () => fireEvent.keyDown(window, { key: "a" })],
+      ["the wheel", () => fireEvent.wheel(window)],
+      ["the pointer", () => fireEvent.pointerMove(window, { screenX: 6, screenY: 5 })],
+      ["coming to the front", () => fireEvent.focus(window)],
+    ])("shows_the_last_one_at_once_and_each_after_it_at_%s", async (_, touch) => {
+      const { read, value } = await alone();
+      await read(30);
+      // Reported with the pointer lying still.
+      fireEvent.pointerMove(window, { screenX: 5, screenY: 5 });
+      expect(value("CPU")).toBe("20%");
+      touch();
+      expect(value("CPU")).toBe("30%");
+      await read(40);
+      expect(value("CPU")).toBe("40%");
+    });
   });
 
   it("asks_for_readings_only_while_it_is_shown", async () => {
