@@ -99,7 +99,7 @@ pub struct Pull {
     pub head: String,
     /// What it changes of the files that run by themselves; `None` when that is not known.
     pub files: Option<Vec<String>>,
-    /// It is in the repository, and was not only printed.
+    /// It is in the repository, and is not only about to come.
     pub here: bool,
     /// The owner lets it run.
     pub allowed: bool,
@@ -110,9 +110,10 @@ pub fn take_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result
     has_read(db, id)?;
     let files = pull.files.as_ref().map(serde_json::to_string).transpose()?;
     let sql = "INSERT INTO outside_code
-                   (session_id, repo, number, author, head, files, here, allowed)
-               SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM sessions WHERE id = ?1
+                   (session_id, repo, number, author, head, files, here, allowed, came_at)
+               SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, unixepoch() FROM sessions WHERE id = ?1
                ON CONFLICT (session_id, repo, number) DO UPDATE SET
+                   came_at = CASE WHEN here THEN came_at ELSE excluded.came_at END,
                    allowed = excluded.allowed,
                    author = excluded.author,
                    head = excluded.head,
@@ -135,12 +136,13 @@ pub fn take_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result
     )
 }
 
-pub fn code_of(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>> {
-    let sql = "SELECT repo, number, author, head, files, here, allowed FROM outside_code
-               WHERE session_id = ?1 ORDER BY rowid";
-    let found = rows(db, sql, [&id.0], |row| {
+fn code_rows(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<(Pull, i64)>> {
+    let sql = "SELECT repo, number, author, head, files, here, allowed,
+                   coalesce(came_at, unixepoch())
+               FROM outside_code WHERE session_id = ?1 ORDER BY rowid";
+    rows(db, sql, [&id.0], |row| {
         let files: Option<String> = row.get(4)?;
-        Ok(Pull {
+        let pull = Pull {
             repo: row.get(0)?,
             number: row.get(1)?,
             author: row.get(2)?,
@@ -148,8 +150,65 @@ pub fn code_of(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>> {
             files: files.and_then(|files| serde_json::from_str(&files).ok()),
             here: row.get(5)?,
             allowed: row.get(6)?,
-        })
-    })?;
+        };
+        Ok((pull, row.get(7)?))
+    })
+}
+
+pub fn code_of(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>> {
+    let code = code_rows(db, id)?;
+    Ok(code.into_iter().map(|(pull, _)| pull).collect())
+}
+
+/// The code that is there, with when it came, in seconds.
+pub fn came(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<(Pull, i64)>> {
+    // An earlier Feresa, which an update can go back to, does not keep when.
+    let sql = "UPDATE outside_code SET came_at = unixepoch()
+               WHERE session_id = ?1 AND came_at IS NULL";
+    exec(db, sql, [&id.0])?;
+    let mut code = code_rows(db, id)?;
+    code.retain(|(pull, _)| pull.here);
+    Ok(code)
+}
+
+/// The code can have been there since then, as the command that brought it took a while.
+pub fn came_by(db: &Connection, id: &SessionId, pull: &Pull, since: i64) -> anyhow::Result<()> {
+    let sql = "UPDATE outside_code SET came_at = min(came_at, ?4)
+               WHERE session_id = ?1 AND repo = ?2 AND number = ?3";
+    exec(db, sql, params![id.0, pull.repo, pull.number, since])
+}
+
+/// The code of others that a command printed and that a patch can bring in later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Printed {
+    /// Its head is every commit that what was printed can be of, and empty when that is not known.
+    pub pull: Pull,
+    /// The command that prints it, until it was looked up after its end what that was.
+    pub by: Option<String>,
+}
+
+/// Keeps what was printed, which counts as a text read too.
+pub fn print_code(db: &Connection, id: &SessionId, printed: &Printed) -> anyhow::Result<()> {
+    has_read(db, id)?;
+    let sql = "INSERT OR REPLACE INTO outside_printed (session_id, repo, number, json)
+               SELECT id, ?2, ?3, ?4 FROM sessions WHERE id = ?1";
+    let Pull { repo, number, .. } = &printed.pull;
+    let json = serde_json::to_string(printed)?;
+    exec(db, sql, params![id.0, repo, number, json])
+}
+
+pub fn printed(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Printed>> {
+    let sql = "SELECT json FROM outside_printed WHERE session_id = ?1 ORDER BY rowid";
+    let found = rows(db, sql, [&id.0], |row| row.get::<_, String>(0))?;
+    let read = found.iter().map(|json| Ok(serde_json::from_str(json)?));
+    let mut found = read.collect::<anyhow::Result<Vec<Printed>>>()?;
+    // An earlier Feresa keeps it among the code that is there.
+    for pull in code_of(db, id)?.into_iter().filter(|pull| !pull.here) {
+        let is_its = |it: &Printed| (&it.pull.repo, it.pull.number) == (&pull.repo, pull.number);
+        if !found.iter().any(is_its) {
+            found.push(Printed { pull, by: None });
+        }
+    }
     Ok(found)
 }
 
@@ -219,6 +278,14 @@ fn known(row: &rusqlite::Row) -> rusqlite::Result<Known> {
     })
 }
 
+/// The session made this commit of the code. An OK it has covers that too.
+pub fn made_of(db: &Connection, id: &SessionId, pull: &Pull, commit: &Known) -> anyhow::Result<()> {
+    keep_commits(db, std::slice::from_ref(commit))?;
+    let sql = "UPDATE outside_code SET head = head || ' ' || ?4
+               WHERE session_id = ?1 AND repo = ?2 AND number = ?3";
+    exec(db, sql, params![id.0, pull.repo, pull.number, commit.id])
+}
+
 /// The commits of the code the session has.
 pub fn commits_in(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Known>> {
     let sql = "SELECT id, repo, number, its.author, written FROM outside_commits AS its
@@ -281,6 +348,13 @@ pub struct Coming {
     pub how: How,
     /// Where the command puts it, empty when its text does not tell.
     pub folder: String,
+    /// When the command was about to run, in seconds.
+    #[serde(default = "now")]
+    pub since: i64,
+}
+
+pub fn now() -> i64 {
+    super::now_ms() / 1000
 }
 
 /// Keeps what the command may bring, in place of what an earlier one never did.

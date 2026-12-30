@@ -13,8 +13,8 @@ use super::risky::is_invisible;
 use super::{commits, repo_key, risky};
 use crate::commands::Shell;
 use crate::guard::{self, By, Code, Named, Runs, Taken, github_repo, repo_at};
-use crate::store::outside::{self as store, Coming, How, Pull, Whose};
-use crate::worktrees::PullHead;
+use crate::store::outside::{self as store, Coming, How, Printed, Pull, Whose};
+use crate::worktrees::{PullHead, path_key};
 use crate::{Core, git, github};
 
 /// Files that a build, a test run or an install runs or takes its commands from.
@@ -294,6 +294,32 @@ fn is_same(a: &Pull, b: &Pull) -> bool {
     (&a.repo, a.number) == (&b.repo, b.number)
 }
 
+/// Adds what a diff can be of too.
+fn join_printed(pull: &mut Pull, more: Pull) {
+    let is_known = !pull.head.is_empty() && !more.head.is_empty();
+    join(pull, more);
+    if !is_known {
+        pull.head.clear();
+    }
+}
+
+/// Looks up what a diff can be of by now, as somebody may have pushed since the look before it was
+/// printed. It stays to be looked up when GitHub cannot say.
+async fn read_again(core: &Core, mut it: Printed, until: Instant) -> Printed {
+    let repo = github_repo(&it.pull.repo).filter(|_| !it.pull.head.is_empty());
+    let now = match repo {
+        Some(repo) => looked_up(core, &repo, it.pull.number, false, until).await,
+        None => None,
+    };
+    match now {
+        Some((now, _)) if now.head.is_empty() => return it,
+        Some((now, _)) if !has_head(&it.pull, &now.head) => join_printed(&mut it.pull, now),
+        _ => {}
+    }
+    it.by = None;
+    it
+}
+
 /// Keeps what code of others a command may bring into the session, until its end shows whether it
 /// did. Tells why it must not run when it would run code that nobody has seen come.
 pub(crate) async fn takes(
@@ -303,7 +329,7 @@ pub(crate) async fn takes(
     code: Code,
     ask: &HookAsk,
 ) -> anyhow::Result<Option<String>> {
-    let applies = code.applies.get();
+    let (applies, runs_applied) = (code.applies.get(), code.runs_applied.get());
     let (updates, updates_forks) = (code.updates.get(), code.updates_forks.get());
     let runs_at_once = code.runs.get() == Runs::Code && code.moves.get();
     let updates_elsewhere = code.updates_elsewhere.get();
@@ -314,10 +340,12 @@ pub(crate) async fn takes(
     if taken.is_empty() && named.is_empty() && !updates && !applies {
         return Ok(None);
     }
-    let until = Instant::now() + LOOK_UP;
+    let (since, until) = (store::now(), Instant::now() + LOOK_UP);
     let session = id.clone();
-    let had = core.store.call(move |db| store::code_of(db, &session));
-    let had = had.await?;
+    let known = core
+        .store
+        .call(move |db| Ok((store::code_of(db, &session)?, store::printed(db, &session)?)));
+    let (had, before) = known.await?;
     let mut printed: Vec<Pull> = Vec::new();
     let mut coming: Vec<Coming> = Vec::new();
     let fetched = async |(pull, onto): (Pull, String), folder: String| {
@@ -333,6 +361,7 @@ pub(crate) async fn takes(
             pull,
             how: How::Fetched { onto, was_there },
             folder,
+            since,
         }
     };
     for it in taken {
@@ -387,29 +416,60 @@ pub(crate) async fn takes(
         is_new = commits::reaches_forks(core, &ask.cwd, &remotes, &names, until).await
             || brings_news(core, &ask.cwd, names, pulls_its_own, until).await;
     }
-    if runs_at_once && is_new {
+    if (runs_at_once && is_new) || (runs_applied && !printed.is_empty()) {
         return Ok(Some(ONE_BY_ONE.into()));
     }
     // Who it was by and what it changes is still the best answer when GitHub gives none.
     let pulls = coming.iter_mut().map(|it| &mut it.pull);
     for pull in pulls.chain(&mut printed).filter(|it| it.author.is_empty()) {
-        if let Some(had) = had.iter().find(|had| is_same(pull, had)) {
+        let mut all = had.iter().chain(before.iter().map(|it| &it.pull));
+        if let Some(had) = all.find(|had| is_same(pull, had)) {
             pull.author.clone_from(&had.author);
             pull.files.clone_from(&had.files);
         }
     }
+    let call = call_of(ask).to_owned();
+    let mut prints: Vec<Printed> = Vec::new();
+    for mut pull in printed {
+        let had = before.iter().find(|it| is_same(&it.pull, &pull));
+        if let Some(had) = had {
+            join_printed(&mut pull, had.pull.clone());
+        }
+        if !prints.iter().any(|it| is_same(&it.pull, &pull)) {
+            let by = Some(call.clone());
+            prints.push(Printed { pull, by });
+        }
+    }
     if applies {
-        let before = had.iter().filter(|had| !had.here);
-        let patches = before.filter(|had| !printed.iter().any(|it| is_same(it, had)));
-        coming.extend(patches.chain(&printed).map(|pull| Coming {
-            pull: pull.clone(),
+        let mut patches: Vec<Pull> = prints.iter().map(|it| it.pull.clone()).collect();
+        for mut it in before {
+            if patches.iter().any(|pull| is_same(pull, &it.pull)) {
+                continue;
+            }
+            if it.by.is_some() {
+                it = read_again(core, it, until).await;
+                prints.push(it.clone());
+            }
+            if !is_covered(Path::new(&own_folder()), &had, &it.pull).await {
+                patches.push(it.pull);
+            }
+        }
+        coming.extend(patches.into_iter().map(|pull| Coming {
+            pull,
             how: How::Applied,
             folder: own_folder(),
+            since,
         }));
     }
     for it in named.iter().take(MOST_NAMES) {
         let named = by_name(core, &had, it, folder_of(it.folder.as_ref(), ask), until).await?;
-        for one in named {
+        for (pull, how, folder) in named {
+            let one = Coming {
+                pull,
+                how,
+                folder,
+                since,
+            };
             match coming.iter_mut().find(|it| is_same(&it.pull, &one.pull)) {
                 Some(it) => join(&mut it.pull, one.pull),
                 None => coming.push(one),
@@ -419,20 +479,21 @@ pub(crate) async fn takes(
     // Claude Code tells of no end of a Monitor.
     if ask.tool == "Monitor" {
         for one in std::mem::take(&mut coming) {
-            let here = Pull {
+            let mut here = Pull {
                 here: true,
                 ..one.pull
             };
-            take(core, id, Path::new(&one.folder), here).await?;
+            if one.how == How::Applied {
+                here.head.clear();
+            }
+            take(core, id, Path::new(&one.folder), here, one.since).await?;
         }
     }
-    // What is in the folder stays what it was, however new the text.
-    printed.retain(|pull| !had.iter().any(|had| had.here && is_same(had, pull)));
-    let (session, call) = (id.clone(), call_of(ask).to_owned());
+    let session = id.clone();
     let keep = move |db: &mut rusqlite::Connection| {
         let tx = db.transaction()?;
-        for pull in &printed {
-            store::take_code(&tx, &session, pull)?;
+        for it in &prints {
+            store::print_code(&tx, &session, it)?;
         }
         for one in coming {
             store::comes(&tx, &session, &call, &one)?;
@@ -475,7 +536,7 @@ async fn by_name(
     it: &Named,
     folder: String,
     until: Instant,
-) -> anyhow::Result<Vec<Coming>> {
+) -> anyhow::Result<Vec<(Pull, How, String)>> {
     if folder.is_empty() {
         return Ok(Vec::new());
     }
@@ -491,16 +552,12 @@ async fn by_name(
     let mut coming = Vec::new();
     for pull in pulls {
         if !is_covered(at, had, &pull).await {
-            coming.push(Coming {
-                pull: Pull {
-                    here: false,
-                    ..pull
-                },
-                how: How::Named {
-                    moves: it.by == By::Moving,
-                },
-                folder: folder.clone(),
-            });
+            let pull = Pull {
+                here: false,
+                ..pull
+            };
+            let moves = it.by == By::Moving;
+            coming.push((pull, How::Named { moves }, folder.clone()));
         }
     }
     Ok(coming)
@@ -558,8 +615,14 @@ fn join(pull: &mut Pull, more: Pull) {
 }
 
 /// Takes the code in beside what the session has of it at another commit: one OK must not cover
-/// what its card did not name.
-async fn take(core: &Core, id: &SessionId, folder: &Path, mut pull: Pull) -> anyhow::Result<()> {
+/// what its card did not name. `since` is when it can have come at the earliest, in seconds.
+async fn take(
+    core: &Core,
+    id: &SessionId,
+    folder: &Path,
+    mut pull: Pull,
+    since: i64,
+) -> anyhow::Result<()> {
     let session = id.clone();
     let had = core.store.call(move |db| store::code_of(db, &session));
     let mut had = had.await?.into_iter();
@@ -574,7 +637,10 @@ async fn take(core: &Core, id: &SessionId, folder: &Path, mut pull: Pull) -> any
         }
     }
     let session = id.clone();
-    let keep = move |db: &mut rusqlite::Connection| store::take_code(db, &session, &pull);
+    let keep = move |db: &mut rusqlite::Connection| {
+        store::take_code(db, &session, &pull)?;
+        store::came_by(db, &session, &pull, since)
+    };
     core.store.call(keep).await
 }
 
@@ -713,9 +779,92 @@ pub(crate) async fn ended(core: &Core, id: &SessionId, ask: &HookAsk) {
     let goes_on =
         ask.input["run_in_background"] == true || !ask.output["backgroundTaskId"].is_null();
     let failed = ask.point == HookPoint::AfterFailure;
-    if let Err(err) = settle(core, id, Some((call_of(ask), failed, goes_on)), None).await {
+    let call = call_of(ask);
+    let look = async {
+        if !goes_on {
+            has_printed(core, id, call).await?;
+        }
+        settle(core, id, Some((call, failed, goes_on)), None).await?;
+        has_made(core, id, ask).await
+    };
+    if let Err(err) = look.await {
         tracing::error!(session = %id.0, "what code a command brought is not known: {err:#}");
     }
+}
+
+/// The command with this call has printed all it will.
+async fn has_printed(core: &Core, id: &SessionId, call: &str) -> anyhow::Result<()> {
+    let session = id.clone();
+    let printed = core.store.call(move |db| store::printed(db, &session));
+    let until = Instant::now() + LOOK_UP;
+    for it in printed.await? {
+        if it.by.as_deref() != Some(call) {
+            continue;
+        }
+        let it = read_again(core, it, until).await;
+        let session = id.clone();
+        let keep = move |db: &mut rusqlite::Connection| store::print_code(db, &session, &it);
+        core.store.call(keep).await?;
+    }
+    Ok(())
+}
+
+/// Code that a patch brought, by what is known of the diff now. An OK from before counts only when
+/// it names every commit that the diff can be of.
+async fn patched(core: &Core, id: &SessionId, mut pull: Pull) -> anyhow::Result<Pull> {
+    let session = id.clone();
+    let printed = core.store.call(move |db| store::printed(db, &session));
+    let mut printed = printed.await?.into_iter();
+    let Some(Printed { pull: now, by }) = printed.find(|it| is_same(&it.pull, &pull)) else {
+        return Ok(pull);
+    };
+    if by.is_none() && now.head.split(' ').all(|head| has_head(&pull, head)) {
+        return Ok(pull);
+    }
+    pull.allowed = false;
+    join_printed(&mut pull, now);
+    if by.is_some() {
+        pull.head.clear();
+    }
+    Ok(pull)
+}
+
+/// Keeps whose the commits are that a session made out of a stranger's, which have no trace of who
+/// wrote them.
+async fn has_made(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result<()> {
+    let Some(command) = ask.input["command"].as_str() else {
+        return Ok(());
+    };
+    let shell = Shell::of(&ask.tool);
+    if guard::runs(command, shell) == Runs::Nothing {
+        return Ok(());
+    }
+    let session = id.clone();
+    let came = core.store.call(move |db| store::came(db, &session));
+    let mut came = came.await?;
+    // GitHub may tell later that it is the owner's.
+    came.retain(|(pull, _)| !pull.author.is_empty());
+    if came.is_empty() {
+        return Ok(());
+    }
+    let cwd = ask.cwd.to_string_lossy();
+    let mut others = guard::folders_run_in(command, shell, &cwd, std::env::temp_dir());
+    others.sort();
+    others.dedup();
+    others.retain(|folder| *folder != path_key(&ask.cwd));
+    let others = others.into_iter().map(PathBuf::from);
+    for folder in std::iter::once(ask.cwd.clone()).chain(others) {
+        for (pull, commit) in commits::made_of(core, &folder, &came).await? {
+            let (session, pull) = (id.clone(), pull.clone());
+            let keep = move |db: &mut rusqlite::Connection| {
+                let tx = db.transaction()?;
+                store::made_of(&tx, &session, &pull, &commit)?;
+                Ok(tx.commit()?)
+            };
+            core.store.call(keep).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Of the command with this call that ended (whether it failed, and whether it goes on in the
@@ -736,7 +885,12 @@ async fn settle(
         if !is_asked {
             continue;
         }
-        let Coming { pull, how, folder } = one;
+        let Coming {
+            pull,
+            how,
+            folder,
+            since,
+        } = one;
         let whole = Pull {
             here: true,
             ..pull.clone()
@@ -754,7 +908,7 @@ async fn settle(
                 }
             }
             (_, None) => continue,
-            (How::Applied, Some(_)) => vec![whole],
+            (How::Applied, Some(_)) => vec![patched(core, id, whole).await?],
             (How::Named { moves }, Some((_, failed, goes_on))) => {
                 let was_refused = *moves && failed && !goes_on;
                 let mut is_here = !was_refused;
@@ -765,7 +919,7 @@ async fn settle(
             }
         };
         for it in here {
-            take(core, id, Path::new(&folder), it).await?;
+            take(core, id, Path::new(&folder), it, since).await?;
         }
         let session = id.clone();
         let forget =
@@ -807,7 +961,7 @@ async fn waiting_in(
                 unsure.push(pull);
                 continue;
             }
-            take(core, id, folder, pull).await?;
+            take(core, id, folder, pull, store::now()).await?;
         }
     }
     let session = id.clone();
@@ -839,11 +993,15 @@ async fn look_up_again(
     }
     let tips: Vec<String> = had.head.split(' ').map(str::to_owned).collect();
     let there = landed(core, folder, &tips, &pull, &onto).await?;
+    let session = id.clone();
+    let came = core.store.call(move |db| store::came(db, &session));
+    let came = came.await?.into_iter().find(|(it, _)| is_same(it, had));
+    let since = came.map_or_else(store::now, |(_, at)| at);
     if !there.is_empty() {
         forget(core, id, had).await?;
     }
     for it in there {
-        take(core, id, folder, it).await?;
+        take(core, id, folder, it, since).await?;
     }
     Ok(())
 }

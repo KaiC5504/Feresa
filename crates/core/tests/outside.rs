@@ -1038,6 +1038,125 @@ async fn code_the_owner_fetched_in_a_terminal_is_a_strangers_too() {
 }
 
 #[tokio::test]
+async fn a_strangers_commits_squashed_into_one_are_theirs_in_every_session() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let app = desk.lab.repo();
+    let git = |args: &[&str]| {
+        lab::git(&app, args);
+    };
+    let writes = |branch: &str, file: &str| {
+        git(&["checkout", "-q", "-b", branch, "main"]);
+        std::fs::write(app.join(file), "own\n").unwrap();
+        git(&["add", "-A"]);
+    };
+    // The owner's from before the stranger's code came, on a file that one changes too.
+    writes("earlier", "package.json");
+    let commits = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    let commits = std::process::Command::new("git")
+        .args(commits)
+        .args(["commit", "-q", "-m", "own"])
+        .current_dir(&app)
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .status();
+    assert!(commits.unwrap().success());
+    git(&["checkout", "-q", "main"]);
+
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    desk.mikas_pull(&["package.json", "src/a.js"]);
+    let checks_out = || desk.checks_out_pull();
+    agent.shell("gh pr checkout 7", checks_out).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+
+    let merges = "git checkout -b merged main && git merge --squash pr-7 && git commit -m x";
+    let runs = || {
+        git(&["checkout", "-q", "-b", "merged", "main"]);
+        git(&["merge", "-q", "--squash", "pr-7"]);
+        git(&["commit", "-q", "-m", "x"]);
+    };
+    agent.shell(merges, runs).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "it is allowed here");
+    // With the owner's own changes to it.
+    let resets = "git checkout -b reset pr-7 && git reset --soft main && git commit -am y";
+    let runs = || {
+        git(&["checkout", "-q", "-b", "reset", "pr-7"]);
+        git(&["reset", "-q", "--soft", "main"]);
+        for file in ["package.json", "src/a.js"] {
+            std::fs::write(app.join(file), "x\nchanged\n").unwrap();
+        }
+        git(&["commit", "-q", "-a", "-m", "y"]);
+    };
+    agent.shell(resets, runs).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "nor here");
+    // One of its files under another name.
+    let moves = "git checkout pr-7 -- src/a.js && git mv src/a.js b.js && git commit -m z";
+    let runs = || {
+        git(&["checkout", "-q", "-b", "renamed", "main"]);
+        git(&["checkout", "pr-7", "--", "src/a.js"]);
+        git(&["mv", "src/a.js", "b.js"]);
+        git(&["commit", "-q", "-m", "z"]);
+    };
+    agent.shell(moves, runs).await;
+    let runs = || {
+        writes("own", "own.js");
+        git(&["commit", "-q", "-m", "own"]);
+    };
+    agent.shell("git commit -m own", runs).await;
+
+    for (branch, is_mikas) in [
+        ("merged", true),
+        ("reset", true),
+        ("renamed", true),
+        ("own", false),
+        ("earlier", false),
+    ] {
+        let session = desk.client.session(&desk.project, true).await;
+        let (_, mut other) = desk.lab.chat(&mut desk.client, &session).await;
+        assert_eq!(held(&mut other, "npm ci").await, None);
+        lab::git(Path::new(&session.workdir), &["merge", "-q", branch]);
+        let why = held(&mut other, "npm ci").await;
+        let names = why.map(|why| why.contains("Mika"));
+        assert_eq!(names, is_mikas.then_some(true), "{branch}");
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_squash_elsewhere_and_before_github_can_say_is_theirs_too() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let commit = desk.mika_pushes("main", &["package.json"], PULL);
+    gh().reply("query Head(", "nothing to read");
+    let checks_out = || desk.checks_out_pull();
+    agent.shell_held("gh pr checkout 7", checks_out).await;
+    let aside = desk.lab.folders.path().join("aside");
+    let there = aside.to_str().unwrap().replace('\\', "/");
+    let squashes = format!(
+        "git worktree add -b squashed {there} main && cd {there} && git merge --squash pr-7 && git commit -m x"
+    );
+    let (call, _) = agent.begin(&squashes).await;
+    let adds = ["worktree", "add", "-q", "-b", "squashed", &there, "main"];
+    desk.lab.git(&adds);
+    lab::git(&aside, &["merge", "-q", "--squash", "pr-7"]);
+    lab::git(&aside, &["commit", "-q", "-m", "x"]);
+    agent.ran(&call, &squashes).await;
+    github_has_pull("Mika", &commit, &["package.json"]);
+    let builds = format!("cd {there} && npm ci");
+    let why = agent.shell_held(&builds, || ()).await;
+    assert!(why.contains("Mika"), "{why}");
+
+    let session = desk.client.session(&desk.project, true).await;
+    let (_, mut other) = desk.lab.chat(&mut desk.client, &session).await;
+    lab::git(Path::new(&session.workdir), &["merge", "-q", "squashed"]);
+    let why = held(&mut other, "npm ci").await.unwrap();
+    assert!(why.contains("Mika"), "{why}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
 async fn an_ok_for_one_branch_does_not_cover_another() {
     let mut desk = Desk::new().await;
     desk.github();
@@ -1172,6 +1291,67 @@ async fn a_diff_only_read_counts_as_text_until_it_is_applied() {
     assert_eq!(held(&mut agent, "npm ci").await, None, "it never ran");
     agent.shell(applies, || ()).await;
     assert!(held(&mut agent, "npm ci").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_ok_does_not_cover_a_diff_that_can_be_newer() {
+    let mut desk = Desk::new().await;
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let (prints, applies) = ("gh pr diff 7 > x.diff", "git apply x.diff");
+    let both = "gh pr diff 7 | git apply";
+    let pushes = |commit, file| move || github_has_pull("Mika", commit, &[file]);
+    pushes("a1", "package.json")();
+    agent.shell(prints, || ()).await;
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    for command in [prints, applies, both] {
+        agent.shell(command, || ()).await;
+        assert_eq!(held(&mut agent, "npm ci").await, None, "{command}");
+    }
+
+    // Pushed while it was printed, before that, and while one command did both.
+    agent.shell(prints, pushes("a2", "build.rs")).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None, "it is only printed");
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("build.rs"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    pushes("a3", "setup.py")();
+    agent.shell(prints, || ()).await;
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("setup.py"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    agent.shell(both, pushes("a4", "Makefile")).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("Makefile"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+
+    // The end of one in the background tells nothing, and GitHub may not say.
+    let (call, _) = agent.begin(prints).await;
+    agent.left_running(&call, prints).await;
+    pushes("a5", "go.mod")();
+    agent.shell(applies, || ()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("go.mod"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    let fails = || gh().reply("query Head(", "nothing to read");
+    agent.shell(both, fails).await;
+    assert!(held(&mut agent, "npm ci").await.is_some());
+
+    pushes("a5", "go.mod")();
+    for command in [
+        "gh pr diff 7 | git apply && npm ci",
+        "gh pr diff 7 | patch -p1 && npm ci",
+    ] {
+        let answer = agent.begin(command).await.1;
+        assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
+    }
     desk.lab.stop().await;
 }
 
