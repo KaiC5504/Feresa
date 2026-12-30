@@ -197,6 +197,9 @@ async fn make(
                 for pull in outside::code_of(db, &beside)? {
                     outside::take_code(db, &made.id, &pull)?;
                 }
+                for printed in outside::printed(db, &beside)? {
+                    outside::print_code(db, &made.id, &printed)?;
+                }
                 out.broadcast::<OnSessionChanged>(&made);
                 made.id
             }

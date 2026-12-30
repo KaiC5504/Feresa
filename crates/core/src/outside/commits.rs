@@ -184,6 +184,30 @@ async fn branches(folder: &Path, with: &[String]) -> anyhow::Result<Vec<Branch>>
     Ok(found.collect())
 }
 
+/// What Git logged of a branch or of HEAD.
+struct Logged {
+    at: i64,
+    tip: String,
+    what: String,
+}
+
+/// The newest first.
+async fn logged(folder: &Path, reference: &str) -> anyhow::Result<Vec<Logged>> {
+    let format = "--format=%H %gd %gs";
+    let args = ["reflog", "show", "--date=unix", format, reference, "--"];
+    let said = git::text(folder, &args).await?;
+    let read = said.lines().filter_map(|line| {
+        let (tip, rest) = line.split_once(' ')?;
+        let (at, what) = rest.split_once("@{")?.1.split_once('}')?;
+        Some(Logged {
+            at: at.parse().ok()?,
+            tip: tip.to_owned(),
+            what: what.trim().to_owned(),
+        })
+    });
+    Ok(read.collect())
+}
+
 /// When a branch of a remote got a commit here, and whether that was by a push from this PC.
 struct Event {
     at: i64,
@@ -192,19 +216,12 @@ struct Event {
 }
 
 async fn events(folder: &Path, branch: &Branch) -> anyhow::Result<Vec<Event>> {
-    let format = "--format=%H %gd %gs";
-    let args = ["reflog", "show", "--date=unix", format, &branch.reference];
-    let said = git::text(folder, &[&args[..], &["--"]].concat()).await?;
-    let mut events: Vec<Event> = said
-        .lines()
-        .filter_map(|line| {
-            let (tip, rest) = line.split_once(' ')?;
-            let (at, what) = rest.split_once("@{")?.1.split_once('}')?;
-            Some(Event {
-                at: at.parse().ok()?,
-                tip: tip.to_owned(),
-                pushed: what.trim() == "update by push",
-            })
+    let logged = logged(folder, &branch.reference).await?.into_iter();
+    let mut events: Vec<Event> = logged
+        .map(|Logged { at, tip, what }| Event {
+            at,
+            tip,
+            pushed: what == "update by push",
         })
         .collect();
     // A clone writes no log, and one that was cut short may not tell of the newest.
@@ -775,6 +792,168 @@ fn newest<'a>(commits: &'a [Commit], ids: &[&str]) -> Vec<&'a str> {
         }
     }
     newest
+}
+
+/// Whether Git made a commit there, and did not only move to one.
+fn makes(what: &str) -> bool {
+    let action = what.split(':').next().unwrap_or_default();
+    let steps = [
+        "(pick)",
+        "(squash)",
+        "(fixup)",
+        "(reword)",
+        "(edit)",
+        "(continue)",
+        "(merge)",
+    ];
+    let first = action.split(' ').next().unwrap_or_default();
+    matches!(first, "commit" | "am" | "cherry-pick" | "revert")
+        || steps.iter().any(|step| action.contains(step))
+}
+
+/// The commit with all it stands on, out of these, which come newest first.
+fn down_from<'a>(commits: &'a [Commit], id: &'a str) -> Vec<&'a Commit> {
+    let mut ids = HashSet::from([id]);
+    let mut found = Vec::new();
+    for commit in commits {
+        if ids.contains(commit.id.as_str()) {
+            ids.extend(commit.parents.iter().map(String::as_str));
+            found.push(commit);
+        }
+    }
+    found
+}
+
+/// The commits made in this folder that have some of the code of others without standing on the
+/// commits it came with, as after a squash, each with that code, and those that are the same as one
+/// of these but for what they stand on. What is made before the code came (`came`, in seconds) has
+/// none of it.
+pub(super) async fn made_of<'a>(
+    core: &Core,
+    folder: &Path,
+    came: &'a [(Pull, i64)],
+) -> anyhow::Result<Vec<(&'a Pull, Known)>> {
+    let mut found: Vec<(&Pull, Known)> = Vec::new();
+    let first = came.iter().map(|(_, at)| *at).min();
+    let Some(first) = first.filter(|_| folder.is_dir()) else {
+        return Ok(found);
+    };
+    if commit(folder, "HEAD").await?.is_none() {
+        return Ok(found);
+    }
+    let mut made = logged(folder, "HEAD").await?;
+    made.retain(|it| it.at >= first && makes(&it.what));
+    made.truncate(MOST_NAMES);
+    if made.is_empty() {
+        return Ok(found);
+    }
+    let base: Vec<String> = base(folder).await?.into_iter().collect();
+    let tips: Vec<String> = made.iter().map(|it| it.tip.clone()).collect();
+    let commits = beyond(folder, &tips, &base).await?;
+    let known = known_of(core, &commits).await?;
+    let new: Vec<&Commit> = commits.iter().filter(|it| tips.contains(&it.id)).collect();
+    if new.is_empty() {
+        return Ok(found);
+    }
+    for (pull, since) in came {
+        let mut heads = Vec::new();
+        for head in pull.head.split(' ').filter(|head| !head.is_empty()) {
+            heads.extend(commit(folder, head).await?);
+        }
+        let mut its = beyond(folder, &heads, &base).await?;
+        let brought = known_of(core, &its).await?;
+        its.retain(|it| {
+            let whose = brought.get(&it.id).and_then(Option::as_ref);
+            let is_its = whose.is_some_and(|it| (&it.repo, it.number) == (&pull.repo, pull.number));
+            // The rest of what is in one made here is the owner's.
+            is_its && !tips.contains(&it.id)
+        });
+        if its.is_empty() {
+            continue;
+        }
+        let ids = its.iter().chain(new.iter().copied());
+        let ids: Vec<&str> = ids.map(|it| it.id.as_str()).collect();
+        let changes = changes(folder, &ids).await?;
+        for one in &new {
+            let is_after = made.iter().any(|it| it.tip == one.id && it.at >= *since);
+            let is_told = pull.head.split(' ').any(|head| head == one.id);
+            if !is_after || is_told || found.iter().any(|(_, it)| it.id == one.id) {
+                continue;
+            }
+            // Rebased or picked, it is the same code, so that an OK stays.
+            if let Some(whose) = known.get(&one.id) {
+                if whose.is_some() && its.iter().any(|it| it.written == one.written) {
+                    found.push((pull, one.known(whose.clone())));
+                }
+                continue;
+            }
+            let below = down_from(&commits, &one.id);
+            let is_below = |it: &&Commit| {
+                below
+                    .iter()
+                    .any(|b| b.id == it.id || b.written == it.written)
+            };
+            let mut left = its.iter().filter(|it| !is_below(it));
+            let has_some = left.any(|it| {
+                let both = changes.get(&it.id).zip(changes.get(&one.id));
+                both.is_some_and(|(a, b)| !a.is_disjoint(b))
+            });
+            if has_some {
+                let whose = Whose {
+                    repo: pull.repo.clone(),
+                    number: pull.number,
+                    author: pull.author.clone(),
+                };
+                let known = Known {
+                    written: String::new(),
+                    ..one.known(Some(whose))
+                };
+                found.push((pull, known));
+            }
+        }
+    }
+    Ok(found)
+}
+
+const EMPTY_FILE: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
+/// The paths each commit changes, and the ids of what it puts there.
+async fn changes(folder: &Path, ids: &[&str]) -> anyhow::Result<HashMap<String, HashSet<String>>> {
+    let args = [
+        "diff-tree",
+        "--stdin",
+        "--root",
+        "-r",
+        "-c",
+        "-z",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+    ];
+    let list = format!("{}\n", ids.join("\n"));
+    let extra = git::Extra {
+        stdin: list.as_bytes(),
+        ..git::Extra::default()
+    };
+    let said = git::output_with(folder, &args, &extra).await?;
+    git::succeeded(folder, &args, said.status, &said.stderr)?;
+    let said = String::from_utf8_lossy(&said.stdout);
+    let mut found: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut id = "";
+    let mut parts = said.split('\0').filter(|part| !part.is_empty());
+    while let Some(part) = parts.next() {
+        // The modes, the ids before and after, and how it changed; the path comes next.
+        let Some(change) = part.strip_prefix(':') else {
+            id = part.trim();
+            continue;
+        };
+        let its = found.entry(id.to_owned()).or_default();
+        its.extend(parts.next().map(str::to_owned));
+        let there = change.split(' ').rev().nth(1);
+        let there = there.filter(|it| *it != EMPTY_FILE && it.contains(|c| c != '0'));
+        its.extend(there.map(str::to_owned));
+    }
+    Ok(found)
 }
 
 /// The files at these commits that something runs by itself, of what the project does not have.
