@@ -947,7 +947,7 @@ fn helper_json_reads_back_what_was_written() {
 #[test]
 fn the_limits_are_the_spec_values() {
     assert_eq!(MAGIC, "feresa-helper");
-    assert_eq!(PROTOCOL, [1, 2]);
+    assert_eq!(PROTOCOL, [1, 3]);
     assert_eq!(MAX_FRAME, 1 << 20);
     assert_eq!(MAX_OUT, 64 << 10);
     assert_eq!(MAX_WRITE_CHUNK, 960 << 10);

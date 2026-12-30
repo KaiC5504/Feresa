@@ -18,7 +18,6 @@ use feresa_helper_protocol::{
 };
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
-    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Threading::{
@@ -329,19 +328,13 @@ pub struct Successor {
 impl Successor {
     fn end(&self) {
         self.terminate();
-        self.ended_within(ANSWER);
+        // SAFETY: the handle is this helper's own.
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), ANSWER.as_millis() as u32) };
     }
 
     fn terminate(&self) {
         // SAFETY: the handle is this helper's own of a program it started.
         unsafe { TerminateProcess(self.process.as_raw_handle(), 1) };
-    }
-
-    fn ended_within(&self, wait: Duration) -> bool {
-        // SAFETY: as above.
-        let waited =
-            unsafe { WaitForSingleObject(self.process.as_raw_handle(), wait.as_millis() as u32) };
-        waited == WAIT_OBJECT_0
     }
 
     fn answer(&self) -> Result<Pass, String> {
@@ -384,11 +377,6 @@ impl Prepared {
 
     pub fn pid(&self) -> Option<u32> {
         self.0.as_ref().map(|(successor, _)| successor.pid)
-    }
-
-    fn taken(mut self) -> Option<(Successor, File)> {
-        self.0
-            .take_if(|(successor, _)| !successor.ended_within(Duration::ZERO))
     }
 }
 
@@ -449,16 +437,21 @@ impl Engine {
         args: &[String],
         token: &str,
     ) -> Result<Successor, String> {
-        let ready = prepared.and_then(Prepared::taken);
-        if ready.is_none() && self.has_consoles() {
+        self.freed()?;
+        // One that waited may have died meanwhile, which a fresh one makes up for.
+        if let Some(prepared) = prepared
+            && let Ok(successor) = self.give_all(prepared, token)
+        {
+            return Ok(successor);
+        }
+        if self.has_consoles() {
             console::parts_hold()?;
         }
-        self.freed()?;
-        let ready = match ready {
-            Some(ready) => Some(ready),
-            None => Prepared::started(exe, args)?.taken(),
-        };
-        let (mut successor, mut to) = ready.ok_or("it ended")?;
+        self.give_all(Prepared::started(exe, args)?, token)
+    }
+
+    fn give_all(&self, mut prepared: Prepared, token: &str) -> Result<Successor, String> {
+        let (mut successor, mut to) = prepared.0.take().ok_or("it was given away")?;
         let overseer = Overseer::of(successor.process.clone());
         let passed = self.pass_all(&mut successor, &mut to, token);
         drop(overseer);
