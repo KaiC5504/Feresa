@@ -2,7 +2,8 @@ import CryptoKit
 import Foundation
 import Security
 
-/// The two keys this phone made: `link` is who it is to the PC, `push` scrambles what goes through Apple.
+/// The two keys this phone made: `link` is who it is to the PC, for good, and `push` scrambles what goes through
+/// Apple until it is unpaired.
 /// They never leave the phone's backup-free storage and can be read once it has been unlocked after a restart.
 nonisolated enum Secrets {
     static func read(_ name: String) -> Data? {

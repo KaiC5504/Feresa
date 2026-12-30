@@ -15,8 +15,10 @@ import { ConfirmDialog } from "../flows/Dialog";
 import type { Device } from "../protocol/Device";
 import type { Devices } from "../protocol/Devices";
 import type { PairConfirm } from "../protocol/PairConfirm";
+import type { PairedPhone } from "../protocol/PairedPhone";
 import type { Pairing } from "../protocol/Pairing";
 import type { Project } from "../protocol/Project";
+import { RemovePhone } from "../phone/RemovePhone";
 import type { PhoneStore } from "../phone/store";
 import { createAsk } from "../state/ask";
 import { useSeconds } from "../state/clock";
@@ -56,6 +58,7 @@ export function DevicesPage(props: {
   const { problem, run: act } = createAsk();
   const [help, setHelp] = createSignal(false);
   const [unpairing, setUnpairing] = createSignal<Device>();
+  const [removing, setRemoving] = createSignal<PairedPhone>();
   let page!: HTMLElement;
   let title!: HTMLHeadingElement;
   const [opened, setOpened] = createSignal<string>();
@@ -136,6 +139,7 @@ export function DevicesPage(props: {
         pairing()?.confirm?.confirmed_here,
         trouble(),
         unpairing(),
+        removing(),
         opened(),
       ],
       () =>
@@ -154,7 +158,7 @@ export function DevicesPage(props: {
       aria-label="Devices"
       tabindex="-1"
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented || unpairing() !== undefined) return;
+        if (event.key !== "Escape" || event.defaultPrevented || unpairing() !== undefined || removing() !== undefined) return;
         event.preventDefault();
         props.onLeave();
       }}
@@ -274,10 +278,20 @@ export function DevicesPage(props: {
           />
         )}
       </Show>
-      <Show when={openedPhone()}>
+      <Show when={removing() === undefined && openedPhone()}>
         {(phone) => (
-          <PhoneDialog phone={phone()} store={props.phone} canPick={props.canPick} onOpen={() => props.onPhone()} onClose={close} />
+          <PhoneDialog
+            phone={phone()}
+            store={props.phone}
+            canPick={props.canPick}
+            onOpen={() => props.onPhone()}
+            onRemove={() => setRemoving(phone())}
+            onClose={close}
+          />
         )}
+      </Show>
+      <Show when={removing()} keyed>
+        {(phone) => <RemovePhone phone={phone} store={props.phone} onClose={() => setRemoving()} />}
       </Show>
       <Show when={unpairing()} keyed>
         {(device) => (

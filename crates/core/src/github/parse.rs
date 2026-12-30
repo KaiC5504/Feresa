@@ -6,9 +6,9 @@ use anyhow::{Context, Result};
 use feresa_protocol::{
     CheckState, ChecksSummary, FileChange, FileDiff, GithubAround, GithubCheck, GithubClosedAs,
     GithubComment, GithubCommit, GithubCounts, GithubDetails, GithubEvent, GithubEventKind,
-    GithubIssue, GithubKind, GithubLabel, GithubLink, GithubMeta, GithubMilestone, GithubPage,
-    GithubPull, GithubPullChecks, GithubReaction, GithubReview, GithubReviewComment, GithubState,
-    GithubSummary, OutsideState, ReviewState, TimelineEntry,
+    GithubIssue, GithubKind, GithubLabel, GithubLeftOut, GithubLink, GithubMeta, GithubMilestone,
+    GithubPage, GithubPull, GithubPullChecks, GithubReaction, GithubReview, GithubReviewComment,
+    GithubState, GithubSummary, OutsideState, ReviewState, TimelineEntry,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -641,10 +641,32 @@ fn timeline(repo: Node, item: Node, mut threads: Threads) -> Result<Vec<Timeline
     Ok(entries)
 }
 
+/// What is missing from `item`'s timeline, of which `entries` were read.
+fn left_out(item: Node, entries: &[TimelineEntry]) -> Result<Option<GithubLeftOut>> {
+    if !item.is_cut("timelineItems")? {
+        return Ok(None);
+    }
+    let here = item.listed("timelineItems")?;
+    let newest = item.needed("timelineItems")?.get::<usize>("oldest")?;
+    let newest = here.get(newest..).unwrap_or_default().iter();
+    // Some kinds of entry are not shown, so the place is found by when the newest begin.
+    let begins = newest.filter_map(|node| node.time("createdAt").ok()).min();
+    let after = begins.map_or(entries.len(), |begins| {
+        entries.partition_point(|entry| entry_ms(entry) < begins)
+    });
+    let count = item.count("timelineItems")?;
+    Ok(Some(GithubLeftOut {
+        count: count.saturating_sub(here.len() as u32),
+        after: after as u32,
+    })
+    .filter(|it| it.count > 0))
+}
+
 /// `None` when the repository has no issue of that number.
 pub(super) fn issue(data: Value) -> Result<Option<GithubIssue>> {
     let repo = repository(&data)?;
     repo.one("issue", |node| {
+        let timeline = timeline(repo, node, Threads::new())?;
         Ok(GithubIssue {
             summary: row(node, GithubKind::Issue)?,
             body_html: node.get("bodyHTML")?,
@@ -657,7 +679,8 @@ pub(super) fn issue(data: Value) -> Result<Option<GithubIssue>> {
             parent: node.one("parent", issue_link)?,
             sub_issues: node.any("subIssues", issue_link)?,
             assignees: node.logins("assignees")?,
-            timeline: timeline(repo, node, Threads::new())?,
+            left_out: left_out(node, &timeline)?,
+            timeline,
             more_on_github: node.is_cut("timelineItems")?,
             linked: node.any("closedByPullRequestsReferences", |it| pull_link(it, None))?,
         })
@@ -772,6 +795,7 @@ pub(super) fn pull(data: Value) -> Result<Option<GithubPull>> {
         if let Some(rollup) = rollup {
             cut |= rollup.is_cut("contexts")?;
         }
+        let timeline = timeline(repo, node, threads)?;
         let from_fork: bool = node.get("isCrossRepository")?;
         let owner: Option<Login> = node.get("headRepositoryOwner")?;
         Ok(GithubPull {
@@ -781,7 +805,8 @@ pub(super) fn pull(data: Value) -> Result<Option<GithubPull>> {
             around: around(node)?,
             details: details(node)?,
             assignees: node.logins("assignees")?,
-            timeline: timeline(repo, node, threads)?,
+            left_out: left_out(node, &timeline)?,
+            timeline,
             more_on_github: cut,
             base: node.get("baseRefName")?,
             head: node.get("headRefName")?,

@@ -2,6 +2,7 @@
 import type { GithubAround } from "./GithubAround";
 import type { GithubClosedAs } from "./GithubClosedAs";
 import type { GithubDetails } from "./GithubDetails";
+import type { GithubLeftOut } from "./GithubLeftOut";
 import type { GithubLink } from "./GithubLink";
 import type { GithubSummary } from "./GithubSummary";
 import type { TimelineEntry } from "./TimelineEntry";
@@ -24,9 +25,9 @@ duplicate_of?: GithubLink, parent?: GithubLink,
  */
 sub_issues: Array<GithubLink>, assignees: Array<string>, timeline: Array<TimelineEntry>, 
 /**
- * The timeline was cut short; the rest is on github.com.
+ * Not all of the timeline is here; the rest is on github.com.
  */
-more_on_github: boolean, 
+more_on_github: boolean, left_out?: GithubLeftOut, 
 /**
  * Pull requests that close it.
  */

@@ -404,19 +404,18 @@ impl Phones {
             let known = state.phones.iter().find(|known| known.phone.id == id);
             known.map(|known| (known.phone.clone(), known.standing))
         };
-        let (push, last_seen_ms, told_first) = match here {
+        let (push, last_seen_ms) = match here {
             // It is on its way out, and then others hear of that.
             Some((_, Standing::Removing)) => return false,
             Some((own, Standing::Paired)) if own.paired_ms >= paired_ms => return false,
-            Some((own, _)) => (own.push, own.last_seen_ms, false),
-            None => (PushSetup::default(), None, true),
+            Some((own, _)) => (own.push, own.last_seen_ms),
+            None => (PushSetup::default(), None),
         };
         // Before it is listed, or this device could say meanwhile that it read its code here.
         self.keep_everywhere(core, |kept| {
             kept.gone.remove(&id);
-            if told_first {
-                kept.via.insert(id.clone(), from.0.clone());
-            }
+            // Also for one that once read a code here: only its newest pairing counts.
+            kept.via.insert(id.clone(), from.0.clone());
         })
         .await;
         let kept = async {

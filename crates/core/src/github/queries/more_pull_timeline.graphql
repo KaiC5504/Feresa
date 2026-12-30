@@ -1,0 +1,5 @@
+query MorePullTimeline($owner: String!, $name: String!, $number: Int!, $first: Int, $last: Int, $after: String, $before: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { ...PullTimeline }
+  }
+}

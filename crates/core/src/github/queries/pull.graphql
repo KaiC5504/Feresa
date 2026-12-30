@@ -1,4 +1,4 @@
-query Pull($owner: String!, $name: String!, $number: Int!) {
+query Pull($owner: String!, $name: String!, $number: Int!, $first: Int = 100, $last: Int, $after: String, $before: String) {
   repository(owner: $owner, name: $name) {
     nameWithOwner
     pullRequest(number: $number) {
@@ -45,49 +45,7 @@ query Pull($owner: String!, $name: String!, $number: Int!) {
           }
         }
       }
-      timelineItems(
-        first: 100
-        itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, LABELED_EVENT, UNLABELED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT, CROSS_REFERENCED_EVENT, MERGED_EVENT, REVIEW_REQUESTED_EVENT, RENAMED_TITLE_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, LOCKED_EVENT, UNLOCKED_EVENT]
-      ) {
-        pageInfo { hasNextPage }
-        nodes {
-          __typename
-          ...Comment
-          ...Labeled
-          ...Unlabeled
-          ...Assigned
-          ...Unassigned
-          ...Closed
-          ...Reopened
-          ...CrossReferenced
-          ...Renamed
-          ...Milestoned
-          ...Demilestoned
-          ...Locked
-          ...Unlocked
-          ... on MergedEvent { actor { login avatarUrl(size: 64) } createdAt mergeRefName commit { abbreviatedOid } }
-          ... on ReviewRequestedEvent {
-            actor { login avatarUrl(size: 64) }
-            createdAt
-            requestedReviewer { ... on User { login } ... on Team { name } ... on Bot { login } ... on Mannequin { login } }
-          }
-          ... on PullRequestReview {
-            id
-            author { login avatarUrl(size: 64) __typename }
-            state
-            submittedAt
-            createdAt
-            bodyHTML
-            body
-            url
-            lastEditedAt
-            viewerDidAuthor
-            viewerCanUpdate
-            viewerCanDelete
-            ...Reactions
-          }
-        }
-      }
+      ...PullTimeline
     }
   }
 }
