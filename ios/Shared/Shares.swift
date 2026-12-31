@@ -26,6 +26,7 @@ nonisolated enum Shares {
             var laptop: Bool
             /// Where on it files go; `nil` is its Downloads.
             var folder: String?
+            var favourites: [String]?
         }
 
         var devices: [Device]
@@ -101,6 +102,19 @@ nonisolated enum PcPath {
     static func name(_ path: String?) -> String {
         guard let path else { return "Downloads" }
         return path.split(whereSeparator: isSeparator).last.map(String.init) ?? path
+    }
+
+    /// With the folder it is in, when another of these has the same name.
+    static func name(_ path: String?, among others: [String?]) -> String {
+        let own = name(path)
+        guard let path, let up = up(path), others.contains(where: { $0 != path && name($0) == own }) else { return own }
+        return "\(own) in \(name(up))"
+    }
+
+    /// Downloads, which is `nil`, the favourites, and the picked one if it is neither.
+    static func offered(_ picked: String?, _ favourites: [String]) -> [String?] {
+        let known = [nil] + favourites
+        return known.contains(picked) ? known : known + [picked]
     }
 
     static func join(_ path: String, _ folder: String) -> String {

@@ -10,11 +10,16 @@ import SwiftUI
     var unread = 0
     let devices: [Shares.Setup.Device]
     var picked: String?
+    /// Another folder than the app's own pick for a device, for this share only.
+    private var folders: [String: String?] = [:]
     let photos: Bool
     var done: () -> Void = {}
     var cancel: () -> Void = {}
 
     var device: Shares.Setup.Device? { devices.first { $0.id == picked } ?? devices.first }
+
+    func folder(on device: Shares.Setup.Device) -> String? { folders[device.id] ?? device.folder }
+    func use(_ folder: String?, on device: Shares.Setup.Device) { folders.updateValue(folder, forKey: device.id) }
 
     init(total: Int, photos: Bool, setup: Shares.Setup?) {
         self.total = total
@@ -46,6 +51,9 @@ struct ShareView: View {
                     if sharing.state == .copying { MoveBar(fraction: fraction).frame(maxWidth: 220) }
                     Text(words).type(16).foregroundStyle(Color.text2)
                     if sharing.devices.count > 1, [.copying, .ready].contains(sharing.state) { devices.padding(.top, 4) }
+                    if sharing.devices.count == 1, let device = sharing.device, [.copying, .ready].contains(sharing.state) {
+                        if hasChoice(device) { chips(device, inset: 0) }
+                    }
                     if sharing.unread > 0, sharing.state != .copying, sharing.state != .failed {
                         Text(sharing.unread == 1 ? "One could not be read and is left out." : "\(sharing.unread) could not be read and are left out.")
                             .type(15).foregroundStyle(Color.failed)
@@ -85,7 +93,9 @@ struct ShareView: View {
                         Icon(device.laptop ? .laptop : .desktop, size: 23).foregroundStyle(Color.text2).frame(width: 26)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(device.name).type(16.5)
-                            Text(PcPath.name(device.folder)).type(14).foregroundStyle(Color.text3)
+                            if !on || !hasChoice(device) {
+                                Text(PcPath.name(sharing.folder(on: device))).type(14).foregroundStyle(Color.text3)
+                            }
                         }
                         .lineLimit(1)
                         Spacer(minLength: 8)
@@ -96,10 +106,20 @@ struct ShareView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .padding(.horizontal, 16)
+                if on, hasChoice(device) { chips(device, inset: 16).padding(.bottom, 12) }
             }
         }
-        .padding(.horizontal, 16)
         .surface()
+        .clipShape(.rect(cornerRadius: 20, style: .continuous))
+    }
+
+    private func hasChoice(_ device: Shares.Setup.Device) -> Bool { device.favourites?.isEmpty == false }
+
+    private func chips(_ device: Shares.Setup.Device, inset: CGFloat) -> some View {
+        FolderChips(folder: sharing.folder(on: device), favourites: device.favourites ?? [], inset: inset) {
+            sharing.use($0, on: device)
+        } rest: {}
     }
 
     private var fraction: Double { Double(sharing.copied) / Double(max(sharing.total, 1)) }
@@ -134,7 +154,7 @@ struct ShareView: View {
         case .failed: "Nothing of it could be read."
         case .copying: "\(sharing.copied) of \(sharing.total)"
         case .ready where sharing.devices.count > 1: "Goes as soon as you open Feresa. To which device?"
-        case .ready: "Goes to \(PcPath.name(sharing.device?.folder)) on your PC, as soon as you open Feresa."
+        case .ready: "Goes to \(PcPath.name(sharing.device.flatMap(sharing.folder))) on your PC, as soon as you open Feresa."
         }
     }
 }

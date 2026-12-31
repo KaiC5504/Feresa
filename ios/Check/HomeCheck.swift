@@ -47,7 +47,7 @@ final class HomeCheck: XCTestCase {
         app.buttons["Devices"].firstMatch.tap()
         XCTAssert(app.staticTexts["Notifications"].firstMatch.waitForExistence(timeout: 5), "no settings in Devices")
         app.buttons["Files"].firstMatch.tap()
-        XCTAssert(app.staticTexts["Sent and received"].firstMatch.waitForExistence(timeout: 5), "Files did not show")
+        XCTAssert(app.buttons["Send"].firstMatch.waitForExistence(timeout: 5), "Files did not show")
         app.buttons["Home"].firstMatch.tap()
         sleep(1)
         XCTAssertEqual(last.frame.minY, left, accuracy: 1, "Home is not where it was left")

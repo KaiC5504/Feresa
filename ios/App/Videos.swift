@@ -201,8 +201,8 @@ extension Model {
                 sendId: "demo-going", device: home.devices.first?.id ?? "", threadId: thread, title: "", project: "",
                 text: "And here it does it again", pictures: 0, videos: 1, atMs: now, starts: false, canChange: true, refused: nil)]
             files.show(Transfer(
-                id: "demo-going", device: home.devices.first?.id ?? "", incoming: false, first: file.name, count: 1,
-                bytes: 38 << 20, moved: 21 << 20, atMs: now, folder: nil, state: .moving, files: [], notes: [], fresh: false,
+                id: "demo-going", device: home.devices.first?.id ?? "", incoming: false, first: file.name, names: [file.name],
+                count: 1, bytes: 38 << 20, moved: 21 << 20, atMs: now, folder: nil, state: .moving, files: [], notes: [], fresh: false,
                 chat: thread))
             written[thread] = Written(text: "One more from the laptop", videos: [video])
         }

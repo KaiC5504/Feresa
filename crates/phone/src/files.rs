@@ -104,6 +104,7 @@ impl Kept {
                 .first()
                 .map(|info| info.name.clone())
                 .unwrap_or_default(),
+            names: self.infos.iter().map(|info| info.name.clone()).collect(),
             count: self.infos.len() as u32,
             bytes,
             moved: match self.over {
@@ -230,6 +231,14 @@ impl Files {
         });
     }
 
+    /// Takes what went well off the list, apart from what the app has yet to take in and the videos
+    /// of a message that the PC does not have yet.
+    fn clear_done(&mut self) {
+        self.saved
+            .kept
+            .retain(|kept| kept.over != Some(Over::Done) || kept.fresh || kept.chat.is_some());
+    }
+
     /// The oldest of those that are over make room.
     fn trim(&mut self) {
         let over = |kept: &Kept| kept.over.is_some() && !kept.fresh && kept.chat.is_none();
@@ -351,6 +360,11 @@ impl State {
             self.note(LogLevel::Info, "files", &format!("called off {id}"));
             self.call_off(id.to_owned());
         }
+        self.files_changed();
+    }
+
+    pub fn clear_done(&mut self) {
+        self.files.clear_done();
         self.files_changed();
     }
 
@@ -1127,6 +1141,32 @@ mod tests {
             modified_ms: None,
         };
         names.iter().map(info).collect()
+    }
+
+    #[test]
+    fn clearing_takes_only_what_is_done_with() {
+        let kept = |id: &str, over, fresh, chat: Option<&str>| Kept {
+            over,
+            fresh,
+            chat: chat.map(Into::into),
+            ..Kept::new(id.into(), fresh, infos(&["a"]), 0)
+        };
+        let mut files = Files::default();
+        files.saved.kept = vec![
+            kept("done", Some(Over::Done), false, None),
+            kept("not taken in", Some(Over::Done), true, None),
+            kept("a message's", Some(Over::Done), false, Some("chat")),
+            kept("failed", Some(Over::Failed("why".into())), false, None),
+            kept("waiting", None, false, None),
+        ];
+        files.clear_done();
+        let left: Vec<&str> = files
+            .saved
+            .kept
+            .iter()
+            .map(|kept| kept.id.as_str())
+            .collect();
+        assert_eq!(left, ["not taken in", "a message's", "failed", "waiting"]);
     }
 
     #[test]

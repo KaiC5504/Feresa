@@ -456,6 +456,11 @@ pub(super) fn ask(
 }
 
 async fn folders(path: Option<String>) -> Reply {
+    if let Some(path) = &path
+        && let Ok(false) = tokio::fs::try_exists(path).await
+    {
+        return refused(not_found("That folder is not there any more."));
+    }
     match batches::folders_here(path).await {
         Answer::Folders(here) => Reply::Folders(PcFolders {
             path: here.path,

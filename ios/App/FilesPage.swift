@@ -1,82 +1,165 @@
 import FeresaLink
-import PhotosUI
 import QuickLook
 import SwiftUI
 
-/// Sends photos and files to any device, and shows all that went and came.
+/// All that went and came: what is on its way or failed on top, and what is over by day.
 struct FilesPage: View {
+    /// What the Send button takes above the bar.
+    static let sendRoom: CGFloat = 52 + Bar.gap
+
     @Environment(Model.self) private var model
-    @State private var pickingPhotos = false
-    @State private var pickingFiles = false
-    @State private var pickingFolder: PairedDevice?
-    /// Whose Photos or Files button was pressed.
-    @State private var to = ""
-    @State private var picked: [PhotosPickerItem] = []
+    @State private var query = ""
+    @State private var showsOlder = false
+    @State private var asksToClear = false
     @State private var shown: URL?
     /// Everything of the transfer that is open, to swipe through.
     @State private var beside: [URL] = []
     private var files: Files { model.files }
 
     var body: some View {
+        @Bindable var files = model.files
         VStack(spacing: 0) {
             PlaceTitle(text: "Files")
             list.placeList(.files)
         }
-        .photosPicker(
-            isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: Files.mostAtOnce,
-            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            files.send(items, to: to)
-        }
-        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { files.send(urls, to: to) }
-        }
-        .sheet(item: $pickingFolder) { FolderSheet(device: $0) }
+        .sheet(isPresented: $files.isSending) { SendSheet() }
         .quickLookPreview($shown, in: beside)
         .onChange(of: model.lock.covers) { _, covers in
             if covers {
                 // They would stand over the cover.
-                (pickingPhotos, pickingFiles, pickingFolder, shown) = (false, false, nil, nil)
+                (files.isSending, asksToClear, shown) = (false, false, nil)
             } else {
                 files.looked()
             }
         }
-        .onChange(of: model.isAt(.files), initial: true) { _, now in if now { files.looked() } }
-        #if DEBUG
-        .onAppear {
-            if DemoScreen.asked == .folders { pickingFolder = model.home.devices.first }
+        .onChange(of: model.isAt(.files), initial: true) { _, now in
+            // A chat that a notification opens would stay under the sheet.
+            if now { files.looked() } else { files.isSending = false }
         }
-        #endif
     }
 
     private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(model.home.devices, id: \.id) { device in
-                    DeviceRow(
-                        device: device, open: device.id == unfolded,
-                        toggle: { withAnimation(.glide) { files.unfolded = device.id == unfolded ? "" : device.id } },
-                        photos: { (to, pickingPhotos) = (device.id, true) },
-                        files: { (to, pickingFiles) = (device.id, true) }, folder: { pickingFolder = device })
-                }
+                if !files.listed.isEmpty { search }
                 if !files.notices.isEmpty { notices.transition(.scale(scale: 0.9).combined(with: .opacity)) }
                 if files.listed.isEmpty, files.gathering.isEmpty {
                     nothing
                 } else {
-                    SectionTitle(text: "Sent and received")
-                        .padding(.init(top: 24, leading: 20, bottom: 2, trailing: 20))
-                    ForEach(files.gathering) { one in
-                        GatheringCard(gathering: one).transition(.scale(scale: 0.9).combined(with: .opacity))
-                    }
-                    ForEach(files.listed, id: \.id) { transfer in
-                        TransferCard(transfer: transfer) { open(transfer) }
-                            .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    let found = files.listed.filter(matches)
+                    let open = found.filter { $0.state != .done }
+                    if !open.isEmpty || !files.gathering.isEmpty { onTheWay(open) }
+                    // By the clock, as the page can stand open over midnight.
+                    TimelineView(.everyMinute) { now in finished(found.filter { $0.state == .done }, now.date) }
+                    if found.isEmpty, !words.isEmpty {
+                        Text("Nothing with \u{201C}\(words)\u{201D}.").foregroundStyle(Color.text2)
+                            .frame(maxWidth: .infinity)
+                            .padding(.init(top: 40, leading: 40, bottom: 0, trailing: 40))
                     }
                 }
             }
             .padding(.top, 6)
+            .padding(.bottom, Self.sendRoom)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    // MARK: Finding one
+
+    private var words: String { query.trimmingCharacters(in: .whitespaces) }
+
+    private func matches(_ transfer: Transfer) -> Bool {
+        if words.isEmpty { return true }
+        let place = transfer.incoming ? nil : PcPath.name(transfer.folder)
+        return ([place, model.device(transfer.device)?.name].compactMap(\.self) + transfer.names + transfer.files)
+            .contains { $0.localizedStandardContains(words) }
+    }
+
+    private var search: some View {
+        HStack(spacing: 9) {
+            Icon(.find, size: 19).foregroundStyle(Color.text3)
+            TextField("Find a file", text: $query, prompt: Text("Find a file").foregroundStyle(Color.text3))
+                .type(17)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Icon(.close, size: 17).foregroundStyle(Color.text2).frame(width: 44, height: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear the search")
+                .padding(.trailing, -10)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 46)
+        .background(Color.composer, in: .capsule)
+        .overlay(Capsule().strokeBorder(Color.hair2))
+        .keepsKeyboard()
+        .padding(.init(top: 0, leading: 16, bottom: 4, trailing: 16))
+    }
+
+    // MARK: What is there
+
+    private func onTheWay(_ open: [Transfer]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(files.gathering) { one in
+                if one.id != files.gathering.first?.id { RowLine() }
+                GatheringRow(gathering: one)
+            }
+            ForEach(open, id: \.id) { transfer in
+                if transfer.id != open.first?.id || !files.gathering.isEmpty { RowLine() }
+                OpenRow(transfer: transfer)
+            }
+        }
+        .surface()
+        .padding(.init(top: 8, leading: 16, bottom: 0, trailing: 16))
+        .transition(.scale(scale: 0.9).combined(with: .opacity))
+    }
+
+    @ViewBuilder private func finished(_ done: [Transfer], _ now: Date) -> some View {
+        let days = Day.of(done), calendar = Calendar.current
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: now)) ?? now
+        let old = days.filter { $0.id < yesterday }
+        let showsAll = showsOlder || !words.isEmpty
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(showsAll ? days : days.filter { $0.id >= yesterday }) { day in
+                SectionTitle(text: day.name(now)).padding(.init(top: 22, leading: 20, bottom: 8, trailing: 20))
+                VStack(spacing: 0) {
+                    ForEach(day.transfers, id: \.id) { transfer in
+                        if transfer.id != day.transfers.first?.id { RowLine() }
+                        DoneRow(transfer: transfer) { open(transfer) }
+                    }
+                }
+                .surface()
+                .padding(.horizontal, 16)
+            }
+            if !showsAll, !old.isEmpty {
+                Button { withAnimation(.glide) { showsOlder = true } } label: {
+                    HStack {
+                        Text("\(old.map(\.transfers.count).reduce(0, +)) older").type(16).foregroundStyle(Color.text2)
+                        Spacer()
+                        Icon(.chevronDown, size: 19).foregroundStyle(Color.text3)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 52)
+                    .surface()
+                }
+                .buttonStyle(SurfaceButton())
+                .padding(.init(top: 14, leading: 16, bottom: 0, trailing: 16))
+            }
+            if !done.isEmpty, words.isEmpty {
+                Button("Clear finished") { asksToClear = true }.buttonStyle(QuietButton())
+                    .padding(.top, 8)
+                    .confirmationDialog("Clear all that is finished?", isPresented: $asksToClear, titleVisibility: .visible) {
+                        Button("Clear") {
+                            files.clearDone()
+                            showsOlder = false
+                        }
+                    } message: {
+                        Text("It only leaves this list. The files stay where they are.")
+                    }
+            }
         }
     }
 
@@ -86,18 +169,12 @@ struct FilesPage: View {
         if beside.isEmpty { files.gone() }
     }
 
-    /// Empty once the owner closed them all.
-    private var unfolded: String? {
-        if files.unfolded == "" { return nil }
-        return (model.device(files.unfolded) ?? model.home.devices.first)?.id
-    }
-
     private var notices: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(files.notices, id: \.self) { Text($0).type(15.5).foregroundStyle(Color.text2) }
             HStack {
                 Spacer()
-                Button("OK") { files.dismissNotices() }.buttonStyle(WordButton())
+                Button("OK") { files.dismissNotices() }.buttonStyle(RowWord())
             }
             .padding(.vertical, -10)
         }
@@ -114,76 +191,40 @@ struct FilesPage: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.init(top: 90, leading: 40, bottom: 0, trailing: 40))
+        .padding(.init(top: 130, leading: 40, bottom: 0, trailing: 40))
     }
 }
 
-/// A device, which unfolds to what can be sent to it and where that goes.
-private struct DeviceRow: View {
-    let device: PairedDevice
-    let open: Bool
-    let toggle: () -> Void
-    let photos: () -> Void
-    let files: () -> Void
-    let folder: () -> Void
-    @Environment(Model.self) private var model
+/// What was over on one day, the newest first.
+private struct Day: Identifiable {
+    /// Its first moment.
+    let id: Date
+    let transfers: [Transfer]
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Button(action: toggle) {
-                HStack(spacing: 14) {
-                    Icon(device.icon, size: 25).foregroundStyle(Color.text2).frame(width: 28)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(device.name).type(17, .semibold).lineLimit(1)
-                        Text(device.stands).type(14).foregroundStyle(Color.text3)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Icon(.chevron, size: 19).foregroundStyle(Color.text3)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 66)
-            }
-            .buttonStyle(SurfaceButton())
-            .accessibilityValue(open ? "Open" : "Closed")
-            if open {
-                VStack(spacing: 6) {
-                    HStack(spacing: 10) {
-                        Button("Photos", action: photos).accessibilityLabel("Send photos")
-                        Button("Files", action: files).accessibilityLabel("Send files")
-                    }
-                    .buttonStyle(PillButton())
-                    goesTo
-                }
-                .padding(.init(top: 2, leading: 16, bottom: 6, trailing: 16))
-                .transition(.opacity)
-            }
-        }
-        .surface()
-        .clipShape(.rect(cornerRadius: 20, style: .continuous))
-        .padding(.init(top: 4, leading: 16, bottom: 6, trailing: 16))
+    static func of(_ done: [Transfer]) -> [Day] {
+        Dictionary(grouping: done) { Calendar.current.startOfDay(for: $0.at) }
+            .map { Day(id: $0, transfers: $1.sorted { $0.atMs > $1.atMs }) }
+            .sorted { $0.id > $1.id }
     }
 
-    private var goesTo: some View {
-        Button(action: folder) {
-            HStack(spacing: 12) {
-                Icon(.folder, size: 21).foregroundStyle(Color.text2)
-                Text("Goes to").type(16).fixedSize()
-                Spacer(minLength: 8)
-                Text(PcPath.name(model.files.folder(on: device.id))).type(15.5).foregroundStyle(Color.text3).lineLimit(1)
-                    .truncationMode(.middle)
-                Icon(.chevron, size: 19).foregroundStyle(Color.text3)
-            }
-            .padding(.horizontal, 4)
-            .frame(minHeight: 48)
+    func name(_ now: Date) -> String {
+        let calendar = Calendar.current
+        switch calendar.dateComponents([.day], from: id, to: calendar.startOfDay(for: now)).day ?? 0 {
+        case ...0: return "Today"
+        case 1: return "Yesterday"
+        default:
+            let day = Date.FormatStyle.dateTime.weekday(.abbreviated).day().month(.abbreviated)
+            return id.formatted(calendar.isDate(id, equalTo: now, toGranularity: .year) ? day : day.year())
         }
-        .buttonStyle(SurfaceButton())
-        .accessibilityHint("Picks another folder there")
     }
 }
 
-/// A short word at the end of a card.
-private struct WordButton: ButtonStyle {
+private extension Transfer {
+    var at: Date { Date(timeIntervalSince1970: Double(atMs) / 1000) }
+}
+
+/// A short word at the end of a row.
+struct RowWord: ButtonStyle {
     var color = Color.text1
 
     func makeBody(configuration: Configuration) -> some View {
@@ -198,18 +239,23 @@ private struct WordButton: ButtonStyle {
     }
 }
 
+private struct RowLine: View {
+    var body: some View { Rectangle().fill(Color.hair).frame(height: 1) }
+}
+
 private struct FileTile: View {
     let icon: IconName
+    var color = Color.text2
 
     var body: some View {
         Icon(icon, size: 22)
-            .foregroundStyle(Color.text2)
+            .foregroundStyle(color)
             .frame(width: 42, height: 42)
             .background(Color.raised, in: .rect(cornerRadius: 12, style: .continuous))
     }
 }
 
-private struct GatheringCard: View {
+private struct GatheringRow: View {
     let gathering: Gathering
     @Environment(Model.self) private var model
 
@@ -224,70 +270,105 @@ private struct GatheringCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                Button("Cancel") { model.files.cancel(gathering) }.buttonStyle(WordButton(color: .text2))
+                Button("Cancel") { model.files.cancel(gathering) }.buttonStyle(RowWord(color: .text2))
             }
             MoveBar(fraction: Double(gathering.done) / Double(max(gathering.total, 1)))
         }
-        .padding(.init(top: 14, leading: 16, bottom: 14, trailing: 14))
-        .surface()
-        .padding(.init(top: 8, leading: 16, bottom: 0, trailing: 16))
+        .padding(.init(top: 12, leading: 16, bottom: 12, trailing: 12))
     }
 }
 
-private struct TransferCard: View {
+/// One that is waiting, moving or failed.
+private struct OpenRow: View {
     let transfer: Transfer
-    let open: () -> Void
     @Environment(Model.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 13) {
-                FileTile(icon: transfer.incoming ? .download : .upload)
+                FileTile(icon: transfer.isOpen ? transfer.incoming ? .download : .upload : .warn, color: transfer.isOpen ? .text2 : .failed)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(transfer.title).type(16.5, .medium).lineLimit(1).truncationMode(.middle)
-                    TimelineView(.everyMinute) { now in
-                        Text(line(now.date)).type(14).monospacedDigit().foregroundStyle(hasFailed ? Color.failed : .text3)
-                    }
+                    Text(line).type(14).monospacedDigit().foregroundStyle(transfer.isOpen ? Color.text3 : .failed)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 if transfer.isOpen {
-                    Button("Cancel") { model.files.drop(transfer) }.buttonStyle(WordButton(color: .text2))
-                } else if transfer.incoming, transfer.state == .done {
-                    Button("Open", action: open).buttonStyle(WordButton())
+                    Button("Cancel") { model.files.drop(transfer) }.buttonStyle(RowWord(color: .text2))
+                } else {
+                    Button { model.files.drop(transfer) } label: { Icon(.close, size: 18) }
+                        .buttonStyle(RowWord(color: .text2))
+                        .accessibilityLabel("Remove from the list")
                 }
             }
             if transfer.state == .moving { MoveBar(fraction: Double(transfer.moved) / Double(max(transfer.bytes, 1))) }
-            if !transfer.notes.isEmpty {
-                VStack(alignment: .leading, spacing: 4) { ForEach(transfer.notes, id: \.self) { Text($0) } }
-                    .type(14)
-                    .foregroundStyle(Color.text2)
-            }
+            Notes(notes: transfer.notes)
         }
-        .padding(.init(top: 14, leading: 16, bottom: 14, trailing: 14))
-        .surface()
-        .contentShape(.contextMenuPreview, .rect(cornerRadius: 20, style: .continuous))
-        .contextMenu {
-            if !transfer.isOpen {
-                Button("Remove from the list", menu: .close) { model.files.drop(transfer) }
-            }
-        }
-        .padding(.init(top: 8, leading: 16, bottom: 0, trailing: 16))
+        .padding(.init(top: 12, leading: 16, bottom: 12, trailing: 12))
     }
 
-    private var hasFailed: Bool { if case .failed = transfer.state { true } else { false } }
-
-    private func line(_ now: Date) -> String {
+    private var line: String {
         let device = model.device(transfer.device)
         let pc = model.name(device)
         let place = transfer.incoming ? "From \(pc)" : model.hasSeveral ? "To \(pc)" : "To \(PcPath.name(transfer.folder))"
         return switch transfer.state {
         case .waiting where device?.current != true: transfer.incoming ? "\(place), waiting for it" : "Waiting for \(pc)"
         case .waiting: "\(place), waiting its turn"
-        case .moving: "\(place), \(FileSize.part(transfer.moved, of: transfer.bytes))"
-        case .done where transfer.incoming: "\(place), \(Ago.phrase(since: transfer.atMs, now: now))"
-        case .done: "In \(PcPath.name(transfer.folder)) on \(pc)"
+        case .moving, .done: "\(place), \(FileSize.part(transfer.moved, of: transfer.bytes))"
         case .failed(let why): why
+        }
+    }
+}
+
+private struct DoneRow: View {
+    let transfer: Transfer
+    let open: () -> Void
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        Group {
+            if transfer.incoming {
+                Button(action: open) { row }.buttonStyle(SurfaceButton()).accessibilityHint("Opens it")
+            } else {
+                row
+            }
+        }
+        .contentShape(.contextMenuPreview, .rect(cornerRadius: 16, style: .continuous))
+        .contextMenu { Button("Remove from the list", menu: .close) { model.files.drop(transfer) } }
+    }
+
+    private var row: some View {
+        HStack(spacing: 13) {
+            Icon(transfer.incoming ? .download : .upload, size: 20).foregroundStyle(Color.text3)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(transfer.title).type(16).lineLimit(1).truncationMode(.middle)
+                Text(line).type(14).monospacedDigit().foregroundStyle(Color.text3).lineLimit(1).truncationMode(.middle)
+                Notes(notes: transfer.notes).padding(.top, transfer.notes.isEmpty ? 0 : 4)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            if transfer.incoming { Icon(.chevron, size: 17).foregroundStyle(Color.text3) }
+        }
+        .padding(.init(top: 9, leading: 16, bottom: 9, trailing: 14))
+        .frame(minHeight: 56)
+        .contentShape(.rect)
+    }
+
+    private var line: String {
+        let pc = model.name(model.device(transfer.device))
+        let place = transfer.incoming ? "From \(pc)" : "In \(PcPath.name(transfer.folder)) on \(pc)"
+        return "\(place), \(transfer.at.formatted(date: .omitted, time: .shortened))"
+    }
+}
+
+private struct Notes: View {
+    let notes: [String]
+
+    var body: some View {
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 4) { ForEach(notes, id: \.self) { Text($0) } }
+                .type(14)
+                .foregroundStyle(Color.text2)
         }
     }
 }

@@ -39,10 +39,16 @@ struct Gathering: Identifiable {
     private var chosenBefore = UserDefaults.standard.string(forKey: "filesFolder") {
         didSet { UserDefaults.standard.set(chosenBefore, forKey: "filesFolder") }
     }
-    /// The device whose row is open on the Files page.
-    var unfolded = UserDefaults.standard.string(forKey: "filesDevice") {
-        didSet { UserDefaults.standard.set(unfolded, forKey: "filesDevice") }
+    /// The folders the owner starred on each device.
+    private var starred = UserDefaults.standard.dictionary(forKey: "filesFavourites") as? [String: [String]] ?? [:] {
+        didSet { UserDefaults.standard.set(starred, forKey: "filesFavourites") }
     }
+    /// The device files were last sent to.
+    var sendsTo = UserDefaults.standard.string(forKey: "filesDevice") {
+        didSet { UserDefaults.standard.set(sendsTo, forKey: "filesDevice") }
+    }
+    /// The Send sheet is up.
+    var isSending = false
     private var lookedMs = UserDefaults.standard.object(forKey: "filesLooked") as? Int64 ?? 0
 
     @ObservationIgnored private let carry = Carry()
@@ -72,6 +78,23 @@ struct Gathering: Identifiable {
         if device == model.home.devices.first?.id { chosenBefore = nil }
         chosen[device] = folder
         tellShare()
+    }
+
+    var target: PairedDevice? { model.device(sendsTo) ?? model.home.devices.first }
+
+    func favourites(on device: String) -> [String] { starred[device] ?? [] }
+
+    func star(_ folder: String, on device: String) {
+        var folders = favourites(on: device)
+        if let at = folders.firstIndex(of: folder) { folders.remove(at: at) } else { folders.append(folder) }
+        starred[device] = folders
+        tellShare()
+    }
+
+    /// For a folder that the device no longer has.
+    func forget(_ folder: String, on device: String) {
+        if favourites(on: device).contains(folder) { star(folder, on: device) }
+        if self.folder(on: device) == folder { use(nil, on: device) }
     }
 
     func start(_ phone: Phone) {
@@ -126,6 +149,13 @@ struct Gathering: Identifiable {
         #endif
     }
 
+    func clearDone() {
+        model.phone?.clearTransfers()
+        #if DEBUG
+        if model.demo != nil { changed(transfers.filter { $0.state != .done }) }
+        #endif
+    }
+
     /// Unpaired. What came stays in the Files app, as it is the owner's.
     func forget() {
         for task in tasks.values { task.cancel() }
@@ -135,7 +165,9 @@ struct Gathering: Identifiable {
         notices = []
         chosen = [:]
         chosenBefore = nil
-        unfolded = nil
+        starred = [:]
+        sendsTo = nil
+        isSending = false
         landing = []
         carry.stop()
         Shares.forget()
@@ -290,7 +322,7 @@ struct Gathering: Identifiable {
             return Shares.setup = nil
         }
         let devices = model.home.devices.map {
-            Shares.Setup.Device(id: $0.id, name: $0.name, laptop: $0.laptop, folder: folder(on: $0.id))
+            Shares.Setup.Device(id: $0.id, name: $0.name, laptop: $0.laptop, folder: folder(on: $0.id), favourites: favourites(on: $0.id))
         }
         if devices == told { return }
         told = devices
@@ -417,6 +449,7 @@ struct Gathering: Identifiable {
     func folders(_ path: String?, on device: String) async throws -> PcFolders {
         #if DEBUG
         if var folders = model.demo?.folders {
+            if path == Self.demoGone { throw PhoneError.NotFound }
             folders.path = path ?? folders.path
             return folders
         }
@@ -428,7 +461,15 @@ struct Gathering: Identifiable {
     #if DEBUG
     private var isDemo: Bool { model.demo != nil }
 
-    func show(_ demo: Demo) { transfers = demo.transfers }
+    static let demoGone = #"D:\Old builds"#
+
+    func show(_ demo: Demo) {
+        transfers = demo.transfers
+        guard let first = demo.home.devices.first, starred.isEmpty else { return }
+        starred = [first.id: [#"C:\Users\Sam\Documents\Invoices"#, #"D:\Work\Screens"#, Self.demoGone]]
+    }
+
+    func demoPick(_ folder: String) { chosen = model.home.devices.first.map { [$0.id: folder] } ?? [:] }
     func showNothing() { transfers = [] }
     func show(_ transfer: Transfer) { transfers.append(transfer) }
 
@@ -452,7 +493,7 @@ struct Gathering: Identifiable {
 
     private func made(_ names: [String], bytes: UInt64, incoming: Bool, on device: String? = nil, in folder: String? = nil) -> Transfer {
         Transfer(
-            id: UUID().uuidString, device: device ?? model.home.devices.first?.id ?? "", incoming: incoming, first: names.first ?? "", count: UInt32(names.count), bytes: bytes,
+            id: UUID().uuidString, device: device ?? model.home.devices.first?.id ?? "", incoming: incoming, first: names.first ?? "", names: names, count: UInt32(names.count), bytes: bytes,
             moved: bytes, atMs: Int64(Date().timeIntervalSince1970 * 1000), folder: folder, state: .done,
             files: incoming ? names : [], notes: [], fresh: incoming)
     }

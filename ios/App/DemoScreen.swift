@@ -8,7 +8,7 @@ enum DemoScreen: String {
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
     case turns, thinking, compacting, rewound, rewind, videos
     case nonotify, nonotifydevices
-    case laptopoff, files, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
+    case laptopoff, files, send, sendgone, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
 
@@ -24,7 +24,7 @@ enum DemoScreen: String {
         case .rewind: "turns"
         case .videos: "quiet"
         case .folded: "turns"
-        case .sheet, .browser, .terminal, .changes, .diff, .new, .issues, .files, .nofiles, .folders, .landed: "working"
+        case .sheet, .browser, .terminal, .changes, .diff, .new, .issues, .files, .send, .sendgone, .nofiles, .folders, .landed: "working"
         case .home, .waits, .devices, .pair, .joined, .card, .chats, .share, .sharecopying, .shareunpaired: "needs_you"
         }
         if [.pair, .joined, .share, .sharecopying, .shareunpaired].contains(self) { return }
@@ -40,7 +40,11 @@ enum DemoScreen: String {
             }
             return
         }
-        let demo = demo(scene: scene)
+        var demo = demo(scene: scene)
+        if [.files, .send, .sendgone].contains(self), var third = demo.home.devices.first {
+            (third.id, third.name) = ("demo-mac", "Mac mini")
+            demo.home.devices.append(third)
+        }
         model.show(demo, cards: self == .card)
         let thread = demo.chat.threadId
         switch self {
@@ -64,9 +68,12 @@ enum DemoScreen: String {
             model.path = [.ask(thread: thread, item: item ?? "")]
         case .devices, .nonotifydevices: model.go(to: .devices)
         case .new, .issues: model.path = [.newSession]
-        case .files, .filesaway, .filesoff, .folders:
+        case .files, .filesaway: model.go(to: .files)
+        case .send, .sendgone, .filesoff, .folders:
             model.go(to: .files)
-            if self == .filesoff { model.files.unfolded = demo.home.devices.last?.id }
+            if self == .sendgone { model.files.demoPick(Files.demoGone) }
+            if self == .filesoff { model.files.sendsTo = demo.home.devices.last?.id }
+            model.files.isSending = true
         case .landed:
             model.go(to: .files)
             model.files.showLanded()
@@ -81,7 +88,10 @@ enum DemoScreen: String {
     /// The share button's sheet, which the simulator has no other way to picture.
     var sharing: Sharing? {
         let made = Sharing(total: 4, photos: true, setup: .init(devices: [
-            .init(id: "pc", name: "Studio", laptop: false), .init(id: "laptop", name: "Travel laptop", laptop: true),
+            .init(
+                id: "pc", name: "Studio", laptop: false,
+                favourites: [#"C:\Users\Sam\Documents\Invoices"#, #"D:\Work\Screens"#]),
+            .init(id: "laptop", name: "Travel laptop", laptop: true), .init(id: "mac", name: "Mac mini", laptop: false),
         ]))
         switch self {
         case .share: (made.state, made.copied, made.unread) = (.ready, 4, 1)
