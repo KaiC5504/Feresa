@@ -75,7 +75,54 @@ const measured = (page: Page) =>
     };
   });
 
+/** Once nothing eases in any more. */
+const settled = (page: Page) =>
+  page.evaluate(async () => {
+    const passing = document.getAnimations().filter((it) => it.effect?.getComputedTiming().iterations !== Infinity);
+    await Promise.all(passing.map((it) => it.finished.catch(() => undefined)));
+  });
+
 describe("the Devices page", () => {
+  it("a device's box stays as it is while its projects are compared", async () => {
+    const page = await browser.newPage({ viewport: WINDOWS[0], deviceScaleFactor: 1.5 });
+    await page.goto(url);
+    await page.locator(".sidebar-row").first().waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.getByRole("button", { name: "Devices", exact: true }).click();
+    await page.evaluate(() => {
+      const fake = (window as unknown as Win).feresaFake;
+      const request = fake.request.bind(fake);
+      const held: (() => void)[] = [];
+      fake.request = async (method, params) => {
+        if (method === "device.local_files" || method === "device.default_branch") await new Promise<void>((done) => held.push(done));
+        // A branch that is behind on top of files to send opens a line of its own.
+        return request(method, method === "device.default_branch" ? { ...params!, project_id: "none" } : params);
+      };
+      Object.assign(window, { letGo: () => held.splice(0).forEach((go) => go()) });
+    });
+    const places = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll(".device-dialog, .send-row, .send-name, .send-rest")].map((it) => {
+          const { x, y, height } = it.getBoundingClientRect();
+          return [x, y, height].map((n) => Math.round(n * 10) / 10).join();
+        }),
+      );
+    await page.locator(".device-tile").nth(1).click();
+    await page.locator(".send-bar").first().waitFor();
+    await settled(page);
+    const waiting = await places();
+    await page.screenshot({ path: join(shots, "devices-box-comparing.png") });
+    expect(waiting.length).toBeGreaterThan(5);
+    await page.waitForFunction(() => {
+      (window as unknown as { letGo(): void }).letGo();
+      return document.querySelector(".send-bar") === null;
+    });
+    await settled(page);
+    await page.screenshot({ path: join(shots, "devices-box-compared.png") });
+    expect(await places()).toEqual(waiting);
+    await page.close();
+  });
+
   for (const viewport of WINDOWS) {
     it(`shows every device at once at ${viewport.width}x${viewport.height}, busy or not`, async () => {
       for (const scale of SCALES) {
@@ -111,7 +158,8 @@ describe("the Devices page", () => {
         for (const name of ["PC", "The laptop that travels along", "Old laptop"]) {
           await page.locator(".device-tile", { hasText: name }).first().click();
           await page.locator(".device-dialog").waitFor();
-          await page.waitForFunction(() => !document.querySelector(".send-rest")?.textContent?.startsWith("Comparing"));
+          await page.waitForFunction(() => !document.querySelector(".send-bar"));
+          await settled(page);
           await shot(`box-${name.split(" ").at(-1)!.toLowerCase()}`);
           expect((await measured(page)).over, `${name} at ${scale}`).toEqual([]);
           await page.keyboard.press("Escape");

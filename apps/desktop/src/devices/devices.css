@@ -305,16 +305,15 @@
   text-underline-offset: 3px;
 }
 
-/* Room for a project or two, so that the box hardly grows once they are compared. */
 .device-send {
   display: flex;
   flex-direction: column;
-  min-height: 176px;
+  interpolate-size: allow-keywords;
 }
 
 .send-rest {
   min-height: 19px;
-  margin: auto 0 6px;
+  margin: 0 0 6px 26px;
   padding-top: 10px;
 }
 
@@ -327,12 +326,45 @@
   min-height: 44px;
 }
 
-.send-row:has(.send-about) {
+/* As high as one that opens to its files, so that no row moves when its words arrive. */
+.send-row:has(.send-about, .send-bar) {
+  min-height: 61px;
   padding: 8px 0;
 }
 
 .send-row:has(+ .send-branch) {
+  min-height: 53px;
   padding-bottom: 0;
+}
+
+.send-row[data-quiet] .send-name {
+  color: var(--text-2);
+}
+
+/* Stands on the line the words will have. */
+.send-bar {
+  display: grid;
+  align-items: center;
+  height: calc(12.5px * var(--lh));
+}
+
+.send-bar i {
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+}
+
+.send-bar i::after {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent-text) 42%, transparent), transparent);
+  content: "";
+  animation: send-light 1.4s ease-in-out infinite;
+}
+
+.send-row[data-waited] :is(.send-about, .btn) {
+  animation: send-words 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .send-row ~ .send-row {
@@ -363,6 +395,11 @@
   padding-bottom: 10px;
   color: var(--text-3);
   font-size: 12.5px;
+}
+
+.send-branch[data-waited] {
+  overflow: hidden;
+  animation: send-line 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .send-branch + .send-branch {
@@ -426,9 +463,39 @@
   color: var(--del);
 }
 
+@keyframes send-light {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes send-words {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+
+@keyframes send-line {
+  from {
+    height: 0;
+    padding-bottom: 0;
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .send-open > .icon {
     transition: none;
+  }
+
+  .send-bar i::after,
+  .send-row[data-waited] :is(.send-about, .btn),
+  .send-branch[data-waited] {
+    animation: none;
   }
 }
 

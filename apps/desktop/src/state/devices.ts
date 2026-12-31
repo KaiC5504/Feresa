@@ -1,9 +1,11 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
 import { onEvent } from "../client/watch";
+import type { DefaultBranches } from "../protocol/DefaultBranches";
 import type { Devices } from "../protocol/Devices";
 import type { DeviceSendFilesParams } from "../protocol/DeviceSendFilesParams";
 import type { DeviceSendProjectParams } from "../protocol/DeviceSendProjectParams";
+import type { LocalFiles } from "../protocol/LocalFiles";
 import type { Methods } from "../protocol/methods";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
@@ -17,6 +19,12 @@ const GONE_ON_KEY = "feresa.moves.done";
 /** The first wait before asking for the moves again after a failure; it doubles up to the longest. */
 const AGAIN_MS = 1_000;
 const AGAIN_MOST_MS = 60_000;
+
+/** How a project stood on a device when it was last compared. */
+export interface Compared {
+  files: LocalFiles;
+  branches?: DefaultBranches;
+}
 
 export type Reach = "on" | "off" | "unpaired";
 
@@ -38,6 +46,7 @@ export function createDevices(conn: Connection) {
   const [goneOn, setGoneOn] = createSignal(readStored<Record<string, string>>(GONE_ON_KEY, {}));
   const journal = createJournal();
   const lastPart = new Map<string, number>();
+  const compared = new Map<string, Map<string, Compared>>();
   // The whole list travels each time, so one number tells whether an event came after a request.
   let heard = 0;
 
@@ -178,6 +187,12 @@ export function createDevices(conn: Connection) {
     /** Has other devices' commands run in this folder of this device. */
     setRunsFolder: (folder: string) => tell("device.set_runs_folder", { folder }),
     unpair: (deviceId: string) => tell("device.unpair", { device_id: deviceId }),
+    /** What the last look at each project found on the device, to show until the next one is through. */
+    lastCompared(deviceId: string) {
+      const known = compared.get(deviceId) ?? new Map<string, Compared>();
+      compared.set(deviceId, known);
+      return known;
+    },
     /** What git leaves out of a project here, against the same project there. */
     localFiles: (deviceId: string, projectId: string, pick?: string) =>
       conn.request("device.local_files", { device_id: deviceId, project_id: projectId, pick }),

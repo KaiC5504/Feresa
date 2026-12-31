@@ -10,6 +10,7 @@ use feresa_protocol::{
     Device, DeviceId, MissingProject, MoveCheck, Project, ProjectCheck, ProjectId, RpcError,
     RunningKind, RunningThing, Session, SessionId, SessionPlace, ThreadId,
 };
+use futures_util::future::join_all;
 
 use super::ignored;
 use super::plan::Target;
@@ -550,12 +551,11 @@ async fn alike<'a>(
     marks: &ProjectMarks,
     folder: Option<&str>,
 ) -> Result<Option<&'a Project>, String> {
-    let mut same = Vec::new();
-    for project in all.iter().filter(|it| is_usable(it)) {
-        if is_same(project, marks).await {
-            same.push(project);
-        }
-    }
+    let looks = all
+        .iter()
+        .filter(|it| is_usable(it))
+        .map(async |it| is_same(it, marks).await.then_some(it));
+    let same: Vec<_> = join_all(looks).await.into_iter().flatten().collect();
     if let [one] = same[..] {
         return Ok(Some(one));
     }
