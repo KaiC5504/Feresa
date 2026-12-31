@@ -1594,7 +1594,11 @@ async fn retry_sends_a_held_message_whose_start_failed() {
     freezing.await.unwrap().unwrap();
 
     let away = lab.dir.path().join("away");
-    std::fs::rename(&lab.folder, &away).unwrap();
+    // Windows refuses while the git that copies the files of a turn is still in it.
+    until("the folder can be renamed", || {
+        std::fs::rename(&lab.folder, &away).is_ok()
+    })
+    .await;
     lab.put(&running, SessionPlace::Here).await;
     let chat = client.open(&lab.thread).await;
     assert_eq!(chat.thread.status, ThreadStatus::Failed);
