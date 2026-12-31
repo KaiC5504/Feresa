@@ -6,17 +6,20 @@ import { skillsOf } from "../skills/skillsStore";
 import type { ThreadStore } from "./threadStore";
 
 /** A card in the chat the owner has not decided on. `itemId` is its place in the chat. */
-export type WaitingCard = { itemId: string; kind: "draft" | "skill"; id: string; title: string };
+export type WaitingCard = { itemId: string; kind: "approval" | "draft" | "skill"; id: string; title: string };
 
 /**
- * The drafts not posted and the skills not decided on in the whole chat, oldest first. The core names
- * those before the first message loaded; the rest are read from the chat itself.
+ * The drafts not posted, the skills not decided on and the steps that wait for the owner's OK out of
+ * sight, in the whole chat, oldest first. The core names those before the first message loaded; the rest
+ * are read from the chat itself.
  */
 export function createWaitingCards(
   store: ThreadStore,
   conn: Connection,
   /** Whether the chat went to another device, and what it drafted with it. */
   isAway: (threadId: string) => boolean,
+  /** Whether an agent's tab covers the chat. */
+  covered: () => boolean,
 ): Accessor<WaitingCard[]> {
   const drafts = draftsOf(conn);
   const skills = skillsOf(conn);
@@ -38,6 +41,18 @@ export function createWaitingCards(
     );
   });
 
+  /** The approvals at the end of the chat, which the owner has in front of them. */
+  const inSight = createMemo(() => {
+    const at = new Set<string>();
+    if (covered()) return at;
+    for (const id of store.ids().toReversed()) {
+      const { body } = store.item(id)();
+      if (body.type !== "approval") break;
+      if (body.state === "pending") at.add(id);
+    }
+    return at;
+  });
+
   const cardOf = ({ id: itemId, body }: Item): WaitingCard[] => {
     if (body.type === "issue_draft" && body.draft_id !== undefined) {
       const entry = drafts.entry(body.draft_id);
@@ -50,6 +65,8 @@ export function createWaitingCards(
       if (entry.state === "ready" && entry.value.state === "open")
         return [{ itemId, kind: "skill", id: body.skill_id, title: entry.value.name }];
     }
+    if (body.type === "approval" && body.state === "pending" && !inSight().has(itemId))
+      return [{ itemId, kind: "approval", id: itemId, title: body.title }];
     return [];
   };
 

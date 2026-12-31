@@ -61,6 +61,7 @@ pub(super) fn register(router: &mut Router) {
                         proposal_id: Some(id),
                         ..
                     } => chats::is_open(&ctx.core, id.clone()).await?,
+                    ItemBody::Approval(approval) => approval.state == Decision::Pending,
                     _ => false,
                 };
                 if waits {

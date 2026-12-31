@@ -63,7 +63,7 @@ export type ComposerStore = Pick<
   | "ids"
   | "thread"
   | "meta"
-  | "running"
+  | "inTurn"
   | "searchFiles"
   | "workdir"
   | "prewarm"
@@ -339,7 +339,7 @@ export function Composer(props: {
     if (event.key === "Escape") {
       if (trigger() !== undefined) setTrigger(undefined);
       else if (props.edit !== undefined) props.edit.onCancel();
-      else if (store.running()) void store.stop().catch(() => {});
+      else if (store.inTurn()) void store.stop().catch(() => {});
       else return;
     } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) send();
     else return;
@@ -546,7 +546,7 @@ export function Composer(props: {
               agentPick={props.agentPick}
               onModel={(model, effort) => void store.setModel(model, effort)}
             />
-            <Show when={store.running() && canSend() && props.edit === undefined}>
+            <Show when={store.inTurn() && canSend() && props.edit === undefined}>
               <button
                 type="button"
                 class="composer-round round composer-queue"
@@ -557,7 +557,7 @@ export function Composer(props: {
               </button>
             </Show>
             <Show
-              when={store.running() && props.edit === undefined}
+              when={store.inTurn() && props.edit === undefined}
               fallback={
                 <button
                   type="button"

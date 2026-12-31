@@ -109,7 +109,7 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
                     draft_id.take_if(|id| !drafts.iter().any(|draft| draft.id == *id));
                 }
             }
-            let cut_off = threads::UNDER_WAY.contains(&thread.status)
+            let cut_off = threads::in_a_turn(thread.status, &stored.items)
                 || (thread.status == ThreadStatus::Failed && threads::resumable(db, &thread.id)?);
             Ok(ThreadRecord {
                 seq: stored.seq,

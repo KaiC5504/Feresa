@@ -110,7 +110,7 @@ export function MessageList(props: {
     // Nothing a reader is scrolled up in folds away under them.
     const held = before === undefined || untrack(pinned) ? new Set<string>() : before.held;
     const shown = asked === undefined ? ids : ids.filter((id) => id !== asked);
-    return turnRows(store, shown, store.running(), {
+    return turnRows(store, shown, store.inTurn(), {
       stateOf: news.stateOf,
       held,
       lined: before?.marks ?? new Set<string>(),

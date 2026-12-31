@@ -553,7 +553,10 @@ impl ThreadTask {
             Vec::new()
         };
         self.agent_state_ended().await;
-        if !threads::UNDER_WAY.contains(&status) {
+        if !threads::in_a_turn(status, &self.state.items) {
+            if status != ThreadStatus::Failed {
+                self.set_status(ThreadStatus::Idle).await;
+            }
             let why = notices::why_cut_off(self.name(), cut);
             return self.tell_cut_off(&why, lost).await;
         }
@@ -1405,8 +1408,14 @@ impl ThreadTask {
         self.let_go();
         self.answer_context_waiting();
         self.set_idle(false);
-        self.remote_control_ended().await;
-        self.background_ended().await;
+        self.agent_state_ended().await;
+        let waits = matches!(
+            self.state.status,
+            ThreadStatus::NeedsApproval | ThreadStatus::NeedsAnswer
+        );
+        if waits && !self.busy() {
+            self.set_status(ThreadStatus::Idle).await;
+        }
     }
 
     /// Lets go of the agent, which ends once its input has. What it still says is read until it has
@@ -1995,6 +2004,7 @@ impl ThreadTask {
                 ItemBody::IssueDraft { .. }
                     | ItemBody::SkillCard { .. }
                     | ItemBody::ProjectCard { .. }
+                    | ItemBody::Approval(_)
             )
         };
         self.state.items.iter().filter(is_card).cloned().collect()
