@@ -147,8 +147,8 @@ struct Gathering: Identifiable {
 
     func videos(of message: String) -> Transfer? { transfers.first { $0.id == message && $0.chat != nil } }
 
-    /// A message's videos are on their way.
-    func moves(for thread: String) -> Bool { transfers.contains { $0.chat == thread && $0.state == .moving } }
+    /// A message's videos are on their way, also with the app off the screen.
+    func moves(for thread: String) -> Bool { carry.isOn && transfers.contains { $0.chat == thread && $0.state == .moving } }
 
     /// Nil when it could not be read.
     static func video(_ item: PhotosPickerItem) async -> Video? {

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{OnAnswer, Pc, TestPhone, soon, until, you};
-use feresa_phone::{NewFile, NewPicture, NewVideos, Phone, PhoneError, TakenBack, new_key};
+use feresa_phone::{
+    NewFile, NewPicture, NewVideos, Phone, PhoneError, TakenBack, TransferState, new_key,
+};
 use feresa_phone_protocol::{About, Event, MOST_PICTURE_BYTES, PICTURE_PART, Request};
 use tempfile::tempdir;
 
@@ -413,10 +415,20 @@ async fn a_video_outlasts_the_app_and_is_never_left_out_for_an_older_pc() {
     assert!(refused.contains("Update Feresa"), "{refused}");
     assert_eq!(sends(&pc), 0, "it went without its video");
     drop(phone);
+    // As when the app was ended with only the message saved as refused.
+    let list = dir.path().join("files.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    let over = &mut saved["kept"][0]["over"];
+    assert!(over["failed"].is_string(), "{over}");
+    *over = serde_json::Value::Null;
+    std::fs::write(&list, saved.to_string()).unwrap();
 
     let phone = TestPhone::new(dir.path(), &key);
     let waiting = phone.waiting_messages("chat".into());
     assert_eq!((waiting[0].videos, waiting[0].can_change), (1, true));
+    let state = &phone.transfers()[0].state;
+    assert!(matches!(state, TransferState::Failed { .. }), "{state:?}");
     let back = phone.take_back(waiting[0].send_id.clone()).unwrap();
     let video = &back.videos[0];
     assert_eq!(video.name, "a.mov");

@@ -8,11 +8,14 @@ struct Video: Identifiable {
     let id = UUID()
     let file: NewFile
     let still: Still
+    let image: UIImage?
 
     /// `kept` is the still of one that was in a message before.
     init(_ file: NewFile, still kept: Still? = nil) async {
         self.file = file
-        still = if let kept { kept } else { await Still.of(file) }
+        let still = if let kept { kept } else { await Still.of(file) }
+        self.still = still
+        image = still.jpeg.flatMap(UIImage.init)
     }
 
     func delete() { try? FileManager.default.removeItem(atPath: file.path) }

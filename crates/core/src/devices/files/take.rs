@@ -241,7 +241,7 @@ fn usable(you: &str, folder: PathBuf, data_dir: &Path) -> Result<PathBuf, String
 }
 
 /// The device that sends keeps these rules too, but what it says is not to be relied on.
-fn refused(batch: &Batch, folder: &Path) -> Option<String> {
+pub(crate) fn refused(batch: &Batch, folder: &Path) -> Option<String> {
     if batch.files.is_empty() || batch.files.len() > MOST {
         return Some("That is not a number of files that can go at once.".into());
     }

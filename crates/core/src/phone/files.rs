@@ -197,6 +197,10 @@ impl Files {
     }
 }
 
+pub(super) fn placing_key(phone: &str, batch_id: &str) -> String {
+    format!("{phone}/files/{batch_id}")
+}
+
 fn arriving_from(core: &Core, phone: &str) -> PathBuf {
     core.config.data_dir.join(ARRIVING).join(phone)
 }
@@ -413,16 +417,25 @@ pub(super) fn ask(
             .boxed()
         }
         Request::PlaceFiles { batch_id } => {
-            let key = format!("{phone}/files/{batch_id}");
+            let key = placing_key(&phone, &batch_id);
             let working = core.clone();
             let placing = async move { place(&working, &phone, batch_id).await };
             once(&core, key, placing).boxed()
         }
         Request::DropFiles { batch_id } => async move {
             let files = &core.phones.files;
-            if is_id(&batch_id) && files.let_go(&phone, &batch_id) {
-                let staging = arriving_from(&core, &phone).join(&batch_id);
-                let _ = tokio::fs::remove_dir_all(staging).await;
+            if is_id(&batch_id) {
+                if files.let_go(&phone, &batch_id) {
+                    let staging = arriving_from(&core, &phone).join(&batch_id);
+                    let _ = tokio::fs::remove_dir_all(staging).await;
+                } else {
+                    // Videos going into place can be deleted only once they are there.
+                    let key = placing_key(&phone, &batch_id);
+                    let placing = lock(&core.phones.doing).get(&key).cloned();
+                    if let Some(placing) = placing {
+                        placing.await;
+                    }
+                }
                 videos::let_go(&core, &batch_id).await;
             }
             let why = "It was stopped on the iPhone.".into();
@@ -538,6 +551,10 @@ async fn bring(
         files: coming,
     };
     if let Some(own) = into_own.clone() {
+        // Before a name is looked up: one from outside could lead anywhere.
+        if let Some(why) = batches::refused(&batch, &own) {
+            return Err(bad_request(why));
+        }
         let files = batch.files.clone();
         if blocking(move || are_there(&own, &files)).await? {
             let bytes = batch.files.iter().map(|file| file.bytes).collect();

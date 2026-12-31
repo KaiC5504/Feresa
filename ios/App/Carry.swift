@@ -10,6 +10,9 @@ final class Carry {
     /// iOS or the owner ended it, or iOS would not have it. Not asked for again before the app is next opened.
     private var over = false
 
+    /// iOS gives the app time in the background now.
+    var isOn: Bool { task != nil }
+
     func cameToFront() { over = false }
 
     func update(_ transfers: [Transfer], gathering: [Gathering]) {

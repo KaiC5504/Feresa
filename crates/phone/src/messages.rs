@@ -401,8 +401,11 @@ impl State {
         let Some(message) = self.messages.iter_mut().find(of_it) else {
             return;
         };
-        if message.saved.videos.is_empty() || message.saved.refused.is_some() {
+        if message.saved.videos.is_empty() {
             return;
+        }
+        if message.saved.refused.is_some() {
+            return self.videos_refused(send_id);
         }
         match self.files.over(send_id) {
             Some(None) => {}

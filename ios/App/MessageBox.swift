@@ -155,7 +155,7 @@ struct PhotoStrip: View {
                         .removable { model.written[key]?.photos.removeAll { $0.id == photo.id } }
                 }
                 ForEach(model.written[key]?.videos ?? []) { video in
-                    VideoTile(image: video.still.jpeg.flatMap(UIImage.init), length: video.still.length, side: 72)
+                    VideoTile(image: video.image, length: video.still.length, side: 72)
                         .removable {
                             model.written[key]?.videos.removeAll { $0.id == video.id }
                             video.delete()

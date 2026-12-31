@@ -176,6 +176,16 @@ async fn videos_in_place_outlast_the_core_and_stay_once_their_message_is_in() {
         let refused = link.fails(bring(send_id, thread_id)).await;
         assert_eq!(refused, Failure::Other);
     }
+    // Its size is right, so an answer other than this one would tell that it is there.
+    fs::write(lab.dir.path().join("videos.txt"), "12345").unwrap();
+    let outside = lab.dir.path().join("videos.txt").display().to_string();
+    for name in [&*outside, "../../../videos.txt", "..\\..\\..\\videos.txt"] {
+        let mut there = bring(SEND, &id);
+        if let Request::BringVideos { files, .. } = &mut there {
+            files[0].name = name.into();
+        }
+        assert_eq!(link.fails(there).await, Failure::Other, "{name}");
+    }
     let bytes = async |link: &mut super::lab::Link| match link.ask(bring(SEND, &id)).await {
         Reply::Held { bytes, .. } => bytes,
         other => panic!("{other:?}"),
