@@ -65,6 +65,7 @@ pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer 
         | Ask::Compare(_)
         | Ask::DefaultBranch { .. }
         | Ask::Folders { .. }
+        | Ask::CheckUp
         | Ask::Phones(_) => Answer::Refused("The other device cannot answer that.".into()),
     }
 }

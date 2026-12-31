@@ -9,7 +9,7 @@ import { withChats } from "./dev/chats";
 import { createFakeDisk } from "./dev/fakeDisk";
 import { createFakeScreens } from "./dev/fakeScreens";
 import { createFakeUpdates } from "./dev/fakeUpdates";
-import { fixtures, startPicks } from "./dev/fixtures";
+import { checkUps, fixtures, startPicks } from "./dev/fixtures";
 import type { Dial } from "./devices/hub";
 import { pick } from "./picker/request";
 import { restCaret } from "./shell/caret";
@@ -61,7 +61,7 @@ async function show(ends: (() => void)[]) {
   if (host === undefined) {
     const asked = new URLSearchParams(location.search);
     const afar = asked.has("afar");
-    const seed = { ...fixtures, ...startPicks, ...(afar ? besideAfar : {}) };
+    const seed = { ...fixtures, ...startPicks, checkUps, ...(afar ? besideAfar : {}) };
     const fake = createFakeConnection(asked.has("chats") ? withChats(seed) : seed);
     // The measured checks change what the fakes hold from the page, without mouse or keyboard.
     Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser, feresaUpdates: updates, feresaScreens: screens });

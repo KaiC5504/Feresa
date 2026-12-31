@@ -533,6 +533,65 @@ pub struct DeviceStopFilesParams {
     pub device_id: DeviceId,
 }
 
+/// What can be checked for whether it is ready for work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CheckedDevice {
+    Here,
+    Paired {
+        device_id: DeviceId,
+    },
+    /// The Mac that the simulators run on, over SSH.
+    Mac,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckUpState {
+    Fine,
+    Problem,
+    /// The check could not run, so nothing is known.
+    Unknown,
+}
+
+/// What one check of a device found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct CheckLine {
+    /// What was checked, such as "Git".
+    pub what: String,
+    pub state: CheckUpState,
+    /// Beside `what` when it is fine, and otherwise a sentence of its own.
+    pub says: String,
+    /// What to do about it, or why nothing is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo: Option<String>,
+    /// The command that puts it right, which follows `todo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct CheckUp {
+    pub checked_ms: i64,
+    pub lines: Vec<CheckLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct DeviceCheckUp {
+    pub of: CheckedDevice,
+    /// False when it is off, and `last` is then from before.
+    pub reached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<CheckUp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceCheckUpParams {
+    pub of: CheckedDevice,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct DeviceFoldersParams {
     pub device_id: DeviceId,

@@ -22,7 +22,7 @@ import { RemovePhone } from "../phone/RemovePhone";
 import type { PhoneStore } from "../phone/store";
 import { cannotNotify } from "../phone/trouble";
 import { createAsk } from "../state/ask";
-import { useSeconds } from "../state/clock";
+import { useNow, useSeconds } from "../state/clock";
 import type { DevicesState } from "../state/devices";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
@@ -31,7 +31,8 @@ import { Each, idOf } from "../ui/Each";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import { StatusMark } from "../ui/StatusMark";
-import { PairedDialog, PhoneDialog, ThisDeviceDialog } from "./DeviceDialog";
+import { checkWord, createCheckUps } from "./checkUps";
+import { MacDialog, PairedDialog, PhoneDialog, ThisDeviceDialog } from "./DeviceDialog";
 import { DeviceDrawing, type Drawing, drawingOf } from "./DeviceDrawing";
 import { DevicePoint } from "./DevicePoint";
 import { type Doing, doing, minutesLeft } from "./words";
@@ -39,6 +40,9 @@ import "./devices.css";
 
 /** `opened` for this device, which has no id while the link is closed. */
 const HERE = "here";
+
+/** `opened` for the Mac the simulators run on, and what its check goes by. */
+const MAC = "mac";
 
 /** Tiles in a row, so that they fill the page evenly. */
 const columnsFor = (tiles: number) => (tiles < 4 ? tiles : tiles === 4 ? 2 : tiles < 7 ? 3 : 4);
@@ -65,6 +69,9 @@ export function DevicesPage(props: {
   const [opened, setOpened] = createSignal<string>();
   onMount(() => page.focus({ preventScroll: true }));
   props.phone.list();
+  const checks = createCheckUps(props.state, () => props.devices);
+  const now = useNow();
+  const macOn = () => checks.of(MAC)?.reached === true;
 
   const phones = () => props.phone.status()?.phones ?? [];
   const phoneOn = (phone: { link: string }) => phone.link !== "away" && !props.phone.away();
@@ -72,11 +79,11 @@ export function DevicesPage(props: {
   const openedPhone = () => phones().find((phone) => phone.id === opened());
   // One that was unpaired must not open by itself when it is paired again.
   createEffect(() => {
-    if (opened() !== HERE && openedDevice() === undefined && openedPhone() === undefined) setOpened();
+    if (opened() !== HERE && opened() !== MAC && openedDevice() === undefined && openedPhone() === undefined) setOpened();
   });
   const close = () => setOpened();
   const alone = () => props.devices.devices.length === 0;
-  const tiles = () => 1 + props.devices.devices.length + Math.max(1, phones().length) + (alone() ? 1 : 0);
+  const tiles = () => 1 + props.devices.devices.length + Math.max(1, phones().length) + (checks.hasMac() ? 1 : 0) + (alone() ? 1 : 0);
 
   const pairing = () => {
     const now = props.devices.pairing;
@@ -180,7 +187,8 @@ export function DevicesPage(props: {
               name={props.devices.name}
               drawing={drawingOf(props.devices.kind, props.devices.name)}
               on
-              says="This device"
+              says={checkWord(checks.of(HERE), true) === undefined ? "This device" : undefined}
+              check={checkWord(checks.of(HERE), true)}
               onOpen={() => setOpened(HERE)}
             />
             <Each of={props.devices.devices} key={idOf}>
@@ -190,10 +198,20 @@ export function DevicesPage(props: {
                   drawing={drawingOf(device().kind, device().name)}
                   on={device().online}
                   doing={doing(device().online, device().files, device().update)}
+                  check={checkWord(checks.of(device().id), device().online, now())}
                   onOpen={() => setOpened(device().id)}
                 />
               )}
             </Each>
+            <Show when={checks.hasMac()}>
+              <Tile
+                name="Mac"
+                drawing="mac_mini"
+                on={macOn()}
+                check={checkWord(checks.of(MAC), macOn(), now())}
+                onOpen={() => setOpened(MAC)}
+              />
+            </Show>
             <Show
               when={phones().length > 0}
               fallback={
@@ -266,7 +284,19 @@ export function DevicesPage(props: {
         </Match>
       </Switch>
       <Show when={opened() === HERE}>
-        <ThisDeviceDialog devices={props.devices} state={props.state} canPick={props.canPick} onClose={close} />
+        <ThisDeviceDialog
+          devices={props.devices}
+          state={props.state}
+          canPick={props.canPick}
+          checked={checks.of(HERE)}
+          onCheck={() => void checks.check({ type: "here" })}
+          onClose={close}
+        />
+      </Show>
+      <Show when={opened() === MAC && checks.of(MAC)}>
+        {(checked) => (
+          <MacDialog on={macOn()} checked={checked()} onCheck={() => void checks.check({ type: "mac" })} onClose={close} />
+        )}
       </Show>
       <Show when={unpairing() === undefined && openedDevice()}>
         {(device) => (
@@ -275,6 +305,8 @@ export function DevicesPage(props: {
             projects={props.projects}
             state={props.state}
             canPick={props.canPick}
+            checked={checks.of(device().id)}
+            onCheck={() => void checks.checkPaired(device().id)}
             onUnpair={() => setUnpairing(device())}
             onClose={close}
           />
@@ -310,9 +342,21 @@ export function DevicesPage(props: {
   );
 }
 
-/** One device: its drawing, its name, and `says` or else whether it is on and what it is doing, or `warning`. */
-function Tile(props: { name: string; drawing: Drawing; on: boolean; says?: string; doing?: Doing; warning?: string; onOpen(): void }) {
-  const warning = () => (props.doing === undefined ? props.warning : undefined);
+/** One device: its drawing, its name, and `says` or else whether it is on and what it is doing, `warning`, or how its check went. */
+function Tile(props: {
+  name: string;
+  drawing: Drawing;
+  on: boolean;
+  says?: string;
+  doing?: Doing;
+  warning?: string;
+  check?: { text: string; warn?: boolean };
+  onOpen(): void;
+}) {
+  const warning = () => {
+    if (props.doing !== undefined) return undefined;
+    return props.warning ?? (props.check?.warn ? props.check.text : undefined);
+  };
   return (
     <button type="button" class="device-tile" data-off={props.on ? undefined : ""} onClick={() => props.onOpen()}>
       <DeviceDrawing drawing={props.drawing} on={props.on} />
@@ -322,7 +366,7 @@ function Tile(props: { name: string; drawing: Drawing; on: boolean; says?: strin
         </span>
         <span class="device-sub ui-row" data-failed={props.doing?.failed ? "" : undefined} data-warn={warning() && ""}>
           <Show when={props.says === undefined} fallback={props.says}>
-            <DevicePoint on={props.on} word={props.doing?.text ?? warning()} />
+            <DevicePoint on={props.on} word={props.doing?.text ?? warning() ?? props.check?.text} />
           </Show>
         </span>
         <span class="device-progress">

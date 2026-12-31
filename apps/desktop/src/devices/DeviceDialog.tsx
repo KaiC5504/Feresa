@@ -15,6 +15,8 @@ import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
+import { CheckList } from "./CheckList";
+import type { Checked } from "./checkUps";
 import { DeviceDrawing, type Drawing, drawingOf } from "./DeviceDrawing";
 import { DevicePoint } from "./DevicePoint";
 import { FilesLine, SendFiles, SentBar } from "./SendFiles";
@@ -120,7 +122,35 @@ function DeviceBox(props: {
   );
 }
 
-export function ThisDeviceDialog(props: { devices: Devices; state: DevicesState; canPick: boolean; onClose(): void }) {
+/** What a box needs of its device's check. */
+interface Checks {
+  checked?: Checked;
+  onCheck(): void;
+}
+
+const CheckAgain = (props: Checks) => (
+  <Button kind="ghost" size="sm" disabled={props.checked?.busy !== false} onClick={() => props.onCheck()}>
+    {props.checked?.busy === false ? "Check again" : "Checking"}
+  </Button>
+);
+
+/** The Mac of the simulators, which no Feresa runs on. */
+export function MacDialog(props: Checks & { checked: Checked; on: boolean; onClose(): void }) {
+  return (
+    <DeviceBox
+      name="Mac"
+      drawing="mac_mini"
+      on={props.on}
+      sub={<DevicePoint on={props.on} more=" · over SSH" />}
+      actions={<CheckAgain checked={props.checked} onCheck={props.onCheck} />}
+      onClose={props.onClose}
+    >
+      <CheckList checked={props.checked} on={props.on} />
+    </DeviceBox>
+  );
+}
+
+export function ThisDeviceDialog(props: Checks & { devices: Devices; state: DevicesState; canPick: boolean; onClose(): void }) {
   return (
     <DeviceBox
       name={props.devices.name}
@@ -129,8 +159,10 @@ export function ThisDeviceDialog(props: { devices: Devices; state: DevicesState;
       sub="This device"
       builtMs={props.devices.built_ms}
       onRename={(name) => props.state.rename(undefined, name)}
+      actions={<CheckAgain checked={props.checked} onCheck={props.onCheck} />}
       onClose={props.onClose}
     >
+      <Show when={props.checked}>{(checked) => <CheckList checked={checked()} on />}</Show>
       <Show when={props.devices.devices.length > 0 && props.devices.runs_folder}>
         {(folder) => <RunsFolder folder={folder()} canPick={props.canPick} onPick={props.state.setRunsFolder} />}
       </Show>
@@ -138,7 +170,7 @@ export function ThisDeviceDialog(props: { devices: Devices; state: DevicesState;
   );
 }
 
-export function PairedDialog(props: {
+export function PairedDialog(props: Checks & {
   device: Device;
   projects: Project[];
   state: DevicesState;
@@ -156,12 +188,18 @@ export function PairedDialog(props: {
       builtMs={props.device.built_ms}
       onRename={(name) => props.state.rename(id(), name)}
       actions={
-        <Button kind="ghost" size="sm" label={`Unpair ${props.device.name}`} onClick={() => props.onUnpair()}>
-          Unpair
-        </Button>
+        <>
+          <Button kind="ghost" size="sm" label={`Unpair ${props.device.name}`} onClick={() => props.onUnpair()}>
+            Unpair
+          </Button>
+          <Show when={props.device.online}>
+            <CheckAgain checked={props.checked} onCheck={props.onCheck} />
+          </Show>
+        </>
       }
       onClose={props.onClose}
     >
+      <Show when={props.checked}>{(checked) => <CheckList checked={checked()} on={props.device.online} />}</Show>
       <Show when={props.device.update}>{(update) => <UpdateLine update={update()} />}</Show>
       <Show when={props.device.files}>
         {(files) => <FilesLine files={files()} name={props.device.name} onStop={() => props.state.stopFiles(id())} />}

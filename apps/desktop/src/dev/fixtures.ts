@@ -1,4 +1,6 @@
 import { localIssues, onGithub } from "./issueFixtures";
+import type { CheckLine } from "../protocol/CheckLine";
+import type { DeviceCheckUp } from "../protocol/DeviceCheckUp";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { Load } from "../protocol/Load";
@@ -278,6 +280,69 @@ const load: Load = {
   cpu_high: false,
   ram_high: false,
 };
+
+const fine = (what: string, says: string): CheckLine => ({ what, state: "fine", says });
+
+/** A PC that is ready, a laptop that is not, one that is off, and the Mac. */
+export const checkUps: DeviceCheckUp[] = [
+  {
+    of: { type: "here" },
+    reached: true,
+    last: {
+      checked_ms: Date.now(),
+      lines: [
+        fine("Claude Code", "2.1.355, signed in"),
+        fine("GitHub CLI", "Signed in"),
+        fine("Git", "2.49.0"),
+        fine("Rust", "1.100.1"),
+        fine("Disk", "178 GB free on C:, 305 GB free on D:"),
+        fine("Sleep", "Never while plugged in"),
+        fine("Feresa", "Newest, reaches Laptop"),
+      ],
+    },
+  },
+  {
+    of: { type: "paired", device_id: "5f0c".repeat(16) },
+    reached: true,
+    last: {
+      checked_ms: Date.now(),
+      lines: [
+        fine("Claude Code", "2.1.355, signed in"),
+        { what: "GitHub CLI", state: "problem", says: "GitHub CLI is signed out", todo: "Sign in with", command: "gh auth login" },
+        fine("Git", "2.49.0"),
+        {
+          what: "Rust",
+          state: "problem",
+          says: "Rust 1.92.0 is too old",
+          todo: "Lockbox needs 1.96. Update it with",
+          command: "rustup update",
+        },
+        { what: "Python", state: "unknown", says: "Python could not be checked", todo: "It took too long to answer." },
+        {
+          what: "Disk C:",
+          state: "problem",
+          says: "Only 9 GB free on C:",
+          todo: "Free up some space. Under 12 GB, it takes no commands from other devices.",
+        },
+        fine("Sleep", "Kept awake by Feresa while plugged in"),
+        fine("Feresa", "Newest, reached from here"),
+      ],
+    },
+  },
+  {
+    of: { type: "paired", device_id: "a91e".repeat(16) },
+    reached: false,
+    last: { checked_ms: Date.now() - 86_400_000, lines: [fine("Git", "2.49.0"), fine("Disk", "210 GB free on C:")] },
+  },
+  {
+    of: { type: "mac" },
+    reached: true,
+    last: {
+      checked_ms: Date.now(),
+      lines: [fine("Xcode", "27.2"), fine("Git", "2.54.0"), fine("Builds", "Set up"), fine("Disk", "194 GB free"), fine("Sleep", "Kept awake while it works")],
+    },
+  },
+];
 
 /** What the start settings of a project can pick from. */
 export const startPicks = {
