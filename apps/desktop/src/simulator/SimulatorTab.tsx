@@ -53,7 +53,7 @@ export function SimulatorTab(props: Props) {
           <PickSimulator
             {...props}
             onPick={(one) => {
-              props.simulators.choose(props.sessionId, one);
+              props.simulators.choose(props.sessionId, one, true);
               setPicking(false);
             }}
           />
@@ -76,9 +76,10 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
       <div class="sim-pick-column">
         <Show when={simulators.endedOf(props.sessionId)}>
           {(why) => (
-            <p class="sim-ended" role="status">
-              {why()}
-            </p>
+            <div class="sim-ended in-row">
+              <p role="status">{why()}</p>
+              <Show when={simulators.lastOf(props.sessionId)}>{(one) => <Button onClick={() => props.onPick(one())}>Start again</Button>}</Show>
+            </div>
           )}
         </Show>
         <Show when={cards().length > 0}>

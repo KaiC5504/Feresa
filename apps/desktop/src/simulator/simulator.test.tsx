@@ -99,6 +99,7 @@ function createFake() {
     list: vi.fn(async () => mac),
     show: vi.fn(async () => {}),
     rest: vi.fn(async () => {}),
+    finish: vi.fn(async () => {}),
     leave: vi.fn(async () => {}),
     shut: vi.fn(async () => {}),
     order: vi.fn(async () => {}),
@@ -151,11 +152,15 @@ describe("the Simulator tab", () => {
   });
 
   it("says_why_it_ended_and_offers_the_simulators_again", async () => {
-    const { tell } = open();
+    const { tell, shell, simulators } = open();
     (await screen.findByRole("button", { name: /Feresa iPhone/ })).click();
     tell({ udid: "B", state: "off", why: "The Mac went out of reach." });
     expect((await screen.findByRole("status")).textContent).toBe("Feresa iPhone is off. The Mac went out of reach.");
     await screen.findByRole("button", { name: /iPhone 18 Pro/ });
+    shell.show.mockClear();
+    screen.getByRole("button", { name: "Start again" }).click();
+    await waitFor(() => expect(shell.show).toHaveBeenCalledWith("B", false));
+    expect(simulators.isPicked("B")).toBe(true);
   });
 
   it("closing_the_last_tab_that_shows_one_leaves_it", async () => {

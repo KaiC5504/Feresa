@@ -90,6 +90,7 @@ function createShellSimulators(bridge: Bridge): SimulatorShell {
     rest: (udid, claude) => command("simulator_rest", { udid, claude }),
     watch: (ports) => command("simulator_watch", { ports }),
     copy: (udid, text) => command("simulator_copy", { udid, text }),
+    finish: (udid, isFinished) => command("simulator_finish", { udid, isFinished }),
     leave: (udid) => command("simulator_leave", { udid }),
     shut: (udid) => command("simulator_shut", { udid }),
     order: (udid, order) => command("simulator_order", { udid, order }),

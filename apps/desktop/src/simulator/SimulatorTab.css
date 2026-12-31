@@ -124,7 +124,10 @@
 }
 
 .sim-ended {
-  padding: 10px 14px;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 6px 8px 6px 14px;
   border-radius: var(--r-row);
   background: var(--tone);
   color: var(--text-2);
