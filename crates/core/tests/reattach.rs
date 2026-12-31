@@ -763,7 +763,9 @@ async fn reattach_does_not_bring_back_the_commands_listed_long_ago() {
 async fn reattach_during_compaction_keeps_its_card() {
     let (lab, first, mut a) = Lab::new().await;
     let mut chat = a.open(&lab.thread).await;
-    a.send(&lab.thread, "compact slowly").await;
+    let end = lab.folders.path().join("end");
+    a.send(&lab.thread, &format!("compact until {}", end.display()))
+        .await;
     a.until(&mut chat, |s| s.meta.compacting.is_some()).await;
     let started = chat.meta.compacting.as_ref().unwrap().started_ms;
     lab.hand_over(first).await;
@@ -777,6 +779,7 @@ async fn reattach_during_compaction_keeps_its_card() {
         .clone()
         .expect("the compaction card stays");
     assert_eq!(compacting.started_ms, started);
+    std::fs::write(&end, "").unwrap();
     b.until(&mut chat, |s| {
         s.meta.compacting.is_none() && !notices(s, NoticeKind::Compaction).is_empty()
     })
