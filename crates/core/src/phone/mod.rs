@@ -28,6 +28,7 @@ mod terminals;
 mod tests;
 mod trouble;
 mod turn_back;
+pub(crate) mod videos;
 mod waits;
 mod web;
 

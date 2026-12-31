@@ -222,7 +222,13 @@ impl Phone {
 
     /// Takes a message that `can_change` out of the chat, to be written anew.
     pub fn take_back(&self, send_id: String) -> Option<TakenBack> {
-        let back = |device: Arc<Device>| device.shared.with(|state| state.take_back(&send_id));
+        let back = |device: Arc<Device>| {
+            // Held so that the saver does not take the videos for left ones.
+            let _disk = lock(&device.shared.disk);
+            let mut back = device.shared.with(|state| state.take_back(&send_id))?;
+            files::hand_back(&device.shared.dir, &send_id, &mut back.videos);
+            Some(back)
+        };
         safely(|| self.all.every().into_iter().find_map(back)).flatten()
     }
 

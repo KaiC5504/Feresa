@@ -104,17 +104,17 @@ async fn every_device_is_reached_by_itself_and_home_is_one_list() {
     soon(phone.open_chat(THERE.into())).await.unwrap();
     assert_eq!(phone.row_texts(THERE), ["from the laptop"]);
     assert_eq!(phone.device_of(THERE.into()).unwrap().name, "Laptop");
-    soon(phone.send(THERE.into(), "there".into(), Vec::new(), 10_000))
+    soon(phone.send(THERE.into(), "there".into(), Vec::new(), None, 10_000))
         .await
         .unwrap();
-    soon(phone.send(HERE.into(), "here".into(), Vec::new(), 10_000))
+    soon(phone.send(HERE.into(), "here".into(), Vec::new(), None, 10_000))
         .await
         .unwrap();
     assert_eq!(
         (sent_to(&pc), sent_to(&laptop)),
         (vec!["here".to_owned()], vec!["there".to_owned()])
     );
-    soon(phone.start(on_that(&laptop), "begin".into(), Vec::new()))
+    soon(phone.start(on_that(&laptop), "begin".into(), Vec::new(), None))
         .await
         .unwrap();
     until("the laptop starts it", || laptop.said().starts.len() == 1).await;
@@ -127,7 +127,7 @@ async fn why_a_session_did_not_start_names_its_device() {
     let (phone, _pc, laptop) = with_both(dir.path(), &new_key()).await;
     laptop.said().on_send = OnAnswer::Refuse;
     let picks = on_that(&laptop);
-    let thread_id = soon(phone.start(picks, "begin".into(), Vec::new()))
+    let thread_id = soon(phone.start(picks, "begin".into(), Vec::new(), None))
         .await
         .unwrap();
     let refused = || phone.waiting_messages(thread_id.clone())[0].refused.clone();
@@ -151,7 +151,7 @@ async fn a_message_for_a_device_that_is_off_waits_for_that_one() {
         devices[0].current && devices[1].link == LinkState::Away
     })
     .await;
-    let sent = phone.send(THERE.into(), "later".into(), Vec::new(), 100);
+    let sent = phone.send(THERE.into(), "later".into(), Vec::new(), None, 100);
     let error = soon(sent).await.unwrap_err();
     let device = Some("Laptop".to_owned());
     assert_eq!(error, PhoneError::OutOfReach { device });

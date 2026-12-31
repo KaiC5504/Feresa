@@ -10,6 +10,9 @@ final class Carry {
     /// iOS or the owner ended it, or iOS would not have it. Not asked for again before the app is next opened.
     private var over = false
 
+    /// iOS gives the app time in the background now.
+    var isOn: Bool { task != nil }
+
     func cameToFront() { over = false }
 
     func update(_ transfers: [Transfer], gathering: [Gathering]) {
@@ -68,6 +71,10 @@ final class Carry {
         guard task?.identifier == id else { return }
         over = true
         end(success: false, why: "ended by iOS or on its card")
+        guard !Model.shared.isInFront else { return }
+        for chat in Set(Model.shared.files.transfers.filter(\.isOpen).compactMap(\.chat)) {
+            Task { await Model.shared.noteStopped(chat) }
+        }
     }
 
     private func end(success: Bool, why: String) {

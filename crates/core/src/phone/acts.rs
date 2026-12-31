@@ -11,16 +11,16 @@ use feresa_phone_protocol::{
     MOST_PICTURE_BYTES, MOST_PICTURES, PICTURE_PART, Reply, Request, SentPicture,
 };
 use feresa_protocol::{
-    ChangesDiff, ChangesDiffParams, ChangesList, ChangesListParams, Empty, FileChange, FileDiff,
-    ImageInput, ItemId, LineKind, Method, RpcError, ThreadId, ThreadRetry, ThreadRetryParams,
-    ThreadSendNow, ThreadSendNowParams, ThreadSetMode, ThreadSetModeParams, ThreadSetModel,
-    ThreadSetModelParams, ThreadStop, ThreadStopParams,
+    ChangesDiff, ChangesDiffParams, ChangesList, ChangesListParams, Empty, FileAttachment,
+    FileChange, FileDiff, ImageInput, ItemId, LineKind, Method, RpcError, ThreadId, ThreadRetry,
+    ThreadRetryParams, ThreadSendNow, ThreadSendNowParams, ThreadSetMode, ThreadSetModeParams,
+    ThreadSetModel, ThreadSetModelParams, ThreadStop, ThreadStopParams,
 };
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, ready};
 
 use super::answers::refused;
-use super::starts;
+use super::{starts, videos};
 use crate::Core;
 use crate::events::Conn;
 use crate::handlers::images;
@@ -72,9 +72,11 @@ impl Pictures {
         send_id: &str,
         text: &str,
         sent: &[SentPicture],
+        videos: &[String],
     ) -> Result<Vec<ImageInput>, RpcError> {
         let images = self.take(sent)?;
-        if !is_id(send_id) || (text.trim().is_empty() && images.is_empty()) {
+        let is_empty = text.trim().is_empty() && images.is_empty() && videos.is_empty();
+        if !is_id(send_id) || is_empty {
             return Err(bad_request("That message says nothing."));
         }
         Ok(images)
@@ -103,13 +105,23 @@ pub(super) fn send(
     thread_id: String,
     text: String,
     sent: &[SentPicture],
+    videos: Vec<String>,
 ) -> BoxFuture<'static, Reply> {
-    let images = match pictures.of_message(&send_id, &text, sent) {
+    let images = match pictures.of_message(&send_id, &text, sent, &videos) {
         Ok(images) => images,
         Err(err) => return ready(refused(err)).boxed(),
     };
-    let sending = put_message(core, ThreadId(thread_id), send_id, text, images);
-    replied(async move { sending.await.map(|()| Reply::Sent {}) })
+    let thread_id = ThreadId(thread_id);
+    if videos.is_empty() {
+        let sending = put_message(core, thread_id, send_id, text, images, Vec::new());
+        return replied(async move { sending.await.map(|()| Reply::Sent {}) });
+    }
+    let core = core.clone();
+    replied(async move {
+        let files = videos::of_message(&core, &thread_id, &send_id, videos).await?;
+        put_message(&core, thread_id, send_id, text, images, files).await?;
+        Ok(Reply::Sent {})
+    })
 }
 
 /// Puts the message in the chat unless it is there already. On its way when this returns.
@@ -119,7 +131,9 @@ pub(super) fn put_message(
     send_id: String,
     text: String,
     images: Vec<ImageInput>,
+    files: Vec<FileAttachment>,
 ) -> impl Future<Output = Result<(), RpcError>> + Send + use<> {
+    let text = videos::with_references(text, &files);
     let sending = core
         .threads
         .ask(core, &thread_id, move |reply| Command::Send {
@@ -127,7 +141,7 @@ pub(super) fn put_message(
             text: text.clone(),
             images: images.clone(),
             mentions: Vec::new(),
-            attachments: Vec::new(),
+            attachments: files.clone(),
             reply,
         });
     async move { sending.await.map(drop) }

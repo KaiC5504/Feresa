@@ -7,7 +7,8 @@ import UIKit
 struct Written {
     var text = ""
     var photos: [Photo] = []
-    var isEmpty: Bool { photos.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var videos: [Video] = []
+    var isEmpty: Bool { photos.isEmpty && videos.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 struct Photo: Identifiable {
@@ -43,7 +44,8 @@ struct Photo: Identifiable {
     static let most = 10
 
     /// Whether another can join what is written.
-    static func fit(_ written: Written, loading: Int) -> Bool { written.photos.count + loading < most }
+    static func fit(_ written: Written, loading: Int) -> Bool { room(written, loading: loading) > 0 }
+    static func room(_ written: Written, loading: Int) -> Int { most - written.photos.count - written.videos.count - loading }
 }
 
 /// A picture in a chat, by where it is.
@@ -64,6 +66,14 @@ private extension Row {
 }
 
 extension Model {
+    /// Its stills are kept by the message's id, which is made here for that.
+    func videos(of written: Written) -> NewVideos? {
+        guard !written.videos.isEmpty else { return nil }
+        let id = UUID().uuidString.lowercased()
+        Stills.keep(written.videos, for: id)
+        return NewVideos(sendId: id, files: written.videos.map(\.file))
+    }
+
     /// Out of the box and into the chat at once; the library brings it to the PC, once, however long that takes.
     func send(_ thread: String) {
         guard let phone, let mine = written[thread], !mine.isEmpty else { return }
@@ -76,10 +86,11 @@ extension Model {
             defer { UIApplication.shared.endBackgroundTask(time) }
             do {
                 try await phone.send(
-                    threadId: thread, text: mine.text, pictures: mine.photos.map(\.picture), withinMs: 25_000)
+                    threadId: thread, text: mine.text, pictures: mine.photos.map(\.picture), videos: videos(of: mine),
+                    withinMs: 25_000)
                 feel()
             } catch PhoneError.OutOfReach {
-                if !isInFront {
+                if !isInFront, !files.moves(for: thread) {
                     await noteWaiting(thread)
                 }
             } catch {
@@ -100,7 +111,7 @@ extension Model {
         let time = UIApplication.shared.beginBackgroundTask()
         defer { UIApplication.shared.endBackgroundTask(time) }
         if await phone.deliver(withinMs: 25_000) { return true }
-        if !isInFront, let left = phone.home().waiting.first(where: { $0.refused == nil }) {
+        if !isInFront, let left = phone.home().waiting.first(where: { $0.refused == nil && !files.moves(for: $0.threadId) }) {
             await noteWaiting(left.threadId)
         }
         return false
@@ -110,6 +121,14 @@ extension Model {
         await note(
             "Your message still waits for \(pc(of: thread))",
             "It is kept on your iPhone and goes when \(pc(of: thread)) is back.",
+            thread: thread, item: thread, final: false)
+    }
+
+    /// iOS ended the time a video had to go in the background.
+    func noteStopped(_ thread: String) async {
+        await note(
+            "Your video is not all on \(pc(of: thread)) yet",
+            "It goes on where it was, with its message, when you next open Feresa.",
             thread: thread, item: thread, final: false)
     }
 
@@ -123,14 +142,27 @@ extension Model {
     /// written there by now.
     func takeBack(_ message: WaitingMessage, in thread: String) {
         guard let back = phone?.takeBack(sendId: message.sendId) else { return readWaiting(thread) }
+        guard !back.videos.isEmpty else { return putBack(back, of: message, videos: [], in: thread) }
+        Task {
+            var videos: [Video] = []
+            for (at, file) in back.videos.enumerated() {
+                videos.append(await Video(file, still: Stills.of(message.sendId, at).still))
+            }
+            putBack(back, of: message, videos: videos, in: thread)
+        }
+    }
+
+    private func putBack(_ back: TakenBack, of message: WaitingMessage, videos: [Video], in thread: String) {
         let box = back.picks == nil ? thread : Self.newSession
         var mine = written[box] ?? Written()
         mine.text = mine.text.isEmpty ? back.text : back.text + "\n" + mine.text
         mine.photos = back.pictures.compactMap(Photo.init) + mine.photos
+        mine.videos = videos + mine.videos
         if back.picks != nil, let more = written.removeValue(forKey: thread), !more.isEmpty {
             // Written in the chat that now never comes to be.
             mine.text += (more.text.isEmpty ? "" : "\n") + more.text
             mine.photos += more.photos
+            mine.videos += more.videos
         }
         written[box] = mine
         readWaiting(thread)
@@ -142,7 +174,9 @@ extension Model {
     }
 
     func discard(_ message: WaitingMessage, in thread: String) {
-        let gone = phone?.takeBack(sendId: message.sendId) != nil
+        let back = phone?.takeBack(sendId: message.sendId)
+        for video in back?.videos ?? [] { try? FileManager.default.removeItem(atPath: video.path) }
+        let gone = back != nil
         readWaiting(thread)
         // Without its first message there is no chat.
         if gone, message.starts {

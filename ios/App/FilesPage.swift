@@ -62,7 +62,7 @@ struct FilesPage: View {
                         files: { (to, pickingFiles) = (device.id, true) }, folder: { pickingFolder = device })
                 }
                 if !files.notices.isEmpty { notices.transition(.scale(scale: 0.9).combined(with: .opacity)) }
-                if files.transfers.isEmpty, files.gathering.isEmpty {
+                if files.listed.isEmpty, files.gathering.isEmpty {
                     nothing
                 } else {
                     SectionTitle(text: "Sent and received")
@@ -70,7 +70,7 @@ struct FilesPage: View {
                     ForEach(files.gathering) { one in
                         GatheringCard(gathering: one).transition(.scale(scale: 0.9).combined(with: .opacity))
                     }
-                    ForEach(files.transfers, id: \.id) { transfer in
+                    ForEach(files.listed, id: \.id) { transfer in
                         TransferCard(transfer: transfer) { open(transfer) }
                             .transition(.scale(scale: 0.9).combined(with: .opacity))
                     }

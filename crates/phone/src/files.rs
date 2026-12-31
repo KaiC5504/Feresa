@@ -34,6 +34,8 @@ const FAR_AT_ONCE: usize = 1;
 const SOON: Duration = Duration::from_secs(1);
 /// What iOS and Windows both take in one name.
 const LONGEST_NAME: usize = 200;
+/// The app's own for files it has yet to hand over, which it empties when it starts.
+const BACK: &str = "outgoing";
 const UNREADABLE: &str = "They could not be read on your iPhone any more.";
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +58,10 @@ pub struct Kept {
     pub notes: Vec<String>,
     #[serde(default)]
     pub fresh: bool,
+    /// They are the videos of the message in this chat whose `send_id` is the `id`, and stay on
+    /// the phone until the PC has the message too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
     #[serde(skip)]
     moved: u64,
     #[serde(skip)]
@@ -107,6 +113,7 @@ impl Kept {
             at_ms: self.at_ms,
             folder: self.folder.clone(),
             state: match &self.over {
+                Some(Over::Done) if self.chat.is_some() => TransferState::Moving,
                 Some(Over::Done) => TransferState::Done,
                 Some(Over::Failed(why)) => TransferState::Failed { why: why.clone() },
                 None if self.moving => TransferState::Moving,
@@ -118,6 +125,7 @@ impl Kept {
             },
             notes: self.notes.clone(),
             fresh: self.fresh,
+            chat: self.chat.clone(),
         }
     }
 }
@@ -183,6 +191,12 @@ impl Files {
         self.saved.kept.iter_mut().find(|kept| kept.id == id)
     }
 
+    /// How a transfer ended, if it has; `None` when there is none.
+    pub fn over(&self, id: &str) -> Option<Option<Over>> {
+        let kept = self.saved.kept.iter().find(|kept| kept.id == id)?;
+        Some(kept.over.clone())
+    }
+
     /// The next one to move in this direction.
     fn next(&self, incoming: bool) -> Option<String> {
         if incoming && self.into.is_none() {
@@ -218,7 +232,7 @@ impl Files {
 
     /// The oldest of those that are over make room.
     fn trim(&mut self) {
-        let over = |kept: &Kept| kept.over.is_some() && !kept.fresh;
+        let over = |kept: &Kept| kept.over.is_some() && !kept.fresh && kept.chat.is_none();
         let mut extra = self.saved.kept.len().saturating_sub(LISTED);
         self.saved.kept.retain(|kept| {
             let goes = extra > 0 && over(kept);
@@ -241,7 +255,7 @@ pub fn drop_left(dir: &Path, files: &SavedFiles) {
     let kept: Vec<PathBuf> = files
         .kept
         .iter()
-        .filter(|kept| kept.over.is_none())
+        .filter(|kept| kept.over.is_none() || kept.chat.is_some())
         .map(|kept| folder_of(dir, &kept.id))
         .collect();
     let moving = dir.join(saved::MOVING);
@@ -355,11 +369,66 @@ impl State {
             Some(Stop::Failed(why)) if self.files.find(id).is_some() => {
                 self.call_off(id.to_owned());
                 self.end_transfer(id, Over::Failed(why), |_| ());
+                self.settle_videos(id);
             }
             // It may have been called off meanwhile.
             _ => self.files.drop_called_off(),
         }
         self.files_changed();
+    }
+
+    /// After a start: the app may have been ended with only one of the two lists saved.
+    pub fn match_videos(&mut self) {
+        let sent: Vec<String> = self
+            .messages
+            .iter()
+            .filter(|message| !message.saved.videos.is_empty())
+            .map(|message| message.saved.send_id.clone())
+            .collect();
+        let kept = &mut self.files.saved.kept;
+        let left = kept.extract_if(.., |kept| kept.chat.is_some() && !sent.contains(&kept.id));
+        let left: Vec<String> = left.map(|kept| kept.id).collect();
+        for id in left {
+            self.call_off(id);
+        }
+        for id in sent {
+            self.settle_videos(&id);
+        }
+    }
+
+    /// Their message is with the PC.
+    pub fn videos_through(&mut self, send_id: &str) {
+        let before = self.files.saved.kept.len();
+        let theirs = |kept: &Kept| kept.chat.is_some() && kept.id == send_id;
+        self.files.saved.kept.retain(|kept| !theirs(kept));
+        if self.files.saved.kept.len() != before {
+            self.files_changed();
+        }
+    }
+
+    /// Their message waits for the owner now, so nothing of them moves any more.
+    pub fn videos_refused(&mut self, send_id: &str) {
+        if matches!(self.files.over(send_id), Some(None | Some(Over::Done))) {
+            let why = "The message was not sent.".into();
+            self.end_transfer(send_id, Over::Failed(why), |_| ());
+        }
+    }
+
+    /// Where they are on the phone, still to be moved out of there with `hand_back`.
+    pub fn take_back_videos(&mut self, send_id: &str) -> Vec<NewFile> {
+        let kept = &mut self.files.saved.kept;
+        let Some(at) = kept.iter().position(|kept| kept.id == send_id) else {
+            return Vec::new();
+        };
+        let infos = kept.remove(at).infos;
+        self.call_off(send_id.to_owned());
+        self.files_changed();
+        let video = |info: FileInfo| NewFile {
+            path: String::new(),
+            name: info.name,
+            modified_ms: info.modified_ms,
+        };
+        infos.into_iter().map(video).collect()
     }
 
     /// `false` when the owner has called it off.
@@ -498,10 +567,18 @@ impl Moving<'_> {
 
     async fn send(&self) -> Step<()> {
         let kept = self.kept()?;
-        let bring = Request::BringFiles {
-            batch_id: self.id.to_owned(),
-            folder: kept.folder.clone(),
-            files: kept.infos.clone(),
+        let files = kept.infos.clone();
+        let bring = match kept.chat.clone() {
+            Some(thread_id) => Request::BringVideos {
+                send_id: self.id.to_owned(),
+                thread_id,
+                files,
+            },
+            None => Request::BringFiles {
+                batch_id: self.id.to_owned(),
+                folder: kept.folder.clone(),
+                files,
+            },
         };
         let Reply::Held {
             folder,
@@ -550,11 +627,13 @@ impl Moving<'_> {
         let Reply::Placed { placed, notes } = self.reply(placing).await? else {
             return Err(self.odd());
         };
-        if placed == 0 {
+        let missed = kept.chat.is_some() && (placed as usize) < kept.infos.len();
+        if placed == 0 || missed {
             return Err(Stop::Failed(notes.join(" ")));
         }
         self.shared.with(|state| {
             state.end_transfer(self.id, Over::Done, |kept| kept.notes = notes);
+            state.settle_videos(self.id);
         });
         Ok(())
     }
@@ -842,6 +921,100 @@ fn free_name(folder: &Path, name: &str, others: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// Takes in the videos of a message that is about to be kept; answers their names on the PC. With
+/// `shared.disk` held.
+pub fn take_videos(
+    shared: &Shared,
+    send_id: &str,
+    thread_id: &str,
+    videos: Vec<NewFile>,
+) -> Result<Vec<String>, PhoneError> {
+    if videos.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut infos = move_in(&shared.dir, send_id, &videos)?;
+    let mut names: Vec<String> = Vec::new();
+    for info in &mut infos {
+        // Of the folder they come from, only the names count.
+        info.name = free_name(Path::new(""), &info.name, &names);
+        names.push(info.name.clone());
+    }
+    let mut kept = Kept::new(send_id.to_owned(), false, infos, shared.lock().now_ms());
+    kept.chat = Some(thread_id.to_owned());
+    list(shared, kept, &videos)?;
+    Ok(names)
+}
+
+/// Gives the app the files of a message that was taken back; `videos` are those of
+/// `take_back_videos`. With `Shared::disk` held.
+pub fn hand_back(dir: &Path, send_id: &str, videos: &mut Vec<NewFile>) {
+    let own = folder_of(dir, send_id);
+    let back = std::env::temp_dir().join(BACK);
+    let _ = fs::create_dir_all(&back);
+    let mut n = 0;
+    videos.retain_mut(|video| {
+        let to = back.join(format!("{send_id}-{n}"));
+        let from = own.join(n.to_string());
+        n += 1;
+        video.path = to.to_string_lossy().into_owned();
+        move_file(&from, &to).is_ok()
+    });
+    let _ = fs::remove_dir_all(own);
+}
+
+/// Moves the files to a place of the phone's own, or none of them.
+fn move_in(dir: &Path, id: &str, files: &[NewFile]) -> Result<Vec<FileInfo>, PhoneError> {
+    let own = folder_of(dir, id);
+    let take = || {
+        fs::create_dir_all(&own)?;
+        let infos = files.iter().enumerate().map(|(n, file)| {
+            let to = part_path(dir, id, n);
+            move_file(Path::new(&file.path), &to)?;
+            Ok(FileInfo {
+                name: usable_name(&file.name),
+                bytes: to.metadata()?.len(),
+                modified_ms: file.modified_ms,
+            })
+        });
+        infos.collect::<io::Result<Vec<_>>>()
+    };
+    take().map_err(|err| {
+        move_out(dir, id, files);
+        failed(format!("The files could not be read: {err}"))
+    })
+}
+
+/// Back to where the app had them, so that it can try again.
+fn move_out(dir: &Path, id: &str, files: &[NewFile]) {
+    for (n, file) in files.iter().enumerate() {
+        let _ = move_file(&part_path(dir, id, n), Path::new(&file.path));
+    }
+    let _ = fs::remove_dir_all(folder_of(dir, id));
+}
+
+/// Lists a transfer whose files were moved in.
+fn list(shared: &Shared, kept: Kept, files: &[NewFile]) -> Result<(), PhoneError> {
+    let id = kept.id.clone();
+    let (count, bytes) = (kept.infos.len(), kept.bytes());
+    let text = format!("to send {id}, files: {count}, bytes: {bytes}");
+    let listed = shared.with(|state| {
+        state.files.saved.kept.push(kept);
+        state.note(LogLevel::Info, "files", &text);
+        state.files_changed();
+        state.files.to_save()
+    });
+    // The app may be ended at any moment, and has no copy of its own any more.
+    if saved::put_files(&shared.dir, &listed) {
+        return Ok(());
+    }
+    shared.with(|state| {
+        state.files.saved.kept.retain(|kept| kept.id != id);
+        state.files_changed();
+    });
+    move_out(&shared.dir, &id, files);
+    Err(failed("Your iPhone could not save them."))
+}
+
 /// Moves the files to a place of the phone's own and lists them.
 fn take_in(
     shared: &Shared,
@@ -871,44 +1044,10 @@ fn take_in(
             return Ok(id);
         }
     }
-    let own = folder_of(&shared.dir, &id);
-    let take = || {
-        fs::create_dir_all(&own)?;
-        let infos = files.iter().enumerate().map(|(n, file)| {
-            let to = part_path(&shared.dir, &id, n);
-            move_file(Path::new(&file.path), &to)?;
-            Ok(FileInfo {
-                name: usable_name(&file.name),
-                bytes: to.metadata()?.len(),
-                modified_ms: file.modified_ms,
-            })
-        });
-        infos.collect::<io::Result<Vec<_>>>()
-    };
-    let infos = take().map_err(|err| {
-        let _ = fs::remove_dir_all(&own);
-        failed(format!("The files could not be read: {err}"))
-    })?;
-    let bytes: u64 = infos.iter().map(|info| info.bytes).sum();
-    let text = format!("to send {id}, files: {}, bytes: {bytes}", infos.len());
-    let listed = shared.with(|state| {
-        let at_ms = state.now_ms();
-        let mut kept = Kept::new(id.clone(), false, infos, at_ms);
-        kept.folder = folder;
-        state.files.saved.kept.push(kept);
-        state.note(LogLevel::Info, "files", &text);
-        state.files_changed();
-        state.files.to_save()
-    });
-    // The app may be ended at any moment, and has no copy of its own any more.
-    if !saved::put_files(&shared.dir, &listed) {
-        shared.with(|state| {
-            state.files.saved.kept.retain(|kept| kept.id != id);
-            state.files_changed();
-        });
-        let _ = fs::remove_dir_all(&own);
-        return Err(failed("Your iPhone could not save them."));
-    }
+    let infos = move_in(&shared.dir, &id, &files)?;
+    let mut kept = Kept::new(id.clone(), false, infos, shared.lock().now_ms());
+    kept.folder = folder;
+    list(shared, kept, &files)?;
     Ok(id)
 }
 

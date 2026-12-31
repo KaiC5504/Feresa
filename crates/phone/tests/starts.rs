@@ -25,7 +25,7 @@ fn picks() -> SessionPicks {
 }
 
 async fn start(phone: &Phone, text: &str, pictures: Vec<NewPicture>) -> String {
-    let started = phone.start(picks(), text.into(), pictures);
+    let started = phone.start(picks(), text.into(), pictures, None);
     soon(started).await.unwrap()
 }
 
@@ -84,7 +84,7 @@ async fn a_session_being_made_shows_its_message_and_holds_up_no_other_chat() {
     let waiting = phone.waiting_messages(thread_id.clone());
     assert_eq!((&*waiting[0].text, waiting[0].starts), ("go", true));
 
-    let sent = phone.send("chat".into(), "meanwhile".into(), Vec::new(), 10_000);
+    let sent = phone.send("chat".into(), "meanwhile".into(), Vec::new(), None, 10_000);
     soon(sent).await.unwrap();
     assert_eq!(pc.said().messages.len(), 1);
     let asked = |request: &Request| matches!(request, Request::OpenChat { thread_id: id, .. } if *id == thread_id);
