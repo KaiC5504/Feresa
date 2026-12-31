@@ -98,6 +98,7 @@ impl Kept {
                 .first()
                 .map(|info| info.name.clone())
                 .unwrap_or_default(),
+            names: self.infos.iter().map(|info| info.name.clone()).collect(),
             count: self.infos.len() as u32,
             bytes,
             moved: match self.over {
@@ -337,6 +338,13 @@ impl State {
             self.note(LogLevel::Info, "files", &format!("called off {id}"));
             self.call_off(id.to_owned());
         }
+        self.files_changed();
+    }
+
+    /// Takes what went well off the list, apart from what the app has yet to take in.
+    pub fn clear_done(&mut self) {
+        let done = |kept: &Kept| kept.over == Some(Over::Done) && !kept.fresh;
+        self.files.saved.kept.retain(|kept| !done(kept));
         self.files_changed();
     }
 

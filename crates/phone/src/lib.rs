@@ -423,6 +423,11 @@ impl Phone {
         self.change_all(|state| state.drop_transfer(&id));
     }
 
+    /// Takes all that went well off the list. The files stay where they are.
+    pub fn clear_transfers(&self) {
+        self.change_all(State::clear_done);
+    }
+
     /// The app has done with what came all it wanted to.
     pub fn took_in(&self, id: String) {
         self.change_all(|state| state.took_in(&id));

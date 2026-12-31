@@ -78,6 +78,8 @@ pub struct Transfer {
     pub incoming: bool,
     /// The first of them, as they were called where they came from.
     pub first: String,
+    /// All of them, `first` included.
+    pub names: Vec<String>,
     pub count: u32,
     pub bytes: u64,
     /// How much of it is on the other side.

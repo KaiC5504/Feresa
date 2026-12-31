@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use feresa_phone::{NewFile, Phone, Surroundings, Transfer, TransferState, new_key};
+use feresa_phone::{NewFile, Phone, PhoneError, Surroundings, Transfer, TransferState, new_key};
 use feresa_phone_protocol::{Event, FILE_PART, Failure, FileInfo, Reply, Request};
 use feresa_protocol::*;
 use feresa_testing::until;
@@ -187,6 +187,7 @@ async fn files_go_from_the_phone_into_a_folder_and_replace_nothing() {
     let sent = app.over().await;
     assert_eq!(sent.state, TransferState::Done, "{sent:?}");
     assert_eq!((sent.count, sent.moved), (3, sent.bytes));
+    assert_eq!(sent.names, ["IMG_1.HEIC", "empty.txt", "12:30.txt"]);
     assert!(sent.notes[0].contains("IMG_1 (2).HEIC"), "{:?}", sent.notes);
     assert_eq!(
         names(&folder),
@@ -208,6 +209,9 @@ async fn files_go_from_the_phone_into_a_folder_and_replace_nothing() {
     until("nothing is left on the PC", || left_over(&lab) == 0).await;
     let moving = app.dir.path().join("own").join("moving");
     until("nothing is left on the phone", || names(&moving).is_empty()).await;
+    app.phone().clear_transfers();
+    assert_eq!(app.only(), None);
+    assert_eq!(names(&folder).len(), 4, "clearing the list took a file");
     lab.stop().await;
 }
 
@@ -423,7 +427,7 @@ async fn the_phone_picks_a_folder() {
     let gone = app
         .phone()
         .folders(None, Some(text_of(&folder.join("none"))));
-    assert!(within("the folders", gone).await.is_err());
+    assert_eq!(within("the folders", gone).await, Err(PhoneError::NotFound));
     lab.stop().await;
 }
 

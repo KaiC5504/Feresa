@@ -98,6 +98,10 @@ nonisolated enum IconName: CaseIterable {
     case send
     /// skill in apps/desktop/src/chat/icons.tsx
     case skill
+    /// star in apps/desktop/src/ui/Icon.tsx
+    case star
+    /// star in apps/desktop/src/ui/Icon.tsx
+    case starred
     /// stop in apps/desktop/src/chat/icons.tsx
     case stop
     /// terminal in apps/desktop/src/chat/icons.tsx
@@ -114,7 +118,7 @@ nonisolated enum IconName: CaseIterable {
     case web
 
     /// Filled as well as stroked.
-    var isFilled: Bool { self == .stop }
+    var isFilled: Bool { self == .starred || self == .stop }
 
     var outline: String {
         switch self {
@@ -166,6 +170,8 @@ nonisolated enum IconName: CaseIterable {
         case .rewind: "M9 14 L4 9 L9 4 M4 9 L14 9 C17.314 9 20 11.686 20 15 C20 18.314 17.314 21 14 21 L11 21"
         case .send: "M4 12 L20 4 L14 20 L11 13 Z"
         case .skill: "M12 3 L14.2 8.4 L20 9 L15.6 12.8 L17 19 L12 15.8 L7 19 L8.4 12.8 L4 9 L9.8 8.4 Z"
+        case .star: "M12 4 L14.4 9 L20 9.7 L15.9 13.5 L17 19 L12 16.2 L7 19 L8.1 13.5 L4 9.7 L9.6 9 Z"
+        case .starred: "M12 4 L14.4 9 L20 9.7 L15.9 13.5 L17 19 L12 16.2 L7 19 L8.1 13.5 L4 9.7 L9.6 9 Z"
         case .stop: "M7 7 L17 7 L17 17 L7 17 Z"
         case .terminal: "M5 7 L10 12 L5 17 M13 17 L19 17"
         case .tool: "M14.5 6.5 C12.981 5.806 11.191 6.13 10.01 7.31 C8.83 8.491 8.506 10.281 9.2 11.8 L4 17 L4 20 L7 20 L12.2 14.8 C13.719 15.494 15.509 15.17 16.69 13.99 C17.87 12.809 18.194 11.019 17.5 9.5 L14.9 12.1 L12.5 11.5 L11.9 9.1 Z"

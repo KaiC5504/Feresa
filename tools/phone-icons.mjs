@@ -53,6 +53,8 @@ const ICONS = {
   rewind: "chat.back",
   send: "chat.send",
   skill: "chat.skill",
+  star: "ui.star",
+  starred: "ui.star",
   stop: "chat.stop",
   terminal: "chat.terminal",
   tool: "chat.tool",
@@ -76,8 +78,8 @@ const OWN = {
   question: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM9.7 9.9a2.3 2.3 0 1 1 3.5 2c-.8.5-1.2.9-1.2 1.6M12 16.3v.01",
 };
 
-/** Filled as well as stroked on the PC (`.composer-stop`). */
-const FILLED = ["stop"];
+/** Filled as well as stroked: on the PC too (`.composer-stop`), and a folder's star once it is a favourite. */
+const FILLED = ["starred", "stop"];
 
 function dashes(count, sweep) {
   const at = (angle) => `${12 + 8 * Math.cos(angle)} ${12 + 8 * Math.sin(angle)}`;

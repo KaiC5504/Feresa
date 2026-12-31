@@ -87,7 +87,7 @@ final class ShareController: UIViewController {
     private func finish() {
         guard let folder, let sharing else { return }
         do {
-            try Shares.finish(.init(device: sharing.device?.id, folder: sharing.device?.folder, items: items), in: folder)
+            try Shares.finish(.init(device: sharing.device?.id, folder: sharing.device.flatMap(sharing.folder), items: items), in: folder)
             if var setup = Shares.setup {
                 setup.last = sharing.device?.id
                 Shares.setup = setup
