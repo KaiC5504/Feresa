@@ -932,6 +932,156 @@ fn a_background_agents_running_step_carries_on_past_the_turn() {
     );
 }
 
+/// A background agent's call that waits for the owner, `agent` being the agent that made it.
+fn asks_in(agent: &str, call: &str) -> [Value; 2] {
+    [
+        json!({"type": "assistant", "parent_tool_use_id": agent, "message": {"id": format!("m-{call}"), "content": [
+            {"type": "tool_use", "id": call, "name": "Bash", "input": {"command": "deploy"}},
+        ]}}),
+        json!({"type": "control_request", "request_id": format!("req-{call}"), "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "deploy"}, "tool_use_id": call,
+        }}),
+    ]
+}
+
+fn agent_started(id: &str, parent: Option<&str>, background: bool) -> Value {
+    json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": format!("m-{id}"), "content": [
+        {"type": "tool_use", "id": id, "name": "Agent", "input": {"description": "Build it", "prompt": "build", "run_in_background": background}},
+    ]}})
+}
+
+fn card_states(replay: &Replay) -> Vec<Decision> {
+    let card = |item: &Item| match &item.body {
+        ItemBody::Approval(card) => Some(card.state),
+        _ => None,
+    };
+    replay.items().iter().filter_map(card).collect()
+}
+
+#[test]
+fn what_a_background_agent_asks_waits_on_past_the_turn() {
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let launched = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_bg", "content": "Async agent launched successfully."},
+    ]}});
+    let set_up = |asking: &str| {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let mut replay = Replay::default();
+        let [call, ask] = asks_in(asking, "toolu_deploy");
+        // One of the main agent's own goes with its turn.
+        let [own_call, own_ask] = asks_in("", "toolu_own");
+        let own_call = {
+            let mut line = own_call;
+            line["parent_tool_use_id"] = Value::Null;
+            line
+        };
+        let lines = [
+            agent_started("toolu_bg", None, true),
+            launched.clone(),
+            agent_started("toolu_inner", Some("toolu_bg"), false),
+            call,
+            ask,
+            own_call,
+            own_ask,
+            result.clone(),
+            // Another turn of the main agent's comes and goes.
+            json!({"type": "assistant", "message": {"id": "m9", "content": [{"type": "text", "text": "Hi"}]}}),
+            result.clone(),
+        ];
+        for line in lines {
+            feed(&mut mapper, &mut replay, line, 5);
+        }
+        assert_eq!(card_states(&replay), [Decision::Pending, Decision::Expired]);
+        assert_eq!(replay.statuses().last(), Some(&ThreadStatus::NeedsApproval));
+        (mapper, replay)
+    };
+    for asking in ["toolu_bg", "toolu_inner"] {
+        let (mut mapper, mut replay) = set_up(asking);
+        let item_id = mapper.awaiting_answer().remove(0);
+        let decision = Decision::Allowed;
+        let effects = mapper.input(Input::Approval { item_id, decision });
+        assert!(
+            effects.iter().any(
+                |e| matches!(e, Effect::Write(l) if l.contains("req-toolu_deploy") && l.contains("\"allow\""))
+            )
+        );
+        replay.take(effects);
+        assert_eq!(card_states(&replay)[0], Decision::Allowed);
+        assert_eq!(replay.statuses().last(), Some(&ThreadStatus::Idle));
+
+        // With the agent stopped, or Claude Code gone, nobody waits for an answer any more.
+        let (mut mapper, mut replay) = set_up(asking);
+        let stopped = json!({"type": "system", "subtype": "task_notification", "task_id": "a1", "tool_use_id": "toolu_bg", "status": "stopped", "summary": ""});
+        feed(&mut mapper, &mut replay, stopped, 6);
+        assert_eq!(card_states(&replay)[0], Decision::Expired);
+        assert!(mapper.awaiting_answer().is_empty());
+        assert_eq!(replay.statuses().last(), Some(&ThreadStatus::Idle));
+        assert!(
+            steps(&replay)
+                .iter()
+                .all(|(_, step)| step.status == StepStatus::Stopped)
+        );
+
+        let (mut mapper, mut replay) = set_up(asking);
+        replay.take(mapper.exited(6));
+        assert_eq!(card_states(&replay)[0], Decision::Expired);
+        assert!(mapper.awaiting_answer().is_empty());
+    }
+}
+
+/// Woken by a message, it works under that call, and only its task says that it runs.
+#[test]
+fn what_a_woken_agent_asks_waits_on_past_the_turn() {
+    let live = |tasks: Value| json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks});
+    let running = json!([{"task_id": "a1", "task_type": "local_agent", "description": "Build it"}]);
+    let sent = json!({"type": "assistant", "message": {"id": "m1", "content": [
+        {"type": "tool_use", "id": "toolu_send", "name": "SendMessage", "input": {"to": "a1", "message": "Go on"}},
+    ]}});
+    let taken = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_send", "content": "Resumed."},
+    ]}});
+    let [call, mut ask] = asks_in("toolu_send", "toolu_deploy");
+    ask["request"]["agent_id"] = "a1".into();
+    let stopped = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "terminal_reason": "aborted_streaming"});
+    let completed = json!({"type": "result", "subtype": "success", "is_error": false});
+    for result in [completed, stopped] {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let mut replay = Replay::default();
+        let lines = [&sent, &live(running.clone()), &taken, &call, &ask, &result];
+        for line in lines {
+            feed(&mut mapper, &mut replay, line.clone(), 5);
+        }
+        assert_eq!(card_states(&replay), [Decision::Pending]);
+        assert_eq!(replay.statuses().last(), Some(&ThreadStatus::NeedsApproval));
+        feed(&mut mapper, &mut replay, live(json!([])), 6);
+        assert_eq!(card_states(&replay), [Decision::Expired]);
+        assert_eq!(replay.statuses().last(), Some(&ThreadStatus::Idle));
+        let (_, deploy) = *steps(&replay).last().unwrap();
+        assert_eq!(deploy.status, StepStatus::Stopped);
+    }
+}
+
+#[test]
+fn a_background_agents_question_from_a_later_turn_still_names_its_step() {
+    let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+    let mut replay = Replay::default();
+    let [call, ask] = asks_in("toolu_bg", "toolu_deploy");
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let launched = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_bg", "content": "Async agent launched successfully."},
+    ]}});
+    let started = agent_started("toolu_bg", None, true);
+    for line in [started, launched, call, result.clone(), ask, result] {
+        feed(&mut mapper, &mut replay, line, 5);
+    }
+    assert_eq!(card_states(&replay), [Decision::Pending]);
+    let named = replay.items().iter().find_map(|item| match &item.body {
+        ItemBody::Approval(card) => card.tool_item_id.clone(),
+        _ => None,
+    });
+    assert_eq!(named, Some(ItemId("toolu_deploy".into())));
+}
+
 fn task<'a>(replay: &'a Replay, name: &str) -> &'a BackgroundTask {
     replay
         .state

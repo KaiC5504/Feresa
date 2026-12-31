@@ -3,10 +3,12 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { RpcFailure } from "../client/connection";
 import { CHAT_THREAD_ID } from "../dev/chatFixtures";
+import type { Decision } from "../protocol/Decision";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Item } from "../protocol/Item";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import type { SkillProposal } from "../protocol/SkillProposal";
+import type { Worked } from "../protocol/Worked";
 import { makeItem, renderChat, settle, stubLayout } from "./testing";
 
 beforeAll(stubLayout);
@@ -42,6 +44,8 @@ const skill: SkillProposal = {
 const draftItem = (id: string, extra: Partial<Item> = {}) =>
   makeItem(`card-${id}`, { type: "issue_draft", draft_id: id, title: `Title of ${id}`, status: "done" }, extra);
 const skillItem = makeItem("card-s-1", { type: "skill_card", skill_id: "s-1", name: "pdf-tables", status: "done" });
+const asks = (id: string, state: Decision = "pending") =>
+  makeItem(id, { type: "approval", kind: "command", title: `Run ${id}?`, can_allow_for_session: false, state });
 const say = (id: string) => makeItem(id, { type: "assistant_text", text: `Said ${id}`, streaming: false });
 
 async function show(items: Item[], drafts: IssueDraft[], skills: SkillProposal[] = [], more: Parameters<typeof renderChat>[0] = {}) {
@@ -127,6 +131,64 @@ describe("the banner of what waits in a chat", () => {
     fireEvent.click(within(banner()!).getByText("Review"));
     await settle();
     expect([...container.querySelectorAll<HTMLElement>(".chat-lit")].map((el) => el.dataset.itemId)).toEqual(["card-again"]);
+  });
+
+  it("names a step that waits for the owner's OK once the chat has gone on under it, until it is answered", async () => {
+    const { container, emit, banner, line } = await show([say("a"), asks("deploy"), asks("clean")], []);
+    expect(banner()).toBeNull();
+    emit({ type: "upsert", item: say("b") });
+    await settle();
+    expect(line()).toBe("2 steps wait for your OK");
+    fireEvent.click(within(banner()!).getByText("Run deploy?"));
+    await expect.poll(() => container.querySelector('[data-item-id="deploy"]')?.className).toContain("chat-lit");
+    emit({ type: "upsert", item: asks("deploy", "allowed") });
+    await settle();
+    expect(line()).toBe("1 step waits for your OK");
+    emit({ type: "upsert", item: asks("clean", "expired") });
+    await settle();
+    expect(banner()).toBeNull();
+  });
+
+  it("leaves out a step still in sight above one that is answered", async () => {
+    const { emit, banner } = await show([asks("deploy"), asks("clean")], []);
+    emit({ type: "upsert", item: asks("clean", "denied") });
+    await settle();
+    expect(banner()).toBeNull();
+  });
+
+  it("does not count the chat as working while only a background agent's step waits", async () => {
+    const sent = (worked: Worked) =>
+      makeItem("sent", { type: "user_message", text: "Go", images: [], mentions: [], attachments: [], queued: false, held_back: false, worked });
+    const { container, emit } = await show([sent({ ms: 0, since_ms: 1 }), say("a"), asks("deploy")], [], [], { status: "needs_approval" });
+    const has = (label: string) => container.querySelector(`[aria-label="${label}"]`) !== null;
+    expect([has("Stop"), has("Send")]).toEqual([true, false]);
+    emit({ type: "upsert", item: sent({ ms: 5000, outcome: "completed" }) });
+    await settle();
+    expect([has("Stop"), has("Send")]).toEqual([false, true]);
+    expect(container.querySelector(".turn-line")?.textContent).toBe("Worked for 5s");
+    expect(container.querySelector('[data-item-id="deploy"]')?.textContent).toContain("Allow once");
+  });
+
+  it("names a step that waits from before the loaded messages, until it is answered elsewhere", async () => {
+    const { emit, line, banner } = await show([asks("deploy"), ...Array.from({ length: 900 }, (_, i) => say(`t${i}`))], []);
+    expect(line()).toBe("1 step waits for your OK");
+    emit({ type: "upsert", item: asks("deploy", "allowed") });
+    await settle();
+    expect(banner()).toBeNull();
+  });
+
+  it("names a step that waits while an agent's tab covers the chat, and goes back to the chat for it", async () => {
+    const [shown, setShown] = createSignal<string | undefined>("agent");
+    const agent = makeItem("agent", { type: "subagent", label: "Explore", prompt: "Look", status: "running" });
+    const { container, line, banner } = await show([agent, asks("deploy")], [], [], {
+      agent: shown,
+      onOpenChat: () => setShown(undefined),
+    });
+    expect(line()).toBe("1 step waits for your OK");
+    fireEvent.click(within(banner()!).getByText("Review"));
+    await expect.poll(() => container.querySelector('[data-item-id="deploy"]')?.className).toContain("chat-lit");
+    expect(shown()).toBeUndefined();
+    expect(banner()).toBeNull();
   });
 
   it("leaves out a card that is rewound away", async () => {

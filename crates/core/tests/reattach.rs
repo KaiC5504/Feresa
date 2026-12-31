@@ -1093,6 +1093,45 @@ async fn a_chat_is_told_of_a_command_that_a_quit_cut_off() {
     assert!(told[0].contains("Feresa was closed"), "{told:?}");
 }
 
+/// Its turn had ended, so there is none to carry on.
+#[tokio::test]
+async fn a_chat_is_told_of_an_agent_that_a_quit_cut_off_while_it_waited_for_the_owner() {
+    let (mut lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "let an agent run deploy").await;
+    let decisions = |s: &ThreadState| -> Vec<Decision> {
+        let card = |item: &Item| match &item.body {
+            ItemBody::Approval(card) => Some(card.state),
+            _ => None,
+        };
+        s.items.iter().filter_map(card).collect()
+    };
+    let turn_over = |s: &ThreadState| {
+        s.items.iter().any(|item| {
+            matches!(&item.body, ItemBody::UserMessage { worked: Some(worked), .. } if worked.outcome.is_some())
+        })
+    };
+    a.until(&mut chat, |s| {
+        turn_over(s) && decisions(s).last() == Some(&Decision::Pending)
+    })
+    .await;
+    assert_eq!(chat.status, ThreadStatus::NeedsApproval);
+    first.stop(Stop::Quit).await;
+    lab.host = LocalHost::new(Some(lab.dir.path().join(TAPES_DIR)));
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    let told = |s: &ThreadState| {
+        s.items.iter().any(|item| {
+            matches!(&item.body, ItemBody::UserMessage { text, .. } if text.contains("Feresa was closed"))
+        })
+    };
+    b.until(&mut chat, |s| idle(s) && told(s)).await;
+    assert_eq!(decisions(&chat), [Decision::Expired, Decision::Expired]);
+    lab.finish(second).await;
+}
+
 #[tokio::test]
 async fn a_chat_is_told_of_a_command_that_ended_with_claude_code() {
     let (lab, running, mut a) = Lab::new().await;

@@ -109,7 +109,7 @@ export function createThreadStore(
       setQuestions(open.map((item) => item.id));
     }
 
-    const isCard = (item: Item) => item.body.type === "issue_draft" || item.body.type === "skill_card";
+    const isCard = (item: Item) => ["issue_draft", "skill_card", "approval"].includes(item.body.type);
     function listCards() {
       setCards(state.items.filter(isCard).map((item) => item.id));
     }
@@ -278,6 +278,14 @@ export function createThreadStore(
       return true;
     }
 
+    const inTurn = () => {
+      const now = status();
+      if (now !== "needs_approval" && now !== "needs_answer") return now !== "idle" && now !== "failed";
+      const message = ids().findLast((id) => signals.get(id)?.[0]().body.type === "user_message");
+      const body = message === undefined ? undefined : signals.get(message)![0]().body;
+      return body?.type !== "user_message" || body.worked === undefined || body.worked.since_ms !== undefined;
+    };
+
     const missing: Accessor<Item> = () => {
       throw new Error("no such item");
     };
@@ -297,6 +305,8 @@ export function createThreadStore(
       status,
       meta,
       running: () => !["idle", "failed"].includes(status()),
+      /** Whether a turn is under way. A background agent can wait for the owner with none. */
+      inTurn,
       /** What the core is at with a session it is still making. */
       making: (): string | undefined => undefined,
       /** How far the owner has read the chat, here or anywhere else; undefined where that is not kept. */
@@ -313,7 +323,7 @@ export function createThreadStore(
       queued,
       /** The questions waiting for an answer, a subagent's too, oldest first. */
       questions,
-      /** The drafted issues and proposed skills loaded so far, an agent's too, oldest first. */
+      /** The drafted issues, proposed skills and permissions asked for that are loaded, an agent's too, oldest first. */
       cards,
       /** The item's own signal: it fires for that item's updates and no other's. */
       item: (id: string) => signals.get(id)?.[0] ?? missing,

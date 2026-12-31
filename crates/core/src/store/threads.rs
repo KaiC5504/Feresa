@@ -1,7 +1,7 @@
 use anyhow::Context;
 use feresa_protocol::{
-    AgentKind, OnSessionChanged, OnThreadChanged, ProjectId, ReadMark, Session, SessionId, Thread,
-    ThreadId, ThreadStatus,
+    AgentKind, Item, ItemBody, OnSessionChanged, OnThreadChanged, ProjectId, ReadMark, Session,
+    SessionId, Thread, ThreadId, ThreadStatus,
 };
 use rusqlite::{Connection, Row, Transaction, params};
 
@@ -29,6 +29,19 @@ pub const UNDER_WAY: [ThreadStatus; 5] = [
     ThreadStatus::NeedsApproval,
     ThreadStatus::NeedsAnswer,
 ];
+
+/// Whether a stored thread with these items was in a turn. A background agent can wait for the owner
+/// with none, which leaves no message being worked on.
+pub fn in_a_turn(status: ThreadStatus, items: &[Item]) -> bool {
+    let worked_on = |item: &Item| match &item.body {
+        ItemBody::UserMessage { worked, .. } => worked.is_some_and(|it| it.since_ms.is_some()),
+        _ => false,
+    };
+    match status {
+        ThreadStatus::NeedsApproval | ThreadStatus::NeedsAnswer => items.iter().any(worked_on),
+        _ => UNDER_WAY.contains(&status),
+    }
+}
 
 /// A changed thread, and its session when the change moved what the session derives from it.
 pub struct ThreadChange {

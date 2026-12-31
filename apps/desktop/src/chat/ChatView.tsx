@@ -53,6 +53,8 @@ type ChatProps = {
   onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
   /** Shows an agent of the chat in a tab of its own. */
   onOpenAgent?(threadId: string, itemId: string, name: string): void;
+  /** Puts the chat itself in front again, from one of its agents. */
+  onOpenChat?(threadId: string): void;
 };
 
 /**
@@ -199,7 +201,7 @@ function OneChat(
   });
   const [sends, setSends] = createSignal(0);
   const here = useIsHere(store);
-  const waitingCards = createWaitingCards(store, conn, (threadId) => moves.placeOf(threadId) !== undefined);
+  const waitingCards = createWaitingCards(store, conn, (threadId) => moves.placeOf(threadId) !== undefined, () => agent() !== undefined);
   const [goTo, setGoTo] = createSignal<GoTo>();
   async function goToCard(itemId: string) {
     try {
@@ -210,7 +212,7 @@ function OneChat(
         if (!(await store.reach(parent))) return;
         const by = store.item(parent)().body;
         props.onOpenAgent?.(props.threadId, parent, by.type === "subagent" ? by.label : "");
-      }
+      } else if (agent() !== undefined) props.onOpenChat?.(props.threadId);
       setGoTo({ itemId });
     } catch {
       // The connection went while older messages loaded, which its own banner says.

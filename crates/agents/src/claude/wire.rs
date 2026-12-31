@@ -434,6 +434,7 @@ pub struct CanUseTool {
     #[serde(default)]
     pub input: Value,
     pub tool_use_id: Option<String>,
+    pub agent_id: Option<String>,
     pub description: Option<String>,
     pub title: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
