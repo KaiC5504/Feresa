@@ -146,8 +146,13 @@ impl Agent {
         self.output
     }
 
+    /// An answer that has reached it by now.
+    pub fn has_answer(&mut self) -> Option<Input> {
+        self.input.try_recv().ok()
+    }
+
     pub fn has_no_answer(&mut self) {
-        if let Ok(input) = self.input.try_recv() {
+        if let Some(input) = self.has_answer() {
             panic!("the agent got {input:?}");
         }
     }
