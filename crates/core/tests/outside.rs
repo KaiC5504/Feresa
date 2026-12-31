@@ -1145,6 +1145,148 @@ async fn a_strangers_commits_squashed_into_one_are_theirs_in_every_session() {
     desk.lab.stop().await;
 }
 
+/// What GitHub says of pull request 7: its commits, the oldest first, and what they are on `main`
+/// once they are merged.
+fn github_has_merged(commits: &[&str], merge: Option<&str>) {
+    let nodes = commits.iter().map(|it| json!({"commit": {"oid": it}}));
+    let said = json!({"data": {"repository": {"pullRequest": {
+        "merged": merge.is_some(),
+        "mergeCommit": merge.map(|it| json!({"oid": it})),
+        "headRefOid": commits.last(),
+        "commits": {"nodes": nodes.collect::<Vec<_>>()},
+    }}}});
+    gh().reply("query Merged(", said.to_string());
+}
+
+#[tokio::test]
+async fn a_squash_merged_pull_requests_code_is_the_projects() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let app = desk.lab.repo();
+    let git = |args: &[&str]| lab::git(&app, args);
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let first = desk.mika_pushes("main", &["package.json"], PULL);
+    let last = desk.mika_pushes(PULL, &["package.json"], PULL);
+    github_has_pull("Mika", &last, &["package.json"]);
+    let checks_out = || desk.checks_out_pull();
+    agent.shell("gh pr checkout 7", checks_out).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+
+    // "Squash and merge" on GitHub.
+    let mika = desk.lab.folders.path().join("mika");
+    lab::git(&mika, &["checkout", "-q", "--detach", "origin/main"]);
+    lab::git(&mika, &["merge", "-q", "--squash", &last]);
+    lab::git(&mika, &["commit", "-q", "-m", "Faster (#7)"]);
+    lab::git(&mika, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    let merge = lab::git(&mika, &["rev-parse", "HEAD"]);
+    let merge = merge.trim();
+
+    let commits = [first.as_str(), last.as_str()];
+    let follow_ups = [
+        ("not-merged-yet", "origin/main", "own\n", true),
+        ("next", "origin/main", "next\n", false),
+        ("what-it-was-first", "origin/main", "x\n", true),
+        ("beside-the-merge", "main", "beside\n", true),
+    ];
+    for (branch, onto, text, _) in follow_ups {
+        let is_merged = branch != "not-merged-yet";
+        github_has_merged(&commits, is_merged.then_some(merge));
+        let runs = || {
+            git(&["fetch", "-q", "origin"]);
+            git(&["checkout", "-q", "--no-track", "-b", branch, onto]);
+            std::fs::write(app.join("package.json"), text).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", branch]);
+        };
+        agent.shell("git commit -m more", runs).await;
+    }
+
+    let follow_ups = follow_ups.map(|(branch, _, _, is_mikas)| (branch, is_mikas));
+    let its_own = [(commits[1], false), (commits[0], true)];
+    for (at, is_mikas) in follow_ups.into_iter().chain(its_own) {
+        let session = desk.client.session(&desk.project, true).await;
+        let (_, mut other) = desk.lab.chat(&mut desk.client, &session).await;
+        lab::git(Path::new(&session.workdir), &["reset", "-q", "--hard", at]);
+        let why = held(&mut other, "npm ci").await;
+        let names = why.map(|why| why.contains("Mika"));
+        assert_eq!(names, is_mikas.then_some(true), "{at}");
+    }
+
+    // By its name too, and an older state is not what was merged, however it gets there once the
+    // session has the newest.
+    let folder = desk.lab.folders.path().join("older");
+    let older = folder.to_str().unwrap().replace('\\', "/");
+    let ways: [(String, String, Vec<&str>); 3] = [
+        (
+            format!("git checkout {first} -- package.json"),
+            "npm ci".into(),
+            vec!["checkout", "-q", &first, "--", "package.json"],
+        ),
+        (
+            format!("git reset --hard {first}"),
+            "npm ci".into(),
+            vec!["reset", "-q", "--hard", &first],
+        ),
+        (
+            format!("git worktree add {older} {first}"),
+            format!("cd {older} && npm ci"),
+            vec!["worktree", "add", "-q", "--detach", &older, &first],
+        ),
+    ];
+    for (command, runs, args) in ways {
+        let session = desk.client.session(&desk.project, true).await;
+        let (_, mut other) = desk.lab.chat(&mut desk.client, &session).await;
+        let workdir = Path::new(&session.workdir);
+        let named = format!("git checkout --detach {last} && npm ci");
+        let (call, answer) = other.begin(&named).await;
+        assert!(matches!(answer, HookAnswer::Nothing), "{answer:?}");
+        lab::git(workdir, &["checkout", "-q", "--detach", &last]);
+        other.ran(&call, &named).await;
+        assert_eq!(held(&mut other, "npm ci").await, None);
+        let (call, _) = other.begin(&command).await;
+        lab::git(workdir, &args);
+        other.ran(&call, &command).await;
+        let why = held(&mut other, &runs).await;
+        assert!(why.is_some_and(|why| why.contains("Mika")), "{command}");
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_merged_beside_the_default_branch_still_waits() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let first = desk.mika_pushes("main", &["package.json"], PULL);
+    github_has_pull("Mika", &first, &["package.json"]);
+    let merge = desk.mika_pushes("main", &["package.json", "b.js"], "refs/heads/develop");
+    github_has_merged(&[&first], Some(&merge));
+    let checks_out = || desk.checks_out_pull();
+    agent.shell("gh pr checkout 7", checks_out).await;
+    assert!(held(&mut agent, "npm ci").await.is_some());
+
+    // Once `main` has it, and the session fetched that.
+    let mika = desk.lab.folders.path().join("mika");
+    let to_main = format!("{merge}:refs/heads/main");
+    lab::git(&mika, &["push", "-q", "origin", &to_main]);
+    assert!(held(&mut agent, "npm ci").await.is_some());
+    desk.lab.git(&["fetch", "-q", "origin"]);
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+
+    let last = desk.mika_pushes(PULL, &["package.json"], PULL);
+    github_has_pull("Mika", &last, &["package.json"]);
+    let checks_out = || {
+        desk.lab.git(&["checkout", "-q", "--detach"]);
+        desk.checks_out_pull();
+    };
+    agent.shell("gh pr checkout 7", checks_out).await;
+    let why = held(&mut agent, "npm ci").await;
+    assert!(why.is_some(), "it was pushed after the merge");
+    desk.lab.stop().await;
+}
+
 #[tokio::test]
 async fn a_squash_elsewhere_and_before_github_can_say_is_theirs_too() {
     let mut desk = Desk::new().await;

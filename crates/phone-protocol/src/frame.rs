@@ -257,7 +257,16 @@ pub enum Request {
     UsePage {
         thread_id: String,
         page_id: String,
-        act: PageAct,
+        act: Box<PageAct>,
+    },
+    /// A part of a file for a page that asked for one, from byte `at` on; 0 starts it over. Its
+    /// `file_id`, a UUID, goes into the answer once all parts are there. Answers `Done`.
+    PageFilePart {
+        file_id: String,
+        name: String,
+        at: u64,
+        /// Base64.
+        data: String,
     },
     /// The picture with this number has come: the PC sends the next only then. Answers `Done`.
     PictureSeen {
@@ -578,6 +587,14 @@ mod tests {
             (7, Some(Request::WatchHome {}))
         );
         assert!(body_length([0xff; 4]).is_err());
+    }
+
+    #[test]
+    fn a_page_can_ask_what_this_side_does_not_know() {
+        let tab =
+            json!({ "id": "a", "ask": { "id": "1", "what": { "kind": "colour", "now": 3 } } });
+        let tab: crate::PageTab = serde_json::from_value(tab).unwrap();
+        assert_eq!(tab.ask.unwrap().what, crate::PageAskKind::Unknown);
     }
 
     #[test]

@@ -269,10 +269,10 @@ pub(crate) fn refused(batch: &Batch, folder: &Path) -> Option<String> {
 /// Whether a path with `/` stays below its folder on any system, out of git's own folder, and
 /// names a file: Windows opens a device for `nul` and its like, whatever extension follows.
 pub(super) fn is_inside(path: &str) -> bool {
-    path.len() <= LONGEST_PATH && path.split('/').all(is_usable_name)
+    path.len() <= LONGEST_PATH && path.split('/').all(is_name)
 }
 
-fn is_usable_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     let of_a_device = || {
         let stem = name.split('.').next().unwrap_or_default().trim_end();
         let stem = stem.to_ascii_lowercase();
@@ -290,7 +290,7 @@ fn is_usable_name(name: &str) -> bool {
         let name = name.to_ascii_lowercase();
         name == ".git" || name.starts_with("git~")
     };
-    let is_bad = |c: char| c.is_control() || r#"\:*?"<>|"#.contains(c);
+    let is_bad = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
     (1..=LONGEST_NAME).contains(&name.len())
         && !name.contains(is_bad)
         && !name.ends_with(['.', ' '])

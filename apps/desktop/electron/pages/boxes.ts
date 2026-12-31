@@ -42,6 +42,8 @@ type Open = { page: OpenPage; box: PageBox; from: BoxFrom };
 export class Boxes {
   private last: number;
   private open: Open[] = [];
+  /** The boxes of this page are others now. */
+  changed: (page: OpenPage) => void = () => {};
   /** The sites whose certificate the owner took as it is, until Feresa ends. */
   private readonly trusted: Set<string>;
 
@@ -120,6 +122,22 @@ export class Boxes {
   private tell(page: OpenPage) {
     const first = this.open.find((one) => one.page === page);
     this.shell.emit("feresa://browser/box", { page: page.id, box: first?.box ?? null });
+    this.changed(page);
+  }
+
+  /** The first that a phone is asked too: it says itself that a page did not open. */
+  asks(page: OpenPage): PageBox | undefined {
+    return this.open.find((one) => one.page === page && one.box.kind !== "failed")?.box;
+  }
+
+  /** A page stands still until its own message is answered. */
+  stops(page: OpenPage) {
+    return this.open.some((one) => one.page === page && one.from.kind === "dialog");
+  }
+
+  answer(id: number, answer: BoxAnswer) {
+    const one = this.open.find(({ box }) => box.id === id);
+    if (one !== undefined) this.end(one, answer);
   }
 
   has(page: OpenPage) {
@@ -181,10 +199,7 @@ export class Boxes {
   }
 
   readonly commands: Commands = {
-    browser_box_answer: ({ id, answer }: { id: number; answer: BoxAnswer }) => {
-      const one = this.open.find(({ box }) => box.id === id);
-      if (one !== undefined) this.end(one, answer);
-    },
+    browser_box_answer: ({ id, answer }: { id: number; answer: BoxAnswer }) => this.answer(id, answer),
   };
 }
 

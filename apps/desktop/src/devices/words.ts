@@ -131,14 +131,31 @@ export function staysWords({ folders, left_out, only_there }: LocalFiles, device
 export const saysNothing = ({ files, only_there, problem, missing_project, left_out }: LocalFiles) =>
   files.length + only_there.length + left_out.length === 0 && problem === undefined && missing_project === undefined;
 
+/** Whether the files alone already tell something, before the default branch was compared. */
+export const saysMore = ({ files, only_there, problem }: LocalFiles) =>
+  problem !== undefined || only_there.length > 0 || files.some(isCompared);
+
+/** Whether both devices could tell how the default branch stands. */
+export const isTold = (branches: DefaultBranches | string | undefined) =>
+  typeof branches === "object" && [branches.here, branches.there].every(({ state }) => state.type !== "unchecked");
+
 const isSame = (branches: DefaultBranches | string | undefined) =>
   typeof branches === "object" && [branches.here, branches.there].every(({ state }) => state.type === "same");
 
 /** Whether the default branch and every local file are the same on both devices. */
 export const isUpToDate = (local: LocalFiles, branches: DefaultBranches | string | undefined) => saysNothing(local) && isSame(branches);
 
-/** How a project stands on the two devices. "Up to date" takes the default branch and every local file to be the same. */
-export function projectWords(local: LocalFiles, ticked: LocalFile[], branches: DefaultBranches | string | undefined, device: string): string {
+/**
+ * How a project stands on the two devices. "Up to date" takes the default branch and every local file to be the same,
+ * and is only claimed once `isChecked`.
+ */
+function filesStand(
+  local: LocalFiles,
+  ticked: LocalFile[],
+  branches: DefaultBranches | string | undefined,
+  device: string,
+  isChecked: boolean,
+): string {
   if (local.problem !== undefined) return local.problem;
   if (local.missing_project !== undefined) return "Not there yet";
   const { files, left_out, only_there } = local;
@@ -149,9 +166,8 @@ export function projectWords(local: LocalFiles, ticked: LocalFile[], branches: D
     ...(only_there.length === 0 ? [] : [`${count(only_there.length, "file")} only on ${device}`]),
   ];
   if (parts.length === 0) {
-    if (branches === undefined) return "Comparing…";
     if (left_out.length > 0) parts.push(`Nothing to send. Never sent: ${some(left_out)}`);
-    else parts.push(isSame(branches) ? "Up to date" : "Local files are the same");
+    else parts.push(!isSame(branches) ? "Local files are the same" : isChecked ? "Up to date" : "Up to date when last checked");
   }
   if (unknown.length > 0) parts.push(`${unknown.length < 3 ? some(unknown) : count(unknown.length, "key")} not compared`);
   return parts.join(" · ");
@@ -176,13 +192,22 @@ function branchWords({ branch, remote, state }: DefaultBranch, where: string): s
 }
 
 /** What keeps the default branch from being the same everywhere, a line each. */
-export function branchLines(branches: DefaultBranches | string | undefined, local: LocalFiles | undefined, device: string): string[] {
+function branchLines(branches: DefaultBranches | string | undefined, local: LocalFiles | undefined, device: string): string[] {
   if (branches === undefined || local === undefined || local.missing_project !== undefined) return [];
   // What keeps the files from being compared mostly keeps the branch from it too.
   if (typeof branches === "string") return local.problem === undefined ? [branches] : [];
   const { here, there } = branches;
   if (here.state.type === "no_remote" && there.state.type === "no_remote") return ["Not on GitHub, so its commits were not compared"];
   return [...branchWords(there, device), ...branchWords(here, "this PC")];
+}
+
+/** What a project's row says, and any lines under it. The branch has the row to itself when the files have nothing to say. */
+export function projectWords(...about: Parameters<typeof filesStand>): { about: string; lines: string[] } {
+  const [local, , branches, device] = about;
+  const lines = branchLines(branches, local, device);
+  const [first, ...others] = lines;
+  if (first !== undefined && saysNothing(local)) return { about: first, lines: others };
+  return { about: filesStand(...about), lines };
 }
 
 /** Whether the default branch stays behind on either device for a reason. */

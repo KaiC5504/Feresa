@@ -16,6 +16,7 @@ final class DemoLive {
     private var made = 0
     private var looks = 0
     private var covered = false
+    private var asked = false
     private var acts: [String] = []
     /// The terminals that do not show.
     private var hidden: [String: TerminalPage] = [:]
@@ -71,6 +72,7 @@ final class DemoLive {
                 model.pages = view
             }
             if let page { model.pages?.pages?.shown = page }
+            askSomething(model)
             draw(model)
             // `-Cover 1` has another page come over the browser, as one that answers a question does.
             if settings.bool(forKey: "Cover"), !covered {
@@ -129,7 +131,7 @@ final class DemoLive {
         tell("open \(url)")
         model.pages?.pages?.tabs.append(PageTab(
             id: id, title: "New page", url: url, loading: false, canBack: false, canForward: false, claude: nil, taken: false,
-            pointer: nil, field: nil, trouble: nil))
+            pointer: nil, field: nil, ask: nil, trouble: nil))
         return id
     }
 
@@ -165,11 +167,60 @@ final class DemoLive {
             return nil
         case .takeOver: tab.taken = true
         case .giveBack: (tab.taken, field) = (false, nil)
+        case .answer(let ask, let reply):
+            tell("answer \(ask) \(Self.words(reply))")
+            tab.ask = nil
+            // As a list whose page asks whether it is meant.
+            if settings.string(forKey: "Ask") == "sure", ask == "ask-1" {
+                tab.ask = PageAsk(id: "ask-2", what: .words(title: "lighthouse.test says", text: "Are you sure?", yes: "OK", no: "Cancel", value: nil))
+            }
         }
         tab.field = field
         model.pages?.pages?.tabs[at] = tab
         draw(model)
         return nil
+    }
+
+    /// `-Ask alert|confirm|prompt|signin|list|sure|long|files` has the page ask that, once.
+    private func askSomething(_ model: Model) {
+        guard let kind = settings.string(forKey: "Ask"), !asked,
+              let at = model.pages?.pages?.tabs.firstIndex(where: { $0.id == model.pages?.pages?.shown }) else { return }
+        asked = true
+        func option(_ text: String, _ group: String? = nil, chosen: Bool = false, disabled: Bool = false) -> PageOption {
+            PageOption(text: text, group: group, chosen: chosen, disabled: disabled)
+        }
+        let site = "lighthouse.test says"
+        let what: PageAskKind = switch kind {
+        case "alert": .words(title: site, text: "The upload is done.", yes: "OK", no: nil, value: nil)
+        case "confirm": .words(title: site, text: "Remove this upload? You cannot undo this.", yes: "OK", no: "Cancel", value: nil)
+        case "prompt": .words(title: site, text: "A name for this upload", yes: "OK", no: "Cancel", value: "Harbor")
+        case "signin": .signIn(title: "Sign in to lighthouse.test", text: "It says: Staff only")
+        case "list", "sure": .list(title: "Try again after", options: [
+            option("1 minute"), option("5 minutes", chosen: true), option("1 hour"), option("Never", disabled: true),
+        ])
+        case "long": .list(title: "Country", options: Locale.Region.isoRegions.prefix(80).enumerated().map {
+            option("\($1.identifier) \($0 + 1)", $0 < 40 ? "First" : "Then", chosen: $0 == 50)
+        })
+        default: .files(several: true, accepts: ["image/*", ".pdf"])
+        }
+        model.pages?.pages?.tabs[at].ask = PageAsk(id: "ask-1", what: what)
+    }
+
+    private static func words(_ reply: PageReply) -> String {
+        switch reply {
+        case .no: "no"
+        case .yes: "yes"
+        case .text(let text): "text \(text)"
+        case .signIn(let user, let password): "sign in \(user) \(password)"
+        case .pick(let at): "pick \(at)"
+        case .files(let files): "files \(files.joined(separator: " "))"
+        }
+    }
+
+    func givePageFile(_ name: String) -> String {
+        made += 1
+        tell("file \(name)")
+        return "file-\(made)"
     }
 
     private let searchBox = CGRect(x: 24, y: 172, width: 330, height: 48)

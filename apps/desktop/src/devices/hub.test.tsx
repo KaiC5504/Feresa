@@ -13,6 +13,9 @@ import type { AppShell } from "../shell/host";
 import { createHub } from "./hub";
 import { called, card, LAPTOP, moveOf, open } from "./testing";
 
+// It needs a canvas, which jsdom lacks, and its code can arrive while a test still runs.
+vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => null }));
+
 const KEPT = `feresa.afar.${LAPTOP}`;
 const TITLE = "Offline notes on the train";
 

@@ -371,6 +371,11 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (session_id, repo, number)
     );
     ",
+    // 27: whether a chat was saved with work running in the background. The lists of chats saved
+    // before can hold work that ended long ago.
+    "
+    ALTER TABLE thread_state ADD COLUMN in_background INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the

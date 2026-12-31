@@ -1090,17 +1090,10 @@ fn background_tasks_leave_out_housekeeping_and_say_how_they_ended() {
     assert_eq!((resumed.ended, resumed.started_ms), (None, 5_000));
     assert_eq!(replay.state.meta.background_agents, 1);
 
-    // The process ending ends what it ran.
+    // What the process ended with it is left for the core to see, which ends it in the list.
     let effects = mapper.exited(6_000);
     replay.take(effects);
-    assert_eq!(
-        task(&replay, "Map the code").ended,
-        Some(TaskEnd {
-            outcome: TaskOutcome::Stopped,
-            at_ms: 6_000
-        })
-    );
-    assert_eq!(replay.state.meta.background_agents, 0);
+    assert_eq!(task(&replay, "Map the code").ended, None);
 
     // A new process starts from nothing: Claude Code sends no live set at start.
     let mut mapper = Mapper::new(&ThreadStart::default(), "t2");

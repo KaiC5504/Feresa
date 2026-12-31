@@ -633,6 +633,26 @@ pub(crate) async fn pushes(
     Ok(pushes.collect())
 }
 
+/// How a pull request was merged.
+pub(crate) struct Merge {
+    /// What it is on the branch it was for, the newest where it is several commits there.
+    pub commit: String,
+    /// The pull request's newest commit then.
+    pub head: String,
+    /// The pull request's own commits, the newest 100.
+    pub commits: Vec<String>,
+}
+
+/// `None` for a pull request that is not merged.
+pub(crate) async fn merged(
+    core: &Core,
+    repo: &GithubRepo,
+    number: u32,
+) -> Result<Option<Merge>, RpcError> {
+    let data = gql(core, queries::MERGED, item_vars(repo, number)).await?;
+    parse::merged(data).map_err(unreadable)
+}
+
 /// The repository this one is a fork of, and its default branch.
 pub(crate) async fn parent(
     core: &Core,

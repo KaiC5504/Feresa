@@ -142,10 +142,20 @@ impl Agent {
     }
 
     pub async fn begin_as(&mut self, input: Value) -> (String, HookAnswer) {
+        self.begin_in("Bash", None, input).await
+    }
+
+    pub async fn begin_in(
+        &mut self,
+        tool: &str,
+        subagent: Option<&str>,
+        input: Value,
+    ) -> (String, HookAnswer) {
         self.calls += 1;
         let call = format!("call-{}", self.calls);
+        let before = HookPoint::BeforeShell;
         let answer = self
-            .ask(HookPoint::BeforeShell, &call, input, Value::Null)
+            .ask_for(tool, subagent, before, &call, input, Value::Null)
             .await;
         (call, answer)
     }

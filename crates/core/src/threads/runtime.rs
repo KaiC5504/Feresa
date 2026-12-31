@@ -39,7 +39,8 @@ use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::steps::Steps;
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
-use super::{Act, Answer, Command, Lifted, Reply, Scope, Watched, lock};
+use super::waits;
+use super::{Act, Answer, CUT_OFF_ID, Command, Lifted, Reply, Scope, Watched, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
@@ -65,6 +66,9 @@ const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
 /// How long a killed agent gets to report its exit; the driver waits for its whole tree first.
 const KILL_WAIT: Duration = Duration::from_secs(5);
+/// How long after background work has ended the agent may still start the turn that reports it.
+/// Claude Code does within 100 ms on a PC with room, and has taken 19 s to get to a message.
+const REPORT_WAIT: Duration = Duration::from_secs(60);
 /// How long a handed-over agent's driver gets to stop.
 const DETACH_WAIT: Duration = Duration::from_secs(5);
 /// How long an agent that has messages left gets to exit as the core stops.
@@ -243,6 +247,12 @@ struct ThreadTask {
     /// The turn this failed thread gave up on was cut off, and Retry carries it on.
     resumable: bool,
     idle_since: Option<Instant>,
+    /// Until when the agent may start a turn by itself to report background work that has ended.
+    reports_until: Option<Instant>,
+    /// The chat was saved with work running in the background.
+    left_in_background: bool,
+    /// How many times in a row the agent was started again to be told of work that was cut off.
+    cut_offs: u32,
     told: Told,
     /// The agent's last context report, kept while the thread is loaded.
     context: Option<ContextReport>,
@@ -313,6 +323,7 @@ pub(super) async fn run(
         let due = task.storage.due;
         let context_due = task.context_due();
         let clogged = task.clogged;
+        let reports = task.reports_until;
         let overdue = task.unread_due();
         tokio::select! {
             command = commands.recv() => match command {
@@ -328,6 +339,7 @@ pub(super) async fn run(
             }
             () = until(context_due) => task.context_overdue(),
             () = until(clogged) => task.pass_waiting().await,
+            () = until(reports) => task.reports_until = None,
             () = until(overdue) => task.passed_over().await,
             Some(_) = task.taking.join_next() => task.copied().await,
         }
@@ -417,6 +429,9 @@ impl ThreadTask {
             resumes: 0,
             resumable,
             idle_since: None,
+            reports_until: None,
+            left_in_background: stored.in_background,
+            cut_offs: 0,
             told: Told::default(),
             context: None,
             context_waiting: Vec::new(),
@@ -535,9 +550,16 @@ impl ThreadTask {
     /// on.
     async fn pick_up(&mut self, cut: Cut<'_>) {
         let status = self.state.status;
+        let was_left = std::mem::take(&mut self.left_in_background);
+        let lost = if was_left {
+            self.in_background()
+        } else {
+            Vec::new()
+        };
         self.agent_state_ended().await;
         if !threads::UNDER_WAY.contains(&status) {
-            return;
+            let why = notices::why_cut_off(self.name(), cut);
+            return self.tell_cut_off(&why, lost).await;
         }
         // An agent that is only starting has no turn yet.
         let turn = status != ThreadStatus::Starting;
@@ -835,6 +857,7 @@ impl ThreadTask {
                     return;
                 }
                 self.stays_for_the_owner().await;
+                self.cut_offs = 0;
                 let given = id.is_some();
                 let id = id.unwrap_or_else(|| ItemId(new_id()));
                 let sent = self.send(id, text, images, mentions, attachments).await;
@@ -865,7 +888,13 @@ impl ThreadTask {
             Command::DropAgent { since } => {
                 self.settle().await;
                 if !self.busy() && self.idle_since == Some(since) {
+                    let lost = self.in_background();
+                    if !lost.is_empty() {
+                        self.kill_agent().await;
+                    }
                     self.drop_agent().await;
+                    let why = notices::why_let_go(self.name());
+                    self.tell_cut_off(&why, lost).await;
                 }
             }
             // The loop that ran this command looks for an agent on the old program.
@@ -1056,7 +1085,7 @@ impl ThreadTask {
                 if let Some(reason) = guard::refuses(&core, &self.session_id, &ask).await {
                     tracing::info!(thread = %self.id.0, reason, "a command was refused");
                     HookAnswer::Refuse(reason)
-                } else if let Some(reason) = unnamed(&ask) {
+                } else if let Some(reason) = unnamed(&ask).or_else(|| waits::too_long(&ask)) {
                     HookAnswer::Refuse(reason)
                 } else if let Some(reason) =
                     held(&mut self.steps, &self.state.meta.mcp_servers, &ask)
@@ -1239,6 +1268,7 @@ impl ThreadTask {
         match &event {
             ThreadEvent::TurnStarted { turn_id } => {
                 self.turn = Some(turn_id.clone());
+                self.reports_until = None;
                 if std::mem::take(&mut self.cut_off) {
                     self.work = Work::None;
                 }
@@ -1321,7 +1351,7 @@ impl ThreadTask {
             let point = self.agent_point();
             self.storage.schedule(self.state.seq, &point);
         }
-        if self.tape_full() && self.quiet() {
+        if self.tape_full() && self.has_reported() {
             tracing::info!(thread = %self.id.0, "the agent's tape is past its limit; letting the agent go");
             self.drop_agent().await;
         }
@@ -1336,6 +1366,11 @@ impl ThreadTask {
     /// The agent has nothing left to do, and ending it loses nothing.
     fn quiet(&self) -> bool {
         !self.holds_messages() && self.resting()
+    }
+
+    /// Quiet, with nothing that has just ended in the background left to report.
+    fn has_reported(&self) -> bool {
+        self.quiet() && self.reports_until.is_none()
     }
 
     /// A message is on its way to the agent, or waits for more than the end of its turn.
@@ -1367,6 +1402,7 @@ impl ThreadTask {
         self.answer_context_waiting();
         self.set_idle(false);
         self.remote_control_ended().await;
+        self.background_ended().await;
     }
 
     /// Lets go of the agent, which ends once its input has. What it still says is read until it has
@@ -1440,6 +1476,7 @@ impl ThreadTask {
         self.link = running.link;
         self.position = position;
         self.held_asks.clear();
+        self.reports_until = None;
     }
 
     async fn agent_gone(&mut self, exit: Option<Exit>) {
@@ -1453,6 +1490,12 @@ impl ThreadTask {
     /// on go to the next one.
     async fn agent_ended(&mut self, cut: Cut<'_>, conversation_gone: bool) {
         let was_busy = self.busy();
+        // Claude Code itself tells a turn that is carried on, but starts none for it.
+        let lost = if was_busy {
+            Vec::new()
+        } else {
+            self.in_background()
+        };
         let turn = self.mid_turn();
         let unanswered = match &self.work {
             Work::Turn(unanswered) | Work::CarryOn(unanswered) => unanswered.clone(),
@@ -1482,6 +1525,49 @@ impl ThreadTask {
         self.turn_closed().await;
         if !matches!(self.state.status, ThreadStatus::Idle | ThreadStatus::Failed) {
             self.set_status(ThreadStatus::Idle).await;
+        }
+        let why = notices::why_cut_off(self.name(), cut);
+        self.tell_cut_off(&why, lost).await;
+    }
+
+    /// What runs in the background, by name.
+    fn in_background(&self) -> Vec<String> {
+        self.tasks_running().map(|task| task.name.clone()).collect()
+    }
+
+    /// Starts the agent of a chat at rest again to tell it what was `lost`: nothing else would
+    /// wake a chat that waits for it.
+    async fn tell_cut_off(&mut self, why: &str, lost: Vec<String>) {
+        if lost.is_empty() || self.state.status != ThreadStatus::Idle || !self.is_wanted().await {
+            return;
+        }
+        tracing::info!(thread = %self.id.0, "background work was cut off: {why}");
+        if self.cut_offs >= MAX_RESUMES {
+            let text = notices::cut_off_again(why, &lost);
+            self.notice(NoticeKind::Error, text.clone()).await;
+            return self.alert(AlertKind::Failed, None, text).await;
+        }
+        self.cut_offs += 1;
+        let id = ItemId(format!("{CUT_OFF_ID}{}", new_id()));
+        let text = notices::cut_off(why, &lost);
+        let sent = self.send(id, text, Vec::new(), Vec::new(), Vec::new());
+        if let Err(err) = sent.await {
+            self.fail(err.message, false).await;
+        }
+    }
+
+    /// The session runs here, and the owner is not done with it.
+    async fn is_wanted(&self) -> bool {
+        let id = self.session_id.clone();
+        let session = self.core.store.call(move |db| sessions::get(db, &id)).await;
+        match session {
+            Ok(session) => {
+                session.is_some_and(|it| it.place.is_here() && !it.archived && !it.safe_to_remove)
+            }
+            Err(err) => {
+                tracing::error!(thread = %self.id.0, "cannot read the chat's session: {err:#}");
+                false
+            }
         }
     }
 
@@ -1585,7 +1671,6 @@ impl ThreadTask {
     /// A `resumable` turn was cut off where Retry can carry it on.
     async fn fail(&mut self, message: String, resumable: bool) {
         self.drop_agent().await;
-        self.background_ended().await;
         self.turn_closed().await;
         self.take_back().await;
         self.work = Work::None;
@@ -1785,7 +1870,7 @@ impl ThreadTask {
         };
         let driver = self.core.config.drivers.get(self.kind);
         let installed = driver.as_ref().and_then(|driver| driver.install());
-        installed.is_some_and(|it| newer(&it.version, running)) && self.quiet()
+        installed.is_some_and(|it| newer(&it.version, running)) && self.has_reported()
     }
 
     /// Starts the agent again on the updated program, as its next message would have.
@@ -2201,6 +2286,7 @@ impl ThreadTask {
         let seq = self.state.seq + 1;
         let before = self.state.status;
         let background_before = self.state.meta.background_agents;
+        let running_before = self.tasks_running().count();
         if let Err(err) = self.state.apply(seq, &event) {
             tracing::warn!(thread = %self.id.0, "an event did not apply: {err}");
         }
@@ -2212,6 +2298,14 @@ impl ThreadTask {
         });
         if self.state.meta.background_agents != background_before {
             self.background_changed().await;
+        }
+        let running = self.tasks_running().count();
+        if running < running_before && self.agent.is_some() {
+            self.reports_until = Some(Instant::now() + REPORT_WAIT);
+        }
+        if (running == 0) != (running_before == 0) {
+            // The idle clock starts over, with the other limit.
+            self.set_idle(true);
         }
         let status = self.state.status;
         if status != before {
@@ -2526,7 +2620,12 @@ impl ThreadTask {
         }
         self.idle_since = since;
         let remote = self.remote_control_on();
-        let idle = since.map(|since| Idle { since, remote });
+        let in_background = self.tasks_running().next().is_some();
+        let idle = since.map(|since| Idle {
+            since,
+            remote,
+            in_background,
+        });
         self.core.threads.set_idle(&self.id, idle);
     }
 

@@ -13,6 +13,7 @@ struct BrowserPlace: View {
     /// The page asked for; until one is, the one in front on the PC.
     @State private var chosen: String?
     @State private var room = CGSize.zero
+    @State private var measured: CGSize?
     @State private var looked: Spot?
     @State private var typing = false
     @State private var editing = false
@@ -37,11 +38,17 @@ struct BrowserPlace: View {
     private var closed: Bool { view?.pages?.window == false }
     private var claudeIsHere: Bool { tab.map { $0.claude != nil && !$0.taken } ?? false }
 
+    /// A page is not laid out anew for the keyboard of the address or of what it asks.
+    private var keepsRoom: Bool { editing || asks != nil }
+    private var isCovered: Bool { model.lock.covers || model.asking != nil }
+    private var asks: PageAsk? { away || claudeIsHere || closed ? nil : tab?.ask }
+
     var body: some View {
         ZStack(alignment: .top) {
             colours
             page
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { if !editing { room = $0 } }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { measured = $0 }
+                .onChange(of: keepsRoom ? nil : measured) { _, new in if let new { room = new } }
                 .padding(.bottom, below)
                 .background(alignment: .bottomLeading) { pageTyping }
             // The clock is white whatever the page.
@@ -69,6 +76,14 @@ struct BrowserPlace: View {
         .sheet(isPresented: $list) {
             PagesSheet(tabs: tabs, shown: tab?.id, pick: { chosen = $0 }, close: { live.send(.close, to: $0) }, new: { edit(new: true) })
         }
+        .pageAsks(asks, covered: isCovered, in: thread, pc: model.pc(of: thread)) { ask, reply in
+            guard let page = tab?.id else { return true }
+            guard let why = await model.use(page, of: thread, .answer(ask: ask.id, reply: reply)) else { return true }
+            withAnimation(.glide) { trouble = why }
+            return false
+        }
+        // iOS shows no question while a sheet is open.
+        .onChange(of: asks?.id) { _, id in if id != nil { list = false } }
         .task(id: Spot(page: chosen, room: room)) { await look() }
         .onAppear { live.start(model, thread: thread) }
         .onDisappear {
@@ -77,7 +92,7 @@ struct BrowserPlace: View {
             model.turnAway(from: thread, terminals: false)
         }
         // It would stand over the cover, and over what waits.
-        .onChange(of: model.lock.covers || model.asking != nil) { _, covered in if covered { list = false } }
+        .onChange(of: isCovered) { _, covered in if covered { list = false } }
         .onChange(of: model.pagePicture, initial: true) { _, new in live.take(new) }
         .onChange(of: tab?.id, initial: true) { _, id in
             live.turn(to: id)
@@ -85,7 +100,7 @@ struct BrowserPlace: View {
             // A tap can open another page, and one that is closed gives way to the next.
             if chosen != nil, let id { chosen = id }
         }
-        .onChange(of: tabs.map(\.id)) { _, ids in if let chosen, !ids.contains(chosen), !opening { self.chosen = nil } }
+        .onChange(of: tabs.map(\.id)) { _, ids in if let chosen, !ids.contains(chosen), !opening { self.chosen = view?.pages?.shown } }
         .onChange(of: claudeIsHere ? nil : tab?.field) { _, field in typing = field != nil && !editing }
         .task(id: trouble ?? live.trouble) {
             guard trouble ?? live.trouble != nil else { return }

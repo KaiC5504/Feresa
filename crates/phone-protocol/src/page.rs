@@ -35,6 +35,9 @@ pub struct PageTab {
     /// The field that is typed in; the phone shows its keyboard while there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<PageField>,
+    /// What the browser asks outside of the page's picture; the page may stand still until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<PageAsk>,
     /// Why it could not be loaded, in a sentence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trouble: Option<String>,
@@ -61,6 +64,81 @@ pub enum PageField {
     #[default]
     #[serde(other)]
     Text,
+}
+
+/// `id` names it in the answer; the next one has another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PageAsk {
+    pub id: String,
+    pub what: PageAskKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PageAskKind {
+    /// An alert or a question of the page. Without `no` there is only the one button.
+    Words {
+        title: String,
+        text: String,
+        yes: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no: Option<String>,
+        /// It has a field to write in, which holds this at first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
+    /// The site wants a user name and a password.
+    SignIn { title: String, text: String },
+    /// A drop-down list.
+    List {
+        title: String,
+        options: Vec<PageOption>,
+    },
+    Files {
+        several: bool,
+        /// Endings such as `.pdf` and types such as `image/*`; any file when empty.
+        accepts: Vec<String>,
+    },
+    /// From a newer PC.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Answered by its place in the list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(default)]
+pub struct PageOption {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub chosen: bool,
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub enum PageReply {
+    /// Put away without an answer.
+    No {},
+    Yes {},
+    Text {
+        text: String,
+    },
+    SignIn {
+        user: String,
+        password: String,
+    },
+    Pick {
+        at: u32,
+    },
+    /// The ids of files whose parts were sent before, as `Request::PageFilePart`.
+    Files {
+        files: Vec<String>,
+    },
 }
 
 /// Points are those of the page's picture.
@@ -95,6 +173,11 @@ pub enum PageAct {
     Close {},
     TakeOver {},
     GiveBack {},
+    /// To the `PageAsk` with this id.
+    Answer {
+        ask: String,
+        reply: PageReply,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

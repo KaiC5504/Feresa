@@ -8,6 +8,7 @@ pub mod policy;
 mod runtime;
 mod steps;
 mod store;
+mod waits;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -329,6 +330,10 @@ struct Entry {
     generation: u64,
     commands: mpsc::UnboundedSender<Command>,
 }
+
+/// Starts the id of a message in which Feresa tells the agent what was cut off, which the owner
+/// did not write.
+pub(crate) const CUT_OFF_ID: &str = "cut-off-";
 
 impl Threads {
     /// Unsubscribes dropped connections everywhere and starts letting idle agents go.

@@ -5,6 +5,7 @@
 mod advisor;
 pub(crate) mod code;
 mod commits;
+mod merged;
 mod read;
 mod risky;
 mod signs;
@@ -20,6 +21,7 @@ use tokio::sync::watch;
 
 pub use self::advisor::{Advice, ClaudeOutsideAdvisor, NoOutsideAdvisor, OutsideAdvisor, Passage};
 pub(crate) use self::code::{Held, holds, takes};
+pub(crate) use self::merged::Merges;
 pub(crate) use self::read::read;
 use crate::Core;
 use crate::github;

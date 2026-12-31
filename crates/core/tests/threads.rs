@@ -1806,6 +1806,117 @@ async fn background_tasks_stop_with_the_agent() {
     h.stop().await;
 }
 
+fn builds(ended: Option<TaskOutcome>) -> ThreadEvent {
+    let task = BackgroundTask {
+        id: "c1".into(),
+        kind: TaskKind::Command,
+        name: "Measure the pages".into(),
+        detail: None,
+        by_subagent: false,
+        item_id: None,
+        started_ms: 1_000,
+        ended: ended.map(|outcome| TaskEnd {
+            outcome,
+            at_ms: 2_000,
+        }),
+    };
+    ThreadEvent::Meta {
+        meta: ThreadMeta {
+            background_tasks: vec![task],
+            ..ThreadMeta::default()
+        },
+    }
+}
+
+/// A chat whose turn has ended while a command of it still runs.
+async fn waits_for_a_command(h: &mut Harness, a: &mut Client) -> Agent {
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Measure it in the background").await;
+    let mut agent = h.agent().await;
+    agent.session("s1").await;
+    agent.takes_next().await;
+    turn_starts(&agent, "t1").await;
+    agent.emit(builds(None)).await;
+    turn_ends(&agent, "t1").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    agent
+}
+
+#[tokio::test]
+async fn a_background_command_keeps_its_agent_until_it_has_ended() {
+    let mut h = Harness::with(|config| {
+        config.policy.idle_timeout = Duration::from_millis(50);
+        config.policy.max_idle_agents = 0;
+    })
+    .await;
+    let mut a = h.client().await;
+    let mut agent = waits_for_a_command(&mut h, &mut a).await;
+    feresa_testing::pause(
+        Duration::from_millis(400),
+        "the agent may not be let go in this time",
+    )
+    .await;
+    assert!(agent.alive(), "an agent with a command running was let go");
+
+    agent.emit(builds(Some(TaskOutcome::Done))).await;
+    agent.dropped().await;
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_is_told_at_once_of_a_command_that_ended_with_its_agent() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let agent = waits_for_a_command(&mut h, &mut a).await;
+    agent.exit_with(1, "out of memory").await;
+
+    let mut next = h.agent().await;
+    assert_eq!(next.spec.resume.as_deref(), Some("s1"));
+    let told = next.message().await.1;
+    assert!(told.contains("- Measure the pages"), "{told}");
+    assert!(told.contains("out of memory"), "{told}");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_whose_commands_keep_being_cut_off_waits_for_the_owner() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let mut agent = waits_for_a_command(&mut h, &mut a).await;
+    for turn in ["t2", "t3", "t4"] {
+        agent.exit_with(1, "").await;
+        agent = h.agent().await;
+        agent.takes_next().await;
+        turn_starts(&agent, turn).await;
+        agent.emit(builds(None)).await;
+        turn_ends(&agent, turn).await;
+        a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    }
+    agent.exit_with(1, "").await;
+    let events = a.thread_events_until(is_notice).await;
+    let said = notices(&events, NoticeKind::Error);
+    assert!(said[0].contains("Measure the pages"), "{said:?}");
+    a.sync().await;
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_let_go_with_a_command_running_is_told_so() {
+    let mut h =
+        Harness::with(|config| config.policy.background_timeout = Duration::from_millis(50)).await;
+    let mut a = h.client().await;
+    let mut agent = waits_for_a_command(&mut h, &mut a).await;
+    assert_eq!(agent.input().await, Input::Kill);
+    agent.exit_with(0, "").await;
+
+    let told = h.agent().await.message().await.1;
+    assert!(told.contains("- Measure the pages"), "{told}");
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn stop_task_reaches_the_driver_only_for_a_running_task() {
     let mut h = harness().await;
@@ -5617,6 +5728,34 @@ async fn a_running_chat_moves_to_the_updated_claude_code_once_its_turn_ends() {
     let next = h.agent().await;
     assert_eq!(next.spec.resume.as_deref(), Some("s1"));
     assert_eq!(releases.started_on(), ["2.1.0", "2.1.1"]);
+    h.stop().await;
+}
+
+/// Claude Code starts the turn that reports a command a moment after it says the command ended.
+#[tokio::test]
+async fn a_chat_reports_its_command_before_it_moves_to_the_updated_claude_code() {
+    let (releases, mut updates) = FakeReleases::new("2.1.0", "2.1.0");
+    let mut h = Harness::with(|config| releases.install_in(config)).await;
+    let mut a = h.client().await;
+    let mut agent = waits_for_a_command(&mut h, &mut a).await;
+    let version = Output::Program("2.1.0".into());
+    agent.output.send(version).await.unwrap();
+    *releases.latest.lock().unwrap() = "2.1.1".into();
+    let core = h.running().core.clone();
+    let check = tokio::spawn(async move { check_claude_code(&core).await });
+    update_asked(&mut updates).await.send(Ok(())).unwrap();
+    check.await.unwrap();
+
+    agent.emit(builds(Some(TaskOutcome::Done))).await;
+    a.thread_events_until(|e| matches!(e, ThreadEvent::Meta { .. }))
+        .await;
+    a.sync().await;
+    assert!(agent.alive(), "it has not reported the command yet");
+    turn_starts(&agent, "t2").await;
+    turn_ends(&agent, "t2").await;
+    assert_eq!(agent.input().await, Input::Kill);
+    agent.exit_with(0, "").await;
+    h.agent().await;
     h.stop().await;
 }
 

@@ -29,7 +29,7 @@ pub(crate) use local::{answer, compare};
 pub(crate) use project::send as send_project;
 pub(crate) use send::{look_at, modified_ms, notes, send, stop};
 pub(crate) use take::{
-    Landing, Staging, landing, landing_in, place_all, refused, remove_unfinished, take,
+    Landing, Staging, is_name, landing, landing_in, place_all, refused, remove_unfinished, take,
 };
 
 use super::Unreachable;

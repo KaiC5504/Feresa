@@ -819,6 +819,32 @@ fn unwritten(err: io::Error) -> Stop {
     })
 }
 
+pub async fn give_to_page(
+    device: &Device,
+    path: PathBuf,
+    name: &str,
+) -> Result<String, PhoneError> {
+    let file_id = Uuid::now_v7().to_string();
+    let unread = |_| failed(UNREADABLE);
+    let bytes = path.metadata().map_err(unread)?.len();
+    let mut at = 0;
+    loop {
+        let part = read_part(&path, at, bytes).map_err(unread)?;
+        let next = at + part.len() as u64;
+        let request = Request::PageFilePart {
+            file_id: file_id.clone(),
+            name: usable_name(name),
+            at,
+            data: BASE64.encode(part),
+        };
+        device.act(request).await?;
+        at = next;
+        if at == bytes {
+            return Ok(file_id);
+        }
+    }
+}
+
 /// `UnexpectedEof` when the file is shorter than it was.
 fn read_part(path: &Path, at: u64, bytes: u64) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?;

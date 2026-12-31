@@ -121,12 +121,15 @@ fn refs(branch: &str) -> (String, String) {
 /// Fetches `origin`'s default branch and answers its name; `None` when `latest` says why not.
 async fn fetch(repo: &Path, latest: &mut Latest) -> anyhow::Result<Option<String>> {
     // Exits 2 when there is none.
-    let origin = git::run_unless(repo, &["remote", "get-url", "origin"], 2).await?;
+    let get_url = ["remote", "get-url", "origin"];
+    let (origin, known) = tokio::try_join!(
+        git::run_unless(repo, &get_url, 2),
+        worktrees::origin_head(repo)
+    )?;
     if origin.is_none() {
         latest.state = State::Alone;
         return Ok(None);
     }
-    let known = worktrees::origin_head(repo).await?;
     let known = known.and_then(|head| Some(head.strip_prefix("origin/")?.to_owned()));
     let branch = match known {
         Some(branch) => branch,
