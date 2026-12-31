@@ -28,6 +28,8 @@ const ZOOMS_EVERY = 2;
 /** Often enough that a save shows at once. */
 const FILES_EVERY = 400;
 const SETTLES_WITHIN = 1_500;
+/** One whose process has ended never answers. */
+const TAKES_IN_WITHIN = 5_000;
 const FINDS_WITHIN = 1_500;
 const SOUND_PROCESS = "audio.mojom.AudioService";
 /** The page has had the key by then. */
@@ -228,15 +230,17 @@ export class Pages {
     }
   }
 
-  private attach(id: string, number: number) {
+  private async attach(id: string, number: number) {
     const contents = webContents.fromId(number);
     if (contents?.getType() !== "webview" || contents.hostWebContents !== this.shell.window?.webContents) throw new Error("That is not a page.");
     const coming = this.popups.coming.get(id);
     this.popups.coming.delete(id);
     const page = this.setUp(contents, id, coming?.opener);
-    if (coming === undefined) return;
-    page.willLoad(coming.url);
-    page.loadFrom(coming.url, coming.from);
+    if (coming !== undefined) page.willLoad(coming.url);
+    // Its first address brings a new process, where scripts still on their way come after the document's own. It
+    // answers in order, so then it has them all.
+    await Promise.race([page.cdp.send("Page.getFrameTree").catch(() => {}), sleep(TAKES_IN_WITHIN)]);
+    if (coming !== undefined && page.alive && page.asked === coming.url) page.loadFrom(coming.url, coming.from);
   }
 
   setUp(contents: WebContents, id: string, opener?: OpenPage): OpenPage {

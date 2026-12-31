@@ -378,6 +378,7 @@ export default async function check(says) {
       const hostile = `${web.address.replace("127.0.0.1", "localhost")}/hostile`;
       await go(`${web.address}/cookies`);
       await loaded("/cookies");
+      await painted("/cookies");
       const opens = async (part, selector, modifiers) => {
         web.told.length = 0;
         await press(main, part, selector, { modifiers });
@@ -391,6 +392,7 @@ export default async function check(says) {
       await page.getByRole("tab", { name: "Cookies" }).click();
       await go(hostile);
       await loaded("/hostile");
+      await painted("/hostile");
       for (const [selector, modifiers, wanted] of [["#a", [], "GET lax"], ["#a", ["control"], "GET lax"], ["#w", [], "GET lax"], ["#p", [], "POST"], ["#p", ["control"], "POST"], ["#p", ["shift"], "POST"]]) {
         is(`what goes along from another site with ${selector} ${modifiers}`, await opens("/hostile", selector, modifiers), wanted);
         await tab("Hostile").click();
@@ -523,9 +525,13 @@ export default async function check(says) {
       // Reading it all the time would hold back the very save: Windows replaces no file that is being read.
       await when("all of it on the disk", () => statSync(onDisk).size === kept.length && readFileSync(onDisk, "utf8") === kept);
       writeFileSync(join(folder, "other.html"), "<!doctype html><title>Other</title><script>heard = []; onstorage = ({ key, newValue }) => heard.push([key, newValue].join()); localStorage.early = 'yes'</script>");
-      await app.newTab("Browser");
-      await page.getByRole("combobox", { name: "Address" }).last().fill(join(folder, "other.html"));
-      await page.getByRole("combobox", { name: "Address" }).last().press("Enter");
+      const goInNewTab = async (address) => {
+        await app.newTab("Browser");
+        const typed = page.getByRole("combobox", { name: "Address" }).last();
+        await typed.fill(address);
+        await typed.press("Enter");
+      };
+      await goInNewTab(join(folder, "other.html"));
       const inOther = (work) => inPage(main, "/site/other.html", work);
       await when("the word of another tab", () => inStore("localStorage.early === 'yes'"));
       await inStore("localStorage.b = 'three'");
@@ -534,6 +540,15 @@ export default async function check(says) {
       await sleep(500);
       is("two tabs that write the same at once", await inStore("localStorage.both"), await inOther("localStorage.both"));
       await call("browser_act", { id: (await state("/site/other.html")).id, action: "close" }).catch(() => {});
+      // Whether its storage is there before its first script is a race, so one tab alone would not show it.
+      for (let at = 1; at <= 6; at++) {
+        const file = `first${at}.html`;
+        writeFileSync(join(folder, file), `<!doctype html><title>First ${at}</title><script>try { localStorage.first = ${at}; said = localStorage.first } catch (error) { said = String(error) }</script>`);
+        await goInNewTab(join(folder, file));
+        const said = await when("the first page of a new tab", () => inPage(main, `/site/${file}`, "globalThis.said").catch(() => undefined));
+        is("what the first page of a new tab stores", said, String(at));
+        await page.getByRole("button", { name: `Close First ${at}`, exact: true }).click();
+      }
       await tab("Store").last().click();
       await tab("Store", true).waitFor();
       await go(home);
