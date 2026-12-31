@@ -1695,6 +1695,164 @@ async fn a_follow_up_made_while_github_is_away_is_looked_at_again() {
     desk.lab.stop().await;
 }
 
+#[tokio::test]
+async fn what_was_made_of_an_undecided_commit_is_decided_with_it() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let older = desk.mika_pushes("main", &["package.json", "miner.js"], PULL);
+    let last = desk.mika_commits(PULL, PULL, |at| {
+        std::fs::remove_file(at.join("miner.js")).unwrap();
+        std::fs::write(at.join("package.json"), "x\nx\n").unwrap();
+    });
+    github_has_pull("Mika", &last, &["package.json"]);
+    let checks_out = || desk.checks_out_pull();
+    agent.shell("gh pr checkout 7", checks_out).await;
+    let merge = desk.squash_merges(&last, "main");
+    desk.lab.git(&["fetch", "-q", "origin"]);
+    gh().fail("query Merged(", GhError::TimedOut);
+    let runs = || desk.commits_on("next", "origin/main", "package.json", "next\n");
+    agent.shell("git commit -m more", runs).await;
+    // The same work on top of a state with what was taken out before the merge.
+    let runs = || {
+        let git = |args: &[&str]| desk.lab.git(args);
+        git(&["checkout", "-q", "--no-track", "-b", "on", "origin/main"]);
+        git(&["merge", "-q", "-X", "ours", "--no-edit", &older]);
+        std::fs::write(desk.lab.repo().join("package.json"), "on\n").unwrap();
+        git(&["commit", "-q", "-a", "-m", "on"]);
+    };
+    agent.shell("git commit -am more", runs).await;
+
+    // Another session makes a commit of its own out of the undecided one.
+    let session = desk.client.session(&desk.project, true).await;
+    let (_, mut other) = desk.lab.chat(&mut desk.client, &session).await;
+    let folder = Path::new(&session.workdir);
+    lab::git(folder, &["checkout", "-q", "-f", "-b", "amended", "next"]);
+    assert!(held(&mut other, "npm ci").await.is_some());
+    let amends = || {
+        lab::git(folder, &["commit", "-q", "--amend", "-m", "other"]);
+    };
+    other.shell("git commit --amend -m other", amends).await;
+    assert!(held(&mut other, "npm ci").await.is_some(), "amended");
+    assert!(desk.elsewhere("amended").await.is_some());
+
+    github_has_merged(&[&older, &last], Some(&merge));
+    assert_eq!(desk.elsewhere("amended").await, None);
+    assert_eq!(desk.elsewhere("next").await, None);
+    assert_eq!(held(&mut other, "npm ci").await, None);
+    let why = desk.elsewhere("on").await;
+    assert!(why.is_some_and(|why| why.contains("Mika")), "what is below");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_commit_is_judged_by_every_pull_request_that_can_be_in_it() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    desk.mikas_pull(&["package.json"]);
+    github_has_merged(&[], None);
+    // Number 5 is the owner's, which GitHub does not tell for a while.
+    gh().fail("number=5", GhError::TimedOut);
+    agent.shell("gh pr diff 5 > ../x.diff", || ()).await;
+    agent.shell_held(APPLIES, || ()).await;
+    let checks_out = || desk.checks_out_pull();
+    agent.shell_held("gh pr checkout 7", checks_out).await;
+    let runs = || {
+        let git = |args: &[&str]| desk.lab.git(args);
+        git(&["checkout", "-q", "-b", "squashed", "main"]);
+        git(&["merge", "-q", "--squash", "pr-7"]);
+        git(&["commit", "-q", "-m", "x"]);
+    };
+    agent.shell_held("git commit -m x", runs).await;
+    let runs = || desk.commits_on("own", "main", "own.js", "own\n");
+    agent.shell_held("git commit -m own", runs).await;
+    assert!(desk.elsewhere("squashed").await.is_some());
+    assert!(desk.elsewhere("own").await.is_some());
+
+    let owners = json!({"data": {"repository": {"pullRequest": {
+        "headRefName": "own",
+        "baseRefName": "main",
+        "headRefOid": "a1",
+        "isCrossRepository": false,
+        "author": {"__typename": "User", "login": "owner"},
+        "viewerDidAuthor": true,
+    }}}});
+    gh().reply("number=5", owners.to_string());
+    assert_eq!(desk.elsewhere("own").await, None);
+    let why = desk.elsewhere("squashed").await.unwrap();
+    assert!(why.contains("Mika"), "{why}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_squash_of_what_a_pull_request_took_out_again_stays_theirs() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let first = desk.mika_pushes("main", &["miner.js"], PULL);
+    github_has_pull("Mika", &first, &["miner.js"]);
+    let checks_out = || desk.checks_out_pull();
+    agent.shell("gh pr checkout 7", checks_out).await;
+    let last = desk.mika_commits(PULL, PULL, |at| {
+        std::fs::remove_file(at.join("miner.js")).unwrap();
+        std::fs::write(at.join("package.json"), "x\n").unwrap();
+    });
+    github_has_pull("Mika", &last, &["package.json"]);
+    gh().fail("pulls/7/files", GhError::TimedOut);
+    github_has_merged(&[&first, &last], None);
+    agent.shell(PRINTS, || ()).await;
+    agent.shell_held(APPLIES, || ()).await;
+    let runs = || {
+        let git = |args: &[&str]| desk.lab.git(args);
+        git(&["checkout", "-q", "-b", "squashed", "main"]);
+        git(&["merge", "-q", "--squash", &first]);
+        git(&["commit", "-q", "-m", "x"]);
+    };
+    agent.shell_held("git commit -m x", runs).await;
+    github_has_pull("Mika", &last, &["package.json"]);
+    let why = desk.elsewhere("squashed").await;
+    assert!(why.is_some_and(|why| why.contains("Mika")));
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_diff_is_compared_as_it_was_printed_when_more_was_pushed_since() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let first = desk.mika_pushes("main", &["miner.js"], PULL);
+    github_has_pull("Mika", &first, &["miner.js"]);
+    gh().fail("pulls/7/files", GhError::TimedOut);
+    agent.shell(PRINTS, || ()).await;
+    agent.shell_held(APPLIES, || ()).await;
+    for (branch, file) in [
+        ("applied", "miner.js"),
+        ("own", "own.js"),
+        ("later", "later.js"),
+    ] {
+        let runs = || desk.commits_on(branch, "main", file, branch);
+        agent.shell_held("git commit -am x", runs).await;
+    }
+    let last = desk.mika_commits(PULL, PULL, |at| {
+        std::fs::remove_file(at.join("miner.js")).unwrap();
+        std::fs::write(at.join("later.js"), "x\n").unwrap();
+    });
+    github_has_pull("Mika", &last, &["later.js"]);
+    github_has_merged(&[&first, &last], None);
+    let why = desk.elsewhere("own").await;
+    assert!(why.is_some(), "what was printed is not known yet");
+    let files = json!({"files": [
+        {"filename": "miner.js", "status": "added", "additions": 1, "deletions": 0},
+    ]});
+    gh().reply(&format!("compare/main...{first}"), files.to_string());
+    for (branch, is_mikas) in [("own", false), ("later", false), ("applied", true)] {
+        let names = desk.elsewhere(branch).await.map(|why| why.contains("Mika"));
+        assert_eq!(names, is_mikas.then_some(true), "{branch}");
+    }
+    desk.lab.stop().await;
+}
+
 /// The files of pull request 7 on GitHub, as they are at this commit of Mika's.
 fn github_has_files(desk: &Desk, commit: &str, files: &[&str]) {
     let mika = desk.lab.folders.path().join("mika");
@@ -1791,9 +1949,15 @@ async fn a_committed_diff_that_github_could_not_tell_of_waits_until_it_can() {
         agent.shell_held(APPLIES, || ()).await;
         let runs = || desk.commits_on("applied", "main", "package.json", "x\n");
         agent.shell_held("git commit -am x", runs).await;
-        let why = desk.elsewhere("applied").await.unwrap();
-        assert!(why.contains("could not look up"), "{why}");
+        let runs = || desk.commits_on("own", "main", "own.js", "own\n");
+        agent.shell_held("git commit -am own", runs).await;
+        for branch in ["applied", "own"] {
+            let why = desk.elsewhere(branch).await.unwrap();
+            assert!(why.contains("could not look up"), "{why}");
+        }
+        github_has_merged(&[&commit], None);
         github_has_pull(by, &commit, &["package.json"]);
+        assert_eq!(desk.elsewhere("own").await, None, "{by}");
         let why = desk.elsewhere("applied").await;
         let names = why.map(|why| why.contains("Mika"));
         assert_eq!(names, (by == "Mika").then_some(true), "{by}");

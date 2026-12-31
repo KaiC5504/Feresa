@@ -880,7 +880,13 @@ pub(super) async fn made_of<'a>(
     let base: Vec<String> = base(folder).await?.into_iter().collect();
     let tips: Vec<String> = made.iter().map(|it| it.tip.clone()).collect();
     let commits = beyond(folder, &tips, &base).await?;
-    let known = known_of(core, &commits).await?;
+    let ids: Vec<String> = commits.iter().map(|it| it.id.clone()).collect();
+    let claims = core
+        .store
+        .call(move |db| store::undecided_among(db, &ids))
+        .await?;
+    let mut known = known_of(core, &commits).await?;
+    known.retain(|id, _| !claims.iter().any(|it| it.id == *id));
     let new: Vec<&Commit> = commits.iter().filter(|it| tips.contains(&it.id)).collect();
     if new.is_empty() {
         return Ok(found);
@@ -889,7 +895,13 @@ pub(super) async fn made_of<'a>(
         let is_open = |one: &&Commit| {
             let is_after = made.iter().any(|it| it.tip == one.id && it.at >= *at);
             let is_told = pull.head.split(' ').any(|head| head == one.id);
-            is_after && !is_told && !found.iter().any(|it| it.commit.id == one.id)
+            let is_claimed = claims
+                .iter()
+                .any(|it| it.id == one.id && (&it.repo, it.number) == (&pull.repo, pull.number));
+            let is_settled = found
+                .iter()
+                .any(|it| it.commit.id == one.id && it.undecided.is_none());
+            is_after && !is_told && !is_claimed && !is_settled
         };
         let open: Vec<&Commit> = new.iter().copied().filter(is_open).collect();
         let mut heads = Vec::new();
@@ -913,7 +925,7 @@ pub(super) async fn made_of<'a>(
         if let Some(printed) = printed
             && open.iter().any(|it| !known.contains_key(&it.id))
         {
-            let Some(now) = super::code::printed_now(core, id, printed, until).await? else {
+            let Some(now) = super::code::printed_now(core, id, home, printed, until).await? else {
                 continue;
             };
             if whose.author.is_empty() {
@@ -921,21 +933,11 @@ pub(super) async fn made_of<'a>(
             }
             patch = patch_of(pull, &now, &its);
         }
-        if let Some(Patch::Unknown { head }) = &patch {
-            for one in open.iter().filter(|it| !known.contains_key(&it.id)) {
-                found.push(Made {
-                    of: pull,
-                    commit: one.made_of(&whose),
-                    undecided: Some(Undecided {
-                        id: one.id.clone(),
-                        head: head.clone(),
-                        shared: None,
-                    }),
-                });
-            }
-            continue;
-        }
-        if whose.author.is_empty() {
+        let unknown = match &patch {
+            Some(Patch::Unknown { head }) => Some(head.clone()),
+            _ => None,
+        };
+        if whose.author.is_empty() && unknown.is_none() {
             continue;
         }
         let mut printed = HashSet::new();
@@ -947,14 +949,19 @@ pub(super) async fn made_of<'a>(
             }));
             printed = has;
         }
-        if its.is_empty() {
+        if its.is_empty() && unknown.is_none() {
             continue;
         }
+        let ids: Vec<String> = its.iter().map(|it| it.id.clone()).collect();
+        let look = move |db: &mut rusqlite::Connection| {
+            let put_together = store::put_together(db, &ids)?;
+            Ok((store::undecided_among(db, &ids)?, put_together))
+        };
+        let (doubtful, put_together) = core.store.call(look).await?;
         let is_here = |it: &&Commit| !it.written.is_empty();
         let ids = its.iter().filter(is_here).chain(new.iter().copied());
         let ids: Vec<&str> = ids.map(|it| it.id.as_str()).collect();
         let changes = changes(folder, &ids).await?;
-        // GitHub is asked only once a commit here has some of the code.
         let mut merged = None;
         for one in open {
             // Rebased or picked, it is the same code, so that an OK stays.
@@ -969,10 +976,12 @@ pub(super) async fn made_of<'a>(
                 continue;
             }
             let below = down_from(&commits, &one.id);
+            // What was put together here is not known by who wrote it, so an amended one is compared.
             let is_below = |it: &&Commit| {
+                let is_known = !put_together.contains(&it.id);
                 below
                     .iter()
-                    .any(|b| b.id == it.id || b.written == it.written)
+                    .any(|b| b.id == it.id || (is_known && b.written == it.written))
             };
             let left = its.iter().filter(|it| !is_below(it));
             let mut shared: Vec<(String, Vec<String>)> = left
@@ -986,34 +995,44 @@ pub(super) async fn made_of<'a>(
                 })
                 .collect();
             shared.retain(|(_, both)| !both.is_empty());
-            if shared.is_empty() {
-                continue;
-            }
-            if merged.is_none() {
+            // GitHub is asked for a merge only once a commit here has some of the code.
+            if !shared.is_empty() && merged.is_none() {
                 merged = Some(merged::merges_of(core, home, pull, until).await?);
             }
-            let mut undecided = None;
-            match merged.as_ref().unwrap() {
-                Some(it) => {
+            let is_told = match &merged {
+                Some(Some(it)) => {
                     merged::leave_out_merged(folder, home, &one.id, it, &mut shared).await?;
+                    true
                 }
-                None => {
-                    undecided = Some(Undecided {
-                        id: one.id.clone(),
-                        head: pull.head.clone(),
-                        shared: Some(shared.clone()),
-                    });
-                }
+                Some(None) => false,
+                None => true,
+            };
+            let mut open: Vec<String> = shared.iter().map(|(id, _)| id.clone()).collect();
+            open.retain(|id| doubtful.iter().any(|it| it.id == *id));
+            let is_theirs = is_told && open.len() < shared.len();
+            if shared.is_empty() && unknown.is_none() {
+                continue;
             }
-            if !shared.is_empty() {
-                found.push(Made {
-                    of: pull,
-                    commit: one.made_of(&whose),
-                    undecided,
-                });
-            }
+            let undecided = (!is_theirs).then(|| Undecided {
+                id: one.id.clone(),
+                repo: whose.repo.clone(),
+                number: whose.number,
+                author: whose.author.clone(),
+                head: unknown.clone().unwrap_or_else(|| pull.head.clone()),
+                shared,
+                is_unknown: unknown.is_some(),
+                open,
+            });
+            found.push(Made {
+                of: pull,
+                commit: one.made_of(&whose),
+                undecided,
+            });
         }
     }
+    let settled = found.iter().filter(|it| it.undecided.is_none());
+    let settled: HashSet<String> = settled.map(|it| it.commit.id.clone()).collect();
+    found.retain(|it| it.undecided.is_none() || !settled.contains(&it.commit.id));
     Ok(found)
 }
 

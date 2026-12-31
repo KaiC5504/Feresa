@@ -380,11 +380,15 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE outside_readers ADD COLUMN what TEXT;
     ",
-    // 29: the commits kept as a stranger's only while GitHub cannot say that they are the owner's
+    // 29: the commits kept as a stranger's only while GitHub cannot say that they are the owner's,
+    // with each pull request that can be in one
     "
     CREATE TABLE outside_undecided (
-        id TEXT PRIMARY KEY,
-        json TEXT NOT NULL
+        id TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (id, repo, number)
     ) WITHOUT ROWID;
     ",
 ];

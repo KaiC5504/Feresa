@@ -267,10 +267,7 @@ pub fn write(
     if records.read_outside {
         outside::has_read(tx, &sent.id, &records.outside_read)?;
     }
-    outside::keep_commits(tx, &records.outside_commits)?;
-    for commit in &records.outside_undecided {
-        outside::keep_undecided(tx, commit)?;
-    }
+    outside::take_commits(tx, &records.outside_commits, &records.outside_undecided)?;
     for record in &records.threads {
         write_thread(tx, record)?;
     }
