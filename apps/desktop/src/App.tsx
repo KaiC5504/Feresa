@@ -371,7 +371,8 @@ export function App(props: {
       return;
     }
     const open = { kind: link.kind, number: link.number, local: isLocal(link) || undefined };
-    leavePageFor(() => state.showGithub({ projectId: owner, kind: link.kind, open }));
+    const fromSession = state.github()?.fromSession ?? (!tabsCovered() && state.selectedSession() !== undefined);
+    leavePageFor(() => state.showGithub({ projectId: owner, kind: link.kind, open, fromSession }));
   };
   /** The folder on this device a session is about: its own, or its project's here when another device has the session. */
   const folderHere = (sessionId: string | undefined): FolderHere | undefined => {
@@ -1556,6 +1557,7 @@ export function App(props: {
                       projects={realProjects()}
                       sessions={state.sessions()}
                       view={view()}
+                      openedIn={state.github()?.fromSession ? state.selectedSession() : undefined}
                       onView={state.showGithub}
                       store={githubStore}
                       local={localIssues}

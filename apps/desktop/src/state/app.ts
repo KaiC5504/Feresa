@@ -57,6 +57,8 @@ export type GithubView = {
   /** `local` for an issue kept on this PC. */
   open?: { kind: GithubKind; number: number; local?: boolean };
   form?: "new_issue" | "new_pull" | { newPull: string };
+  /** Whether `open` was opened in the session behind the page, where Back then goes. */
+  fromSession?: boolean;
 };
 
 export interface DeleteOptions {
@@ -250,7 +252,7 @@ export function createAppState(
       all.find((p) => p.github !== undefined)?.id ??
       all[0]?.id ??
       "";
-    return { projectId, kind: want.kind ?? kindOf(want) ?? lastGithub.kind ?? "issue", open: want.open, form: want.form };
+    return { projectId, kind: want.kind ?? kindOf(want) ?? lastGithub.kind ?? "issue", open: want.open, form: want.form, fromSession: want.fromSession };
   });
   createEffect(
     on(github, (view) => {
@@ -909,6 +911,7 @@ export function createAppState(
           kind: view.kind ?? kindOf(view) ?? now?.kind,
           open: view.open,
           form: view.form,
+          fromSession: view.fromSession,
         });
       });
     },

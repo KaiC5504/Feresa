@@ -669,7 +669,15 @@
 
 .gh-back {
   gap: 6px;
+  min-width: 0;
   color: var(--text-3);
+}
+
+.gh-back-to {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .gh-item-title {
