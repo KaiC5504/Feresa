@@ -68,6 +68,16 @@ extension Model {
         return await asked("page", "use") { try await $0.usePage(threadId: thread, pageId: page, act: act) }
     }
 
+    /// Gives this copy to the page that shows, and deletes it here; answers the id for the answer.
+    func givePageFile(_ item: Shares.Item, in thread: String) async throws -> String {
+        defer { Files.discard([item]) }
+        #if DEBUG
+        if demo != nil { return DemoLive.shared.givePageFile(item.name) }
+        #endif
+        guard let phone else { throw PhoneError.NotPaired }
+        return try await phone.givePageFile(threadId: thread, path: Files.path(of: item), name: item.name)
+    }
+
     private func asked(_ part: String, _ what: String, _ call: (Phone) async throws -> Void) async -> String? {
         guard let phone else { return PhoneError.NotPaired.localizedDescription }
         do {
