@@ -165,37 +165,22 @@ private struct OverBar: ViewModifier {
     }
 }
 
-/// Which way the reader goes, and since where.
-private final class Reading {
-    var byHand = false
-    var turned: CGFloat = 0
-    var last: CGFloat = 0
-}
-
 private struct FoldsBar: ViewModifier {
     @Binding var folded: Bool
     @State private var reading = Reading()
+    @State private var byHand = false
     @Environment(\.accessibilityReduceMotion) private var still
-
-    private struct At: Equatable {
-        let offset: CGFloat
-        let below: CGFloat
-    }
 
     func body(content: Content) -> some View {
         content
-            .onScrollPhaseChange { _, now in reading.byHand = now != .idle && now != .animating }
-            .onScrollGeometryChange(for: At.self) { page in
+            .onScrollPhaseChange { _, now in byHand = now != .idle && now != .animating }
+            .onScrollGeometryChange(for: Reading.At.self) { page in
                 let offset = page.contentOffset.y + page.contentInsets.top
-                return At(offset: offset, below: page.contentSize.height - page.containerSize.height - offset)
+                return Reading.At(
+                    offset: offset, below: page.contentSize.height - page.containerSize.height - offset,
+                    height: page.contentSize.height, room: page.containerSize.height)
             } action: { _, now in
-                let down = now.offset > reading.last
-                if down != (reading.last > reading.turned) { reading.turned = reading.last }
-                reading.last = now.offset
-                if now.below < 8 || now.offset < 8 { return fold(false) }
-                guard reading.byHand else { return }
-                let gone = now.offset - reading.turned
-                if gone > 24 { fold(true) } else if gone < -12 { fold(false) }
+                if let folds = reading.folds(at: now, byHand: byHand) { fold(folds) }
             }
     }
 
@@ -210,6 +195,6 @@ extension View {
     /// beside it when that folds, and sits on the keyboard when that is up.
     func overBar(fades: Bool = true) -> some View { modifier(OverBar(fades: fades)) }
 
-    /// For a scroll view: down folds the bar, up and either end unfold it.
+    /// For a scroll view, by `Reading`'s rule.
     func foldsBar(_ folded: Binding<Bool>) -> some View { modifier(FoldsBar(folded: folded)) }
 }
