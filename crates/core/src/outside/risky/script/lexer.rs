@@ -425,10 +425,7 @@ fn assign(frame: &mut Frame, language: Language, adds: bool) {
                 }
             }
             Item::Group(sub) if sub.open == Open::Brace => {
-                let mut words = Vec::new();
-                for segment in &sub.inside {
-                    flatten(&segment.items, &mut words);
-                }
+                let words = sub.words();
                 names.extend(words.iter().map(|word| format!(".{}", word.text)));
             }
             _ => break,

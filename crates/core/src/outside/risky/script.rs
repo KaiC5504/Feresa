@@ -27,7 +27,7 @@ impl Language {
     fn of(interpreter: &str) -> Self {
         match interpreter {
             "python" | "py" => Self::Python,
-            "node" | "bun" | "deno" => Self::Js,
+            "node" | "bun" | "deno" | "tsx" => Self::Js,
             "ruby" => Self::Ruby,
             "perl" => Self::Perl,
             "php" => Self::Php,
@@ -162,7 +162,8 @@ pub(super) fn interpreter<'a>(command: &Command<'a>) -> Option<&'a str> {
     // Further on, `node` may as well be a user, a computer or a file.
     let mut names = command.names.iter();
     let found = names.find(|(at, name)| {
-        let is_started = matches!(text(at + 1), "-" | "-c" | "-e" | "--eval")
+        let is_started = text(at + 1) == "-"
+            || super::is_code_flag(name, text(at + 1))
             || (*at > 0 && text(at - 1) == "run");
         INTERPRETERS.contains(name) && !is_user(*at) && is_started
     });
@@ -227,18 +228,18 @@ impl Study {
                 self.nested(&command, &Flow::default(), depth, true);
             }
         }
-        if depth >= MAX_QUOTED {
+        if depth >= MAX_QUOTED || self.is_endless(code) {
             return Found::default();
         }
         let language = Language::of(name);
         let statements = lex(code, language);
-        let outer = (self.in_script, self.language, self.starts);
+        let outer = (self.in_script, self.language, self.starting);
         let outer_holds = std::mem::take(&mut self.script_holds);
         let outer_given = std::mem::take(&mut self.starts_given);
         (self.in_script, self.language) = (true, language);
-        self.starts = Starts::Nothing;
+        self.starting = Starts::Nothing;
         self.run(&statements, &Flow::default(), depth + 1, false);
-        (self.in_script, self.language, self.starts) = outer;
+        (self.in_script, self.language, self.starting) = outer;
         let holds = std::mem::replace(&mut self.script_holds, outer_holds);
         if std::mem::replace(&mut self.starts_given, outer_given) {
             self.found.add(holds);
@@ -343,10 +344,7 @@ impl Study {
                     _ => None,
                 });
                 if let Some(given) = given.filter(|_| is_function) {
-                    let mut words = Vec::new();
-                    for segment in &given.inside {
-                        flatten(&segment.items, &mut words);
-                    }
+                    let words = given.words();
                     names.extend(words.iter().map(|word| word.text.as_str()));
                 }
             }
@@ -366,16 +364,31 @@ impl Study {
         self.values.insert(name.into(), value);
     }
 
-    /// What the function at `at` does with its arguments.
+    /// What the function at `at` does with its arguments, or else the one around it.
     fn starts(&self, command: &Command, at: usize, words: &[&Word]) -> Starts {
-        let Some(function) = self.function_at(command, at) else {
-            return self.starts;
+        self.starts_itself(command, at, words)
+            .unwrap_or(self.starting)
+    }
+
+    fn starts_itself(&self, command: &Command, at: usize, words: &[&Word]) -> Option<Starts> {
+        let function = self.function_at(command, at)?;
+        let is_code = || {
+            // A program that is no text, such as `sys.executable`, runs code too.
+            let reader = words.iter().enumerate().find_map(|(at, word)| {
+                let name = if word.quoted {
+                    first_name(word)
+                } else {
+                    "python"
+                };
+                (SHELLS.contains(&name) || INTERPRETERS.contains(&name)).then_some((at, name))
+            });
+            let is_flagged = reader.is_some_and(|(at, name)| {
+                let mut after = words[at + 1..].iter();
+                after.any(|word| super::is_code_flag(name, &word.text))
+            });
+            is_flagged || words.iter().any(|word| word.text == "shell")
         };
-        let to_shell = || {
-            words
-                .iter()
-                .any(|word| matches!(word.text.as_str(), "shell" | "-c" | "-lc" | "-command"))
-        };
+        let before = at.checked_sub(1).map(|at| text_at(&command.words, at));
         match method_of(&function).1 {
             "system"
             | "popen"
@@ -387,30 +400,51 @@ impl Study {
             | "popen3"
             | "capture2"
             | "capture3"
-            | "create_subprocess_shell" => Starts::Shell,
-            // AppleScript's `do shell script "…"`.
-            "script" if at > 0 && text_at(&command.words, at - 1) == "shell" => Starts::Shell,
+            | "exec_command"
+            | "create_subprocess_shell" => Some(Starts::Shell),
+            // AppleScript's `do shell script "…"`, and Terminal's `do script "…"`.
+            "script" if matches!(before, Some("shell" | "do")) => Some(Starts::Shell),
             "exec" if self.is_shell_exec() && (function == "exec" || is_node_exec(&function)) => {
-                Starts::Shell
+                Some(Starts::Shell)
             }
+            "execute" if function == "os.execute" => Some(Starts::Shell),
+            "spawn" if self.language == Language::Ruby => Some(Starts::Shell),
             "run"
             | "call"
             | "check_call"
             | "check_output"
             | "spawn"
             | "spawnsync"
+            | "execa"
+            | "execvp"
             | "execfile"
             | "execfilesync"
             | "startfile"
-            | "create_subprocess_exec" => {
-                if to_shell() {
-                    Starts::Shell
-                } else {
-                    Starts::Program
-                }
-            }
-            _ => self.starts,
+            | "create_subprocess_exec" => Some(match is_code() {
+                true => Starts::Shell,
+                false => Starts::Program,
+            }),
+            _ => None,
         }
+    }
+
+    /// Whether a call that starts programs is given one by a name that the script gives no value, as
+    /// a function's own argument has none.
+    fn starts_unknown(&self, starts: Starts, words: &[&Word]) -> bool {
+        let is_unknown = |word: &&Word| {
+            is_name(word) && !word.text.contains('.') && self.value_of(&word.text).is_none()
+        };
+        let Some(first) = words.first().filter(|_| starts != Starts::Nothing) else {
+            return false;
+        };
+        let after_flag = words.windows(2).any(|pair| {
+            super::is_code_flag(first_name(first), &pair[0].text) && is_unknown(&pair[1])
+        });
+        let is_filled = starts == Starts::Shell
+            && first.filled
+            && super::variables(&first.text).any(|name| !self.values.contains_key(name));
+        let over_ssh = first_name(first) == "ssh" && words.get(2).is_some_and(is_unknown);
+        is_unknown(first) || (after_flag && starts_text(first)) || is_filled || over_ssh
     }
 
     /// What the function at `at` does with the texts among its arguments: `git` and the like take
@@ -437,10 +471,7 @@ impl Study {
             return false;
         };
         let (_, name) = method_of(&function);
-        let mut words = Vec::new();
-        for segment in &sub.inside {
-            flatten(&segment.items, &mut words);
-        }
+        let words = sub.words();
         if let [only] = words.as_slice()
             && matches!(only.text.as_str(), "eval" | "exec" | "execsync")
             && !only.quoted
@@ -482,10 +513,7 @@ impl Study {
                     .for_each(|part| self.held_run(file_of(part)));
             }
         }
-        self.starts_given |= starts != Starts::Nothing
-            && first.is_some_and(|word| {
-                is_name(word) && !word.text.contains('.') && self.value_of(&word.text).is_none()
-            });
+        self.starts_given |= self.starts_unknown(starts, &words);
         self.keeps(command, at, &words, flow);
         if !flow.is_open() {
             return read;
@@ -494,16 +522,14 @@ impl Study {
             self.found.add(flow.holds);
         }
 
-        let runs = match name {
-            "system" | "popen" | "execsync" | "getoutput" | "getstatusoutput" | "passthru"
-            | "shell_exec" | "runinthiscontext" | "runinnewcontext" | "runincontext" => true,
-            "exec" => is_node_exec(&function) || (self.is_shell_exec() && function == "exec"),
-            "function" | "script" => at > 0 && text_at(&command.words, at - 1) == "new",
-            "run" | "call" | "check_call" | "check_output" | "spawn" | "spawnsync" => words
-                .iter()
-                .any(|word| matches!(word.text.as_str(), "shell" | "-c" | "-command")),
-            _ => false,
-        };
+        let runs = self.starts_itself(command, at, &words) == Some(Starts::Shell)
+            || matches!(
+                name,
+                "runinthiscontext" | "runinnewcontext" | "runincontext"
+            )
+            || (matches!(name, "function" | "script")
+                && at > 0
+                && text_at(&command.words, at - 1) == "new");
         // In `'git tag ' + text` and `['curl', address]` the script itself says what runs.
         let runs_code = |word: &Word| {
             let program = first_name(word);
@@ -643,7 +669,7 @@ impl Study {
             if is_import {
                 value.names = text(at - 1).to_string();
             } else {
-                value.text = self.file_in(&command.items[from..at]);
+                value.text = self.file_in(command.items.get(from..at).unwrap_or(&[]));
             }
             self.values.insert(name, value);
             from = at + 2;
@@ -746,6 +772,11 @@ impl Study {
             Item::Word(word) if word.text == "require" => {
                 Some(self.file_in(&segment.items[at + 1..]))
             }
+            Item::Word(word) if word.text.ends_with("promisify") => {
+                let mut given = Vec::new();
+                flatten(&segment.items[at + 1..], &mut given);
+                given.first().map(|word| self.function(&word.text))
+            }
             Item::Word(word) if !word.quoted => Some(self.function(&word.text)),
             _ => Some(String::new()),
         });
@@ -808,7 +839,7 @@ fn starts_text(word: &Word) -> bool {
 }
 
 fn is_node_exec(function: &str) -> bool {
-    function.contains("child_process")
+    function.contains("child_process") || function.contains("shelljs")
 }
 
 #[cfg(test)]

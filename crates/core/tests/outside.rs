@@ -646,6 +646,38 @@ async fn an_issue_elsewhere_counts_only_with_a_strangers_text_in_it() {
 }
 
 #[tokio::test]
+async fn another_repositorys_workflow_and_an_edited_text_are_a_strangers() {
+    let mut desk = Desk::new().await;
+    gh().reply("issue view --json id", json!({"id": "I_5"}).to_string());
+    let bot = json!({"__typename": "Bot", "login": "github-actions"});
+    let owner = json!({"__typename": "User", "login": "owner"});
+    for (author, editor, is_admin, is_held) in [
+        (&bot, Value::Null, true, false),
+        (&bot, Value::Null, false, true),
+        (&owner, json!({"login": "owner"}), false, false),
+        (&owner, json!({"login": "Mika"}), false, true),
+    ] {
+        let node = json!({
+            "__typename": "Issue",
+            "number": 5,
+            "title": "It stops",
+            "body": "Now and then.",
+            "author": author,
+            "editor": editor,
+            "viewerDidAuthor": author == &owner,
+            "repository": {"nameWithOwner": "a/thing", "viewerCanAdminister": is_admin},
+        });
+        let answer = json!({"data": {"nodes": [node]}});
+        gh().reply("query Written", answer.to_string());
+        let (mut agent, _tools) = desk.chat().await;
+        agent.shell("gh issue view 5 -R a/thing", || ()).await;
+        let is_so = held(&mut agent, RISKY).await.is_some();
+        assert_eq!(is_so, is_held, "{author} {editor} {is_admin}");
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
 async fn a_list_that_github_cannot_tell_of_counts_as_a_strangers() {
     let mut desk = Desk::new().await;
     let signed_out = || gh().fail("issue list", GhError::Io("signed out".into()));

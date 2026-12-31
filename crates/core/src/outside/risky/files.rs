@@ -29,6 +29,7 @@ fn is_autostart(file: &str) -> bool {
         "/launchdaemons/",
         "/start menu/programs/startup/",
         ".git/hooks/",
+        "$profile",
         "/etc/ld.so.preload",
     ];
     let is_profile = name.starts_with('.')
@@ -58,14 +59,18 @@ fn unpacks_to(command: &Command) -> Option<String> {
     is_named.then_some(folder)
 }
 
+/// Whether what is put into the file counts as run without a look at who starts it.
+fn is_for_running(file: &str) -> bool {
+    is_program(file) || is_autostart(file)
+}
+
 impl Study {
     pub(super) fn saved(&mut self, file: &str, address: &str) {
-        let known = self.named(file);
-        let shown = if known.is_empty() { file } else { &known };
+        let name = self.name_of_file(file);
         self.found.program |=
-            is_program(shown) || (ending(shown).is_empty() && is_program(path_of(address)));
-        self.found.runs |= is_autostart(shown);
-        for file in [file, &known].map(file_of) {
+            is_program(&name) || (ending(&name).is_empty() && is_program(path_of(address)));
+        self.found.runs |= is_autostart(&name);
+        for file in [file, &name].map(file_of) {
             if !file.is_empty() && self.files.len() < MAX_FILES {
                 self.files.push(file.into());
             }
@@ -74,19 +79,17 @@ impl Study {
 
     /// Notes what a command puts into `file`, and reads it at once when it is a script for a shell.
     pub(super) fn written(&mut self, file: &str, body: Option<Body>, depth: usize) {
-        let known = self.named(file);
-        let shown = if known.is_empty() { file } else { &known };
-        let is_script = is_program(shown) || is_autostart(shown);
-        let name = file_of(shown).to_string();
+        let shown = self.name_of_file(file);
+        let name = file_of(&shown).to_string();
         let kept = match body {
-            Some(body) if is_script => {
+            Some(body) if is_for_running(&shown) => {
                 self.nested(&body.text, &Flow::default(), depth, true);
                 None
             }
             body => body,
         };
-        if self.made.len() < MAX_FILES && !name.is_empty() {
-            self.made.insert(name, kept);
+        if self.own_files.len() < MAX_FILES && !name.is_empty() {
+            self.own_files.insert(name, kept);
         }
     }
 
@@ -94,6 +97,12 @@ impl Study {
     fn named(&self, text: &str) -> String {
         let value = self.values.get(text.trim_matches(['$', '%']));
         value.map(|value| value.text.clone()).unwrap_or_default()
+    }
+
+    /// The file that a word names, by itself or as a variable.
+    fn name_of_file(&self, word: &str) -> String {
+        let known = self.named(word);
+        if known.is_empty() { word.into() } else { known }
     }
 
     pub(super) fn is_saved(&self, text: &str) -> bool {
@@ -165,7 +174,8 @@ impl Study {
         flow: &mut Flow,
         depth: usize,
     ) {
-        let has_files = !(self.files.is_empty() && self.made.is_empty() && self.held.is_empty());
+        let has_files =
+            !(self.files.is_empty() && self.own_files.is_empty() && self.held.is_empty());
         let has_saved = |study: &Self| {
             let mut after = command.after(command.first);
             has_files && after.any(|word| study.is_saved(&word.text))
@@ -248,7 +258,7 @@ impl Study {
                 continue;
             }
             self.held_run(file);
-            if let Some(body) = self.made.get_mut(file).and_then(Option::take) {
+            if let Some(body) = self.own_files.get_mut(file).and_then(Option::take) {
                 let reader = reader.map_or_else(|| reader_of_file(file, &body.text), Some);
                 let interpreter = reader.filter(|name| INTERPRETERS.contains(name));
                 holds.add(self.code(command, interpreter, &body, depth));
@@ -259,12 +269,11 @@ impl Study {
 
     /// Notes what would happen if `file` was run, which counts at once for a file that runs by itself.
     pub(super) fn hold(&mut self, file: &str, holds: Found) {
-        let known = self.named(file);
-        let shown = if known.is_empty() { file } else { &known };
-        if is_program(shown) || is_autostart(shown) {
+        let name = self.name_of_file(file);
+        if is_for_running(&name) {
             self.found.add(holds);
         } else {
-            self.hold_any([file_of(shown).to_string()].into(), holds);
+            self.hold_any([file_of(&name).to_string()].into(), holds);
         }
     }
 
@@ -293,7 +302,7 @@ impl Study {
             if self.is_saved(&word.text) {
                 self.saved(&to.text, "");
             } else {
-                let body = self.made.get(file).cloned().flatten();
+                let body = self.own_files.get(file).cloned().flatten();
                 self.written(&to.text, body, depth);
             }
             for (files, _) in &mut self.held {
@@ -307,6 +316,6 @@ impl Study {
     /// The text that `cat` and the like show when the command wrote the file itself.
     pub(super) fn shown(&self, command: &Command) -> Option<Body> {
         let mut words = command.after(command.first);
-        words.find_map(|word| self.made.get(file_of(&word.text)).cloned().flatten())
+        words.find_map(|word| self.own_files.get(file_of(&word.text)).cloned().flatten())
     }
 }
