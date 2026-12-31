@@ -142,7 +142,12 @@ fn keys(root: &Path) -> BTreeSet<String> {
 
 /// Every project kept here, the one unused longest first.
 fn kept(core: &Core) -> Vec<(SystemTime, String)> {
-    let used = |key: &str| std::fs::metadata(Place::of(core, key).used)?.modified();
+    let used = |key: &str| {
+        let place = Place::of(core, key);
+        // Without its files, the rest is only what could not be deleted with them.
+        let used = place.files.exists().then(|| std::fs::metadata(place.used));
+        used?.and_then(|it| it.modified()).ok()
+    };
     let mut kept: Vec<_> = keys(&root(core))
         .into_iter()
         .map(|key| (used(&key).unwrap_or(SystemTime::UNIX_EPOCH), key))
@@ -152,15 +157,14 @@ fn kept(core: &Core) -> Vec<(SystemTime, String)> {
 }
 
 /// Only for a caller that holds the project's lock.
-pub(super) async fn remove(core: &Core, key: &str) {
+async fn remove(core: &Core, key: &str) {
     let place = Place::of(core, key);
+    // Without it the project counts as unused for ever, so `keep_small` soon tries again what
+    // cannot be deleted now.
+    let _ = std::fs::remove_file(place.used);
     delete_folder(&place.files).await;
     delete_folder(&place.temp).await;
     let _ = std::fs::remove_file(place.bundle);
-    // Last, and only with the files gone, so that what could not be deleted is tried again.
-    if !place.files.exists() {
-        let _ = std::fs::remove_file(place.used);
-    }
 }
 
 /// Removes the project unless a command uses it.
@@ -260,13 +264,18 @@ pub(super) fn still_enough(core: &Core) -> Result<(), String> {
     ))
 }
 
-/// After a command: nothing temporary stays, and of the rest no more than the limit.
-pub(super) async fn tidy(core: &Core, key: &str) {
-    let place = Place::of(core, key);
-    delete_folder(&place.temp).await;
-    let _ = std::fs::remove_file(&place.bundle);
-    if place.files.exists() {
-        let _ = std::fs::write(&place.used, "");
+/// After a command: nothing temporary stays, with `clear` nothing of its project, and of the rest
+/// no more than the limit.
+pub(super) async fn tidy(core: &Core, key: &str, clear: bool) {
+    if clear {
+        remove(core, key).await;
+    } else {
+        let place = Place::of(core, key);
+        delete_folder(&place.temp).await;
+        let _ = std::fs::remove_file(&place.bundle);
+        if place.files.exists() {
+            let _ = std::fs::write(&place.used, "");
+        }
     }
     let mut sizes = Vec::new();
     for (_, kept) in kept(core) {
@@ -291,7 +300,8 @@ pub(super) async fn tidy(core: &Core, key: &str) {
     }
 }
 
-/// Deletes what no command has used for a while, also what an earlier core left.
+/// Deletes what no command has used for a while, also what an earlier core left, and what could
+/// not be deleted before.
 pub(crate) async fn keep_small(core: Arc<Core>) {
     let limits = &core.config.run_limits;
     let mut every = tokio::time::interval(limits.look_every);

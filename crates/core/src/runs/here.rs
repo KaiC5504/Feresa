@@ -92,10 +92,7 @@ pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream
         let _ = say(&mut stream, &ended).await;
     }
     drop((stream, shown, read));
-    if clear {
-        room::remove(core, &key).await;
-    }
-    room::tidy(core, &key).await;
+    room::tidy(core, &key, clear).await;
     drop(held);
 }
 
