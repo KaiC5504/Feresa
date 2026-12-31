@@ -25,6 +25,8 @@ import type { CoreHandoverParams } from "./CoreHandoverParams";
 import type { DefaultBranches } from "./DefaultBranches";
 import type { DeleteCheck } from "./DeleteCheck";
 import type { DeviceCheckProjectParams } from "./DeviceCheckProjectParams";
+import type { DeviceCheckUp } from "./DeviceCheckUp";
+import type { DeviceCheckUpParams } from "./DeviceCheckUpParams";
 import type { DeviceDefaultBranchParams } from "./DeviceDefaultBranchParams";
 import type { DeviceFolders } from "./DeviceFolders";
 import type { DeviceFoldersParams } from "./DeviceFoldersParams";
@@ -426,6 +428,8 @@ export interface Methods {
   "device.send_project": { params: DeviceSendProjectParams; result: Empty };
   "device.stop_files": { params: DeviceStopFilesParams; result: Empty };
   "device.folders": { params: DeviceFoldersParams; result: DeviceFolders };
+  "device.check_up": { params: DeviceCheckUpParams; result: DeviceCheckUp };
+  "device.check_ups": { params: Empty; result: Array<DeviceCheckUp> };
   "device.check_project": { params: DeviceCheckProjectParams; result: ProjectCheck };
   "device.run": { params: DeviceRunParams; result: DeviceRunEnded };
   "device.watch_tasks": { params: DeviceTasksWatchParams; result: DeviceTasks };

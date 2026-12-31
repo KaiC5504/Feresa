@@ -43,7 +43,7 @@ use crate::{Core, lock};
 const MOST: usize = 2_000;
 
 /// Why a device gave no answer. One that does not know the question drops the stream.
-fn no_answer(name: &str, err: &Unreachable) -> String {
+pub(crate) fn no_answer(name: &str, err: &Unreachable) -> String {
     if err.0.kind() == io::ErrorKind::UnexpectedEof {
         format!("Update Feresa on {name} first.")
     } else {

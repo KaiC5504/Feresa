@@ -1,0 +1,110 @@
+.check-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.check-list:empty {
+  display: none;
+}
+
+.check-list:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+
+.check-when {
+  padding-bottom: 6px;
+}
+
+.check-line {
+  display: flex;
+  gap: 10px;
+  padding: 9px 0;
+}
+
+.check-line ~ :is(.check-line, .check-fold) {
+  border-top: 1px solid var(--line);
+}
+
+.check-line > .icon {
+  flex: none;
+  margin-top: 2.5px;
+  color: var(--text-3);
+}
+
+.check-line[data-state="problem"] > .icon {
+  color: var(--warn);
+}
+
+.check-line p {
+  overflow-wrap: anywhere;
+}
+
+.check-todo,
+.check-says {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.check-todo code {
+  color: var(--text-2);
+  font: 12px / 1 var(--font-code);
+}
+
+.check-copy {
+  flex: none;
+  align-self: start;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.check-copy:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.check-fold {
+  gap: 10px;
+  min-height: 44px;
+  color: var(--text-2);
+  text-align: left;
+}
+
+.check-fold:hover {
+  color: var(--text);
+}
+
+.check-fold > .icon {
+  color: var(--text-3);
+  transition: rotate 160ms ease-out;
+}
+
+.check-fold[aria-expanded="true"] > .icon {
+  rotate: 90deg;
+}
+
+.check-fine {
+  gap: 10px;
+  min-height: 32px;
+}
+
+.check-fine > .icon {
+  color: var(--text-3);
+}
+
+.check-says {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.device-sub[data-warn] .device-point[data-on] {
+  background: currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .check-fold > .icon {
+    transition: none;
+  }
+}

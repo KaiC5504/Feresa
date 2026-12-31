@@ -607,6 +607,14 @@ The owner: "Before I leave I will tell the claude session (specific session) tha
   - A click opens a box with the rest: since when it is off, its version, its files (§26), Rename and Unpair, and for this device the folder of §21.
   - A Mac mini has a drawing of its own ("is there no logo for Mac Mini?"). It is known by its name, as it only says that it is a desktop.
   - The + at the top pairs a device; with none paired yet that is a tile too, which says that nothing is open on the network until then.
+- **Whether a device is ready for work** (#487) shows on its tile: "Ready", or "3 things to fix" in yellow. The owner's pick from samples is **In the box**: the tiles stay, and a click lists what to fix, each with what to do and the command to copy, then what is not known, and folded what is fine.
+  - It checks Claude Code and `gh` with their sign-ins (through their own commands, §3), Git, what the projects there need (Rust, Node, Python, Flutter, Go, .NET, by the files up to two folders deep, with the oldest version those name; one that brings its own, by `rust-toolchain`, `fvm`, `uv` or `.python-version`, needs none here, and a Unity project no .NET), the disks with projects or Feresa's data ("Under 30 GB" is too little), sleep while plugged in, and Feresa's version and which devices it reaches.
+  - It only looks: no tool may fetch a version of itself for it, and nothing is installed or changed. It costs no tokens.
+  - It runs when the Devices page opens, when a device is paired or comes on while the page is open, and on **Check again**. Never by itself otherwise.
+  - A check that fails or takes over 20 seconds says "could not be checked", and a device with one is never "Ready".
+  - One that is off says when it was last checked, with what was found then.
+  - **The Mac has a tile too** ("Over SSH, now"), when the SSH settings of this device have a host `mac`: Xcode and whether it is set up, Git, `mac-run`, disk and sleep. No Feresa runs there (#70), so a small script that only reads goes over SSH (`crates/core/src/check_up/mac.sh`).
+  - The iPhone does not show it ("Not now").
 
 What a move leaves in git and on the disk, so nobody takes it for a stray:
 

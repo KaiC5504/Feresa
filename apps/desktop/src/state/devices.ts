@@ -1,6 +1,7 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
 import { onEvent } from "../client/watch";
+import type { CheckedDevice } from "../protocol/CheckedDevice";
 import type { DefaultBranches } from "../protocol/DefaultBranches";
 import type { Devices } from "../protocol/Devices";
 import type { DeviceSendFilesParams } from "../protocol/DeviceSendFilesParams";
@@ -206,6 +207,10 @@ export function createDevices(conn: Connection) {
     stopFiles: (deviceId: string) => tell("device.stop_files", { device_id: deviceId }),
     /** A folder of the device, its Downloads when no path is given. */
     folders: (deviceId: string, path?: string) => conn.request("device.folders", { device_id: deviceId, path }),
+    /** How the last check of each device went; the Mac is among them when this one can reach it over SSH. */
+    checkUps: () => conn.request("device.check_ups", {}),
+    /** Checks now whether the device is ready for work. */
+    checkUp: (of: CheckedDevice) => conn.request("device.check_up", { of }),
     check: (sessionId: string, deviceId: string) => conn.request("session.move_check", { session_id: sessionId, device_id: deviceId }),
     async move(params: SessionMoveParams) {
       const mark = journal.now();

@@ -1,12 +1,13 @@
 use std::future::ready;
 
 use feresa_protocol::{
-    DeviceCheckProject, DeviceDefaultBranch, DeviceFoldersGet, DeviceList, DeviceLocalFiles,
-    DevicePairAddress, DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop,
-    DeviceRename, DeviceRun, DeviceSendFiles, DeviceSendProject, DeviceSetRunsFolder,
-    DeviceStopFiles, DeviceTaskStop, DeviceTasksWatch, DeviceUnpair, Empty,
+    DeviceCheckProject, DeviceCheckUpRun, DeviceCheckUps, DeviceDefaultBranch, DeviceFoldersGet,
+    DeviceList, DeviceLocalFiles, DevicePairAddress, DevicePairConfirm, DevicePairPick,
+    DevicePairStart, DevicePairStop, DeviceRename, DeviceRun, DeviceSendFiles, DeviceSendProject,
+    DeviceSetRunsFolder, DeviceStopFiles, DeviceTaskStop, DeviceTasksWatch, DeviceUnpair, Empty,
 };
 
+use crate::check_up;
 use crate::devices::{self, files};
 use crate::moves;
 use crate::router::{Router, unavailable};
@@ -62,6 +63,10 @@ pub(super) fn register(router: &mut Router) {
     });
     router
         .on::<DeviceFoldersGet, _, _>(async |ctx, params| files::folders(&ctx.core, params).await);
+    router.on::<DeviceCheckUpRun, _, _>(async |ctx, params| {
+        check_up::run(&ctx.core, params.of).await
+    });
+    router.on::<DeviceCheckUps, _, _>(async |ctx, _| check_up::last(&ctx.core).await);
     router.on::<DeviceRun, _, _>(async |ctx, params| {
         tokio::select! {
             ran = runs::run(&ctx.core, &ctx.conn, params) => ran,

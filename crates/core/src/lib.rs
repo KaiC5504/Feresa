@@ -7,6 +7,7 @@ mod browser_use;
 mod build_files;
 mod changes;
 mod chats;
+pub mod check_up;
 pub mod claude_home;
 pub mod claude_update;
 mod commands;
@@ -86,6 +87,7 @@ use tokio::time::Instant;
 
 use crate::backup::Restored;
 use crate::browser_use::BrowserUse;
+use crate::check_up::{Machine, ThisPc};
 use crate::claude_home::{ClaudeHome, NoClaudeHome};
 use crate::claude_update::{ClaudeReleases, ClaudeUpdates};
 use crate::devices::Devices;
@@ -177,6 +179,8 @@ pub struct CoreConfig {
     pub link_bind: Bind,
     /// Whether Claude Code is signed in here, and where it keeps its conversations.
     pub claude_home: Arc<dyn ClaudeHome>,
+    /// What this PC says of its tools and its power when it is checked.
+    pub machine: Arc<dyn Machine>,
     /// The bytes that are free for Feresa on a folder's drive.
     pub free_space: fn(&Path) -> io::Result<u64>,
     /// What the commands of other devices may take of this one's disk.
@@ -260,6 +264,7 @@ impl CoreConfig {
             links: None,
             link_bind: Bind::Lan,
             claude_home: Arc::new(NoClaudeHome),
+            machine: Arc::new(ThisPc),
             free_space: paths::free_space,
             run_limits: RunLimits::default(),
             device_kind: devices::kind_of_this_device(),

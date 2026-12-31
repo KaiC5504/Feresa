@@ -816,6 +816,8 @@ fn method_names_are_unique_and_match_the_table() {
         "device.send_project",
         "device.stop_files",
         "device.folders",
+        "device.check_up",
+        "device.check_ups",
         "device.check_project",
         "device.run",
         "device.watch_tasks",
