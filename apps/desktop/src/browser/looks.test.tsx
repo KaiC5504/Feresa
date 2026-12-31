@@ -178,4 +178,54 @@ describe("the pages on the owner's phone", () => {
     await app.does(A.id, { deed: "give_back" });
     await waitFor(() => expect(app.looked()!.pages[0]).toMatchObject({ taken: false }));
   });
+
+  it("what_a_page_asks_goes_along_until_claude_has_it", async () => {
+    const app = await show();
+    const ask = { id: "box-1", what: { kind: "words" as const, title: "a.example says", text: "Sure?", yes: "OK", no: "Cancel" } };
+    app.look(A.id);
+    await waitFor(() => expect(app.calls("live")).toHaveLength(1));
+    app.browser.emit.liveTold({ id: A.id, ask });
+    await waitFor(() => expect(app.looked()!.pages[0]!.ask).toEqual(ask));
+    app.conn.emit("browser.asked", { id: 1, thread_id: THREAD, session_id: SESSION, task: { tool: "read", page: "aaaa" } });
+    await waitFor(() => expect(app.looked()!.pages[0]).toMatchObject({ taken: false, claude: "Reading the page" }));
+    expect(app.looked()!.pages[0]!.ask).toBeUndefined();
+    const answer: OwnerDeed = { deed: "answer", ask: "box-1", reply: { reply: "yes" } };
+    expect(await app.does(A.id, answer)).toEqual({ text: "Claude is using this page. Take it over first.", failed: true });
+    expect(app.calls("touch")).toEqual([]);
+  });
+
+  it("an_answer_does_not_wait_for_the_tap_that_led_to_the_question", async () => {
+    const app = await show();
+    app.look(A.id);
+    await waitFor(() => expect(app.calls("live")).toHaveLength(1));
+    let released = () => {};
+    const touch = app.browser.touch;
+    app.browser.touch = async (id, deed) => {
+      await touch(id, deed);
+      if (deed.deed === "tap") await new Promise<void>((resolve) => (released = resolve));
+      else released();
+    };
+    const tapped = app.does(A.id, { deed: "tap", x: 1, y: 1 });
+    await waitFor(() => expect(app.calls("touch")).toHaveLength(1));
+    expect(await app.does(A.id, { deed: "answer", ask: "box-1", reply: { reply: "no" } })).toEqual({ text: "" });
+    expect(await tapped).toEqual({ text: "" });
+  });
+
+  it("follows_a_window_the_page_opened_and_comes_back_once_it_closes", async () => {
+    const app = await show();
+    app.look(A.id);
+    await waitFor(() => expect(app.calls("live")).toHaveLength(1));
+    await app.does(A.id, { deed: "tap", x: 1, y: 1 });
+    app.browser.emit.opened({ id: "pop", opener: A.id, url: "https://sign-in.test/", behind: false, native: true });
+    await waitFor(() => expect(app.looked()!.shown).toBe("pop"));
+    expect(app.calls("live").at(-1)).toEqual(["live", "pop", VIEW]);
+    // As the phone does once it hears of the page that is shown.
+    app.conn.emit("browser.look_over", { id: 1 });
+    app.look("pop", 2);
+    await waitFor(() => expect(app.looked()).toMatchObject({ id: 2, shown: "pop" }));
+    await app.does(B.id, { deed: "reload" });
+    app.browser.emit.closed("pop");
+    await waitFor(() => expect(app.looked()!.shown).toBe(A.id));
+    expect(app.calls("live").at(-1)).toEqual(["live", A.id, VIEW]);
+  });
 });

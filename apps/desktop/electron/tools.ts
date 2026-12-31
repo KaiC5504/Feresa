@@ -132,16 +132,15 @@ export class Tools {
   private draw(id: string) {
     const found = this.get(id);
     if (found === undefined) return;
-    const {
-      page: { cdp },
-      tools,
-    } = found;
+    const { page, tools } = found;
+    const { cdp } = page;
     const { live, area, drawn } = tools;
     const screen = live?.screen ?? tools.screen;
     if (screen === undefined || (live === undefined && area === undefined)) {
       if (drawn === undefined) return;
       tools.drawn = undefined;
       cdp.tell("Emulation.clearDeviceMetricsOverride");
+      if (page.isPopup) cdp.tell("Emulation.setScrollbarsHidden", { hidden: false });
       cdp.tell("Emulation.setTouchEmulationEnabled", { enabled: false });
       this.setMouse(id);
       return drawn.end();
@@ -158,7 +157,11 @@ export class Tools {
       deviceScaleFactor: density,
       mobile: true,
       scale,
+      // Chromium would make a view of its own as small as the screen, however large that is drawn.
+      dontSetVisibleSize: page.isPopup,
     });
+    // In such a view the scroll bars of a phone's page never fade.
+    if (page.isPopup) cdp.tell("Emulation.setScrollbarsHidden", { hidden: true });
     cdp.tell("Emulation.setTouchEmulationEnabled", { enabled: true });
     this.setMouse(id);
   }

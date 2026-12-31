@@ -365,7 +365,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
       if (view === null) return endLive(id);
       const box = pages.get(id)?.box;
       if (box === undefined) throw new Error("This page is closed.");
-      if (isNative(id)) throw new Error("This window of a page can only be used on the PC.");
+      if (isNative(id)) return shell.live(id, view);
       box.dataset.base ??= box.style.cssText;
       box.classList.add("is-afar");
       live.set(id, { view, told: "" });

@@ -88,8 +88,11 @@ export type Screen = { width: number; height: number; density: number };
 
 /** The size a phone sees a page at, and the pixels of its picture to each of those. */
 export type LiveView = { width: number; height: number; scale: number };
-/** How much larger than that size the page is drawn in its element, and how much smaller that shows in the window. */
-export type LiveDrawn = { scale: number; shrinks: number };
+/**
+ * How much larger than that size the page is drawn in its element, and how much smaller that shows in the window.
+ * `pixels` are those of its picture to each of the size's, where they are not as many as the phone asked for.
+ */
+export type LiveDrawn = { scale: number; shrinks: number; pixels?: number };
 /** What a picture does not say of the page. `pointer` is where Claude points. */
 export type LiveTold = { id: string; field?: PageFieldKind; pointer?: PageSpot; ask?: LookedAsk };
 /** What the owner does with their finger and keys on the phone. */

@@ -29,20 +29,28 @@ export function createLooks(shell: BrowserShell, conn: Connection, state: AppSta
   const lastTold = new Map<number, string>();
   /** One thing at a time in each page. */
   const queues = new Map<string, Promise<unknown>>();
+  /** The page that opened each, also once that one is closed. */
+  const openers = new Map<string, string>();
   let tapped: { page: string; at: number } | undefined;
 
   function shownIn({ id, session_id: session, page }: PageLook): string | undefined {
     const open = state.pagesOf(session);
     const front = state.frontOf(session);
-    const wanted = [turned()[id], page, front?.kind === "page" ? front.id : undefined, claude.usedLast(session)];
-    return wanted.find((id) => id !== undefined && open.some((page) => page.id === id));
+    const isOpen = (id: string | undefined) => id !== undefined && open.some((page) => page.id === id);
+    /** A sign-in that is done closes its window, and the page it was for is to be seen again. */
+    const orOpener = (id: string | undefined) => {
+      while (id !== undefined && !isOpen(id)) id = openers.get(id);
+      return id;
+    };
+    const wanted = [orOpener(turned()[id]), orOpener(page), front?.kind === "page" ? front.id : undefined, orOpener(claude.usedLast(session))];
+    return wanted.find(isOpen);
   }
 
   function looked(id: string, isShown: boolean): LookedPage {
     const page = pages.of(id);
     const kept = state.page(id);
     const work = claude.workIn(id);
-    const { field, pointer } = (isShown ? told()[id] : undefined) ?? {};
+    const { field, pointer, ask } = (isShown ? told()[id] : undefined) ?? {};
     const trouble =
       pages.problem(id) ??
       refused()[id] ??
@@ -58,6 +66,7 @@ export function createLooks(shell: BrowserShell, conn: Connection, state: AppSta
       ...(work === undefined ? {} : { claude: work.what }),
       ...(field === undefined ? {} : { field }),
       ...(pointer === undefined || work === undefined || work.taken ? {} : { pointer }),
+      ...(ask === undefined || work?.taken === false ? {} : { ask }),
       ...(trouble === undefined ? {} : { trouble }),
     };
   }
@@ -168,6 +177,7 @@ export function createLooks(shell: BrowserShell, conn: Connection, state: AppSta
   );
   onCleanup(
     shell.onOpened(({ id, opener, behind }) => {
+      openers.set(id, opener);
       if (behind || tapped?.page !== opener || Date.now() - tapped.at > OPENS_WITHIN) return;
       for (const look of looks()) if (shownIn(look) === opener) setTurned((all) => ({ ...all, [look.id]: id }));
     }),
@@ -198,6 +208,12 @@ export function createLooks(shell: BrowserShell, conn: Connection, state: AppSta
     }
     // Asked for while Claude had it, it stays refused, though it is taken over before its turn.
     if (isClaudes(page)) throw new Error(IS_CLAUDES);
+    if (deed.deed === "answer") {
+      // What it asks can be what the tap before is still waiting for.
+      tapped = { page, at: Date.now() };
+      await shell.touch(page, deed);
+      return "";
+    }
     const done = (queues.get(page) ?? Promise.resolve()).then(async () => {
       if (!state.hasPage(page)) throw new Error("This page is closed.");
       if (isClaudes(page)) throw new Error(IS_CLAUDES);

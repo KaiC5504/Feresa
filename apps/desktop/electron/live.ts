@@ -1,10 +1,18 @@
 import type { NativeImage } from "electron";
+import type { LookedAsk } from "../src/protocol/LookedAsk";
+import type { PageSpot } from "../src/protocol/PageSpot";
+import type { OwnerReply } from "../src/protocol/OwnerReply";
 import type { LiveDrawn, LiveTold, LiveView, OwnerTouch } from "../src/browser/shell";
+import type { PageBox } from "../src/shell/pageBox";
 import type { Focus } from "./claude/focus";
 import { press } from "./claude/keyboard";
 import { IS_ELSEWHERE, typeElsewhere } from "./claude/typing";
 import { native } from "./claude/work";
 import type { Life } from "./life";
+import { type Chooser, Choosers } from "./live/choosers";
+import { late } from "./live/everywhere";
+import { frameAt } from "./live/frames";
+import { type Caught, catchLists, caughtList, pickIn } from "./live/lists";
 import type { Pages } from "./pages";
 import type { OpenPage } from "./pages/page";
 import { inPage } from "./pages/watch";
@@ -25,8 +33,9 @@ const SIZES_WITHIN = 1_500;
 const SIZES_BACK_WITHIN = 800;
 /** A dialog of the page or a page that hangs would hold up what comes after. */
 const TOUCH_WITHIN = 3_000;
-/** A page opens its file dialog within this time of the tap. */
-const CHOOSER_WITHIN = 1_000;
+const FRAME_WITHIN = 500;
+/** Of what a page asks. */
+const [LONGEST_TITLE, LONGEST_TEXT] = [200, 4_000];
 
 const FITS = 150_000;
 const MOST = 1_000_000;
@@ -73,40 +82,58 @@ type Shown = {
   hurry(): void;
   told: LiveTold;
   heard: string;
+  choosers: Choosers;
+  /** What the last tap opened. */
+  opened?: { id: string } & ({ list: Caught } | { chooser: Chooser });
+  taps: number;
+  /** The page asks something new. */
+  asked: Set<() => void>;
 };
 
-function late<T>(ms: number, work: Promise<T>): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout>;
-  return Promise.race([work, new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ms)))]).finally(() => clearTimeout(timer));
+function askOf(box: PageBox): LookedAsk {
+  const id = `box-${box.id}`;
+  const [title, text] = [box.title.slice(0, LONGEST_TITLE), box.text.slice(0, LONGEST_TEXT)];
+  if (box.kind === "sign_in") return { id, what: { kind: "sign_in", title, text } };
+  const { yes, no } = box;
+  const value = box.kind === "prompt" ? { value: (box.value ?? "").slice(0, LONGEST_TEXT) } : {};
+  return { id, what: { kind: "words", title, text, yes, ...(no === undefined ? {} : { no }), ...value } };
 }
 
 /** Pages as a phone sees them: laid out for its screen, drawn wherever they are, and touched from there. */
 export class Live {
   private readonly shown = new Map<string, Shown>();
+  private lastOpened = 0;
 
   constructor(
     private readonly shell: Shell,
     private readonly pages: Pages,
     private readonly tools: Tools,
     private readonly focus: Focus,
-  ) {}
+  ) {
+    pages.boxes.changed = (page) => {
+      const one = this.shown.get(page.id);
+      if (one !== undefined) this.asksAnew(one);
+    };
+  }
 
   private show(id: string, view: LiveView, drawn: LiveDrawn) {
     const page = this.pages.get(id);
     const before = this.shown.get(id);
     this.tools.setLive(id, { screen: { width: view.width, height: view.height, density: view.scale }, scale: drawn.scale });
     if (before !== undefined && before.page === page && JSON.stringify(before.view) === JSON.stringify(view)) {
+      if (before.drawn.pixels !== drawn.pixels) before.since = Date.now();
       before.drawn = drawn;
       return before.hurry();
     }
     before?.life.end();
     page.wake();
     page.staysLive("phone", true);
+    const life = page.life.part();
     const one: Shown = {
       page,
       view,
       drawn,
-      life: page.life.part(),
+      life,
       since: Date.now(),
       owed: true,
       step: 0,
@@ -114,11 +141,17 @@ export class Live {
       hurry: () => {},
       told: { id },
       heard: "",
+      choosers: new Choosers(page, life, (chooser) => this.opens(one, { chooser })),
+      taps: 0,
+      asked: new Set(),
     };
     this.shown.set(id, one);
     one.life.to(page.contents).on("did-navigate", () => {
+      one.opened = undefined;
       one.told = { id };
+      this.asksAnew(one);
     });
+    this.asksAnew(one);
     void this.follow(one);
   }
 
@@ -127,6 +160,7 @@ export class Live {
     if (one === undefined) return;
     this.shown.delete(id);
     one.life.end();
+    this.pages.popups.endAfar(one.page);
     if (!one.page.alive) return;
     this.tools.setLive(id, undefined);
     one.page.life.after(SIZES_BACK_WITHIN, () => this.shown.has(id) || one.page.staysLive("phone", false));
@@ -155,6 +189,20 @@ export class Live {
     if (text === one.heard || one.life.isOver) return;
     one.heard = text;
     this.shell.emit("feresa://browser/live-told", told);
+  }
+
+  private asksAnew(one: Shown) {
+    const box = this.pages.boxes.asks(one.page);
+    const { opened } = one;
+    const ask = box !== undefined ? askOf(box) : opened === undefined ? undefined : { id: opened.id, what: "list" in opened ? opened.list.what : opened.chooser.what };
+    const { ask: before, ...rest } = one.told;
+    this.tell(one, ask === undefined ? rest : { ...rest, ask });
+    if (ask !== undefined && ask.id !== before?.id) for (const heard of [...one.asked]) heard();
+  }
+
+  private opens(one: Shown, what: { list: Caught } | { chooser: Chooser }) {
+    one.opened = { id: `opened-${++this.lastOpened}`, ...what };
+    this.asksAnew(one);
   }
 
   private async follow(one: Shown) {
@@ -212,13 +260,16 @@ export class Live {
     }
     one.missed = 0;
     const { width, height } = image.getSize();
-    const isWhole = Math.abs(width - view.width * view.scale) <= 2 && Math.abs(height - view.height * view.scale) <= 2;
+    // Rounded to the window's own measure, a side can be a little off.
+    const pixels = one.drawn.pixels ?? view.scale;
+    const isWhole = Math.abs(width - view.width * pixels) <= 4 && Math.abs(height - view.height * pixels) <= 4;
     if (!isWhole && Date.now() - one.since < SIZES_WITHIN) return false;
-    const pixels = image.toBitmap();
-    if (one.last?.equals(pixels)) return false;
+    this.pages.popups.hasDrawn(page);
+    const bitmap = image.toBitmap();
+    if (one.last?.equals(bitmap)) return false;
     const data = jpegOf(image, one);
     if (data === undefined) return false;
-    one.last = pixels;
+    one.last = bitmap;
     one.owed = false;
     this.shell.emit("feresa://browser/live", {
       id: page.id,
@@ -241,29 +292,53 @@ export class Live {
     const one = this.shown.get(id);
     if (one === undefined) throw new Error("The page is not shown on the iPhone.");
     const { page } = one;
+    // It would hear of it only once its message is answered.
+    if (touch.deed !== "answer" && this.pages.boxes.stops(page)) return;
+    let heard = () => {};
+    const asks = new Promise<void>((resolve) => (heard = resolve));
+    one.asked.add(heard);
     try {
-      await late(TOUCH_WITHIN, this.does(one, touch));
+      // What makes the page ask something is done only once that is answered.
+      await Promise.race([late(TOUCH_WITHIN, this.does(one, touch)), asks]);
     } finally {
+      one.asked.delete(heard);
       page.pressedAfar = false;
       one.hurry();
     }
   }
 
-  private async does({ page, drawn }: Shown, touch: OwnerTouch) {
+  private async answer(one: Shown, ask: string, reply: OwnerReply) {
+    const { page, opened } = one;
+    const box = this.pages.boxes.asks(page);
+    if (box !== undefined && ask === `box-${box.id}`) {
+      const [accept, value] = [reply.reply !== "no", box.kind === "prompt" ? { text: box.value ?? "" } : {}];
+      const given = reply.reply === "text" ? { text: reply.text } : reply.reply === "sign_in" ? { user: reply.user, password: reply.password } : value;
+      return this.pages.boxes.answer(box.id, { accept, ...given });
+    }
+    if (opened === undefined || ask !== opened.id) {
+      if (reply.reply === "no" || reply.reply === "yes") return;
+      throw new Error("The page does not ask for this any more.");
+    }
+    one.opened = undefined;
+    this.asksAnew(one);
+    if ("list" in opened && reply.reply === "pick") return pickIn(page.cdp, opened.list.at, reply.at);
+    if ("chooser" in opened && reply.reply === "files") return one.choosers.give(opened.chooser, reply.paths);
+  }
+
+  private async does(one: Shown, touch: OwnerTouch) {
+    const { page, drawn } = one;
     const { cdp, contents } = page;
     switch (touch.deed) {
+      case "answer":
+        return this.answer(one, touch.ask, touch.reply);
       case "tap":
-        return this.tap(page, touch.x * drawn.scale, touch.y * drawn.scale);
-      case "scroll":
+        return this.tap(one, touch);
+      case "scroll": {
+        const { x, y, session } = await this.placeOf(one, touch);
         // The place is taken on the page's drawing, and the way in the window's own pixels.
-        await cdp.send("Input.dispatchMouseEvent", {
-          type: "mouseWheel",
-          x: touch.x * drawn.scale,
-          y: touch.y * drawn.scale,
-          deltaX: -touch.dx * drawn.shrinks,
-          deltaY: -touch.dy * drawn.shrinks,
-        });
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: -touch.dx * drawn.shrinks, deltaY: -touch.dy * drawn.shrinks }, session);
         return;
+      }
       case "type": {
         const isElsewhere = await inPage<boolean>(cdp, IS_ELSEWHERE);
         return isElsewhere ? typeElsewhere(cdp, touch.text) : contents.insertText(touch.text);
@@ -275,27 +350,43 @@ export class Live {
     }
   }
 
+  /** Where to press, in the measure of whoever takes it: the page as it is drawn, or a frame of another site in it. */
+  private async placeOf({ page, drawn }: Shown, { x, y }: PageSpot): Promise<PageSpot & { session?: string }> {
+    const zoom = page.contents.getZoomFactor();
+    const within = await late(FRAME_WITHIN, frameAt(page.cdp, x / zoom, y / zoom).catch(() => undefined));
+    if (within === undefined) return { x: x * drawn.scale, y: y * drawn.scale };
+    return { session: within.session, x: within.x * zoom, y: within.y * zoom };
+  }
+
   /** By the mouse: Chromium puts the click of a touch elsewhere in a page that is drawn smaller. */
-  private async tap(page: OpenPage, x: number, y: number) {
+  private async tap(one: Shown, at: PageSpot) {
+    const { page } = one;
     const { cdp } = page;
+    const tap = ++one.taps;
+    one.opened = undefined;
+    this.asksAnew(one);
+    const { x, y, session } = await this.placeOf(one, at);
     const mouse = (type: string, buttons: number) =>
-      cdp.send<void>("Input.dispatchMouseEvent", { type, x, y, buttons, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
-    // Else the system's own dialog would open on the PC's screen, where nobody may be.
-    cdp.tell("Page.setInterceptFileChooserDialog", { enabled: true });
-    page.life.after(CHOOSER_WITHIN, () => page.claude || cdp.tell("Page.setInterceptFileChooserDialog", { enabled: false }));
+      cdp.send<void>("Input.dispatchMouseEvent", { type, x, y, buttons, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 }, session);
     await mouse("mouseMoved", 0);
+    await catchLists(cdp);
+    one.choosers.expect();
     page.pressedAfar = true;
     await this.focus.kept(
       page,
       () => mouse("mousePressed", 1),
       () => mouse("mouseReleased", 0),
     );
+    const list = await caughtList(cdp);
+    if (list !== undefined && tap === one.taps && !one.life.isOver) this.opens(one, { list });
   }
 
   readonly commands: Commands = {
     browser_live_view: ({ id, view, drawn }: { id: string; view: LiveView | null; drawn?: LiveDrawn }) => {
-      if (view === null || drawn === undefined) this.end(id);
-      else this.show(id, view, drawn);
+      if (view === null) return this.end(id);
+      if (drawn !== undefined) return this.show(id, view, drawn);
+      const page = this.pages.get(id);
+      this.pages.popups.showAfar(page, view, (drawn) => this.show(id, view, drawn));
     },
     browser_live_seen: ({ id }: { id: string }) => {
       const one = this.shown.get(id);
