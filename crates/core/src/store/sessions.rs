@@ -493,7 +493,7 @@ pub fn set_place(
         params![id.0, json, i64::try_from(epoch)?],
     )?;
     let mut after = get(db, id)?.context("a session vanished while its place changed")?;
-    lift_if_regrouped(db, &before, &mut after)?;
+    lift_if_regrouped(db, &before, &mut after, now_ms())?;
     Ok(Some(after))
 }
 
@@ -632,12 +632,12 @@ pub(super) fn lift_if_regrouped(
     db: &Connection,
     before: &Session,
     after: &mut Session,
+    now: i64,
 ) -> anyhow::Result<()> {
     let (was, is) = (group(before), group(after));
     if was == is {
         return Ok(());
     }
-    let now = now_ms();
     let kept: Option<i64> = if is == Group::Active {
         let sql = "SELECT position FROM temp.left_active WHERE session_id = ?1 AND at_ms > ?2";
         let since = params![after.id.0, now - BETWEEN_TURNS_MS];
@@ -754,8 +754,10 @@ fn from_json<T: DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Result<O
 
 #[cfg(test)]
 mod tests {
+    use feresa_protocol::AgentKind;
+
     use super::*;
-    use crate::store::testing;
+    use crate::store::{sql_name, testing, threads};
     use ThreadStatus::*;
 
     #[test]
@@ -767,6 +769,47 @@ mod tests {
         let device = "Laptop".to_owned();
         set_place(&db, &moving, &SessionPlace::Moving { device }, 1).unwrap();
         assert_eq!(first(), moving);
+    }
+
+    /// The agent goes idle for a moment before it starts on a queued message.
+    #[test]
+    fn a_session_between_two_turns_keeps_its_place() {
+        let mut db = testing::db();
+        let [a, b] = [(); 2].map(|()| {
+            let session = testing::session(&db).id;
+            threads::create(&mut db, &session, AgentKind::Claude)
+                .unwrap()
+                .unwrap();
+            session
+        });
+        let turn = |id: &SessionId, status: ThreadStatus, now: i64| {
+            let before = get(&db, id).unwrap().unwrap();
+            let sql = "UPDATE threads SET status = ?2, unread = ?3 WHERE session_id = ?1";
+            let finished = status == Idle;
+            db.execute(sql, params![id.0, sql_name(&status).unwrap(), finished])
+                .unwrap();
+            let mut after = get(&db, id).unwrap().unwrap();
+            lift_if_regrouped(&db, &before, &mut after, now).unwrap();
+        };
+        let order = || {
+            let sessions = list(&db, None).unwrap();
+            sessions.into_iter().map(|s| s.id).collect::<Vec<_>>()
+        };
+        turn(&a, Running, 0);
+        turn(&b, Running, 0);
+        assert_eq!(order(), [b.clone(), a.clone()]);
+
+        let ended = 10_000;
+        turn(&a, Idle, ended);
+        assert_eq!(order(), [a.clone(), b.clone()]);
+        turn(&a, Running, ended + BETWEEN_TURNS_MS - 1);
+        assert_eq!(order(), [b.clone(), a.clone()]);
+
+        // A new turn after a rest starts at the top.
+        let ended = 20_000;
+        turn(&a, Idle, ended);
+        turn(&a, Running, ended + BETWEEN_TURNS_MS);
+        assert_eq!(order(), [a, b]);
     }
 
     #[test]

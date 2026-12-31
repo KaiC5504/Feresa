@@ -414,7 +414,7 @@ fn finish(
     touched: bool,
 ) -> anyhow::Result<ThreadChange> {
     let mut after = sessions::get(&tx, &before.id)?.context("a thread's session vanished")?;
-    sessions::lift_if_regrouped(&tx, before, &mut after)?;
+    sessions::lift_if_regrouped(&tx, before, &mut after, now_ms())?;
     tx.commit()?;
     let moved = after.status != before.status || after.unread != before.unread;
     let session = (touched || moved).then_some(after);
