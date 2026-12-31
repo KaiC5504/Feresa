@@ -823,16 +823,19 @@ struct ClosesFolders(Vec<HWND>);
 
 impl Drop for ClosesFolders {
     fn drop(&mut self) {
-        for window in folders().into_iter().filter(|it| !self.0.contains(it)) {
-            // SAFETY: the message has no content; the window may be gone.
-            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
-        }
         // Explorer may be slow about it, and the next test wants the front. A test that has failed
         // may not fail again here.
         let started = Instant::now();
-        while folders().iter().any(|it| !self.0.contains(it))
-            && started.elapsed() < Duration::from_secs(30)
-        {
+        while started.elapsed() < Duration::from_secs(30) {
+            let mut new = folders();
+            new.retain(|it| !self.0.contains(it));
+            if new.is_empty() {
+                return;
+            }
+            for window in new {
+                // SAFETY: the message has no content; the window may be gone.
+                unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+            }
             look_again_blocking();
         }
     }
@@ -901,17 +904,27 @@ fn a_folder_the_owner_had_open_does_not_come_up_for_a_chat() {
     let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
 
-    // Again when a folder of a test before this one comes up late.
-    until_blocking("the folder to stay in front, as no chat has asked", || {
+    until_blocking("the owner's window to stay in front", || {
         owners.take_front();
-        folder.take_front();
         pause_blocking(
             2 * PRESSED_WITHIN,
-            "nothing may happen, and a test before this one pressed the mouse; a longer pause is \
-             as good",
+            "a test before this one pressed the mouse, and a window of its can come up late; a \
+             longer pause is as good",
         );
-        is_front(folders_window)
+        is_front(owners_window)
     });
+    folder.take_front();
+    pause_blocking(
+        Duration::from_millis(500),
+        "nothing may happen, as no chat has asked; a slow guard could only miss its mistake",
+    );
+    // SAFETY: takes nothing.
+    let front = unsafe { GetForegroundWindow() };
+    let of = (class_of(front), is_front(owners_window));
+    assert!(
+        front == folders_window,
+        "in front, and if the owner's: {of:?}"
+    );
 
     owners.take_front();
     shell.run(r#"cmd /d /c "schtasks /run /tn feresa-test-none & set /p x=""#);

@@ -343,7 +343,7 @@ function run(label, exe, args, cwd, childEnv, summaries = 1) {
       console.log(text);
       console.log("::endgroup::");
       if (sizes) console.log(`::error::${label} was stopped after ${seconds(from)}, still running: ${running.join(", ") || "unknown"}`);
-      else if (!ok) console.log(`::error::${label} failed (exit ${code})`);
+      else if (!ok) console.log(`::error::${label} failed (exit ${code})${running.length ? `, in the middle of ${running.join(", ")}` : ""}`);
       resolve(result);
     };
     child.on("error", done);
@@ -361,25 +361,30 @@ function readable(said) {
   const running = new Set();
   const took = (it) => (it.exec_time >= 1 ? `, ${it.exec_time.toFixed(1)}s` : "");
   for (const line of said.split(/\r?\n/)) {
-    const it = eventOf(line);
-    if (!it) lines.push(line);
-    else if (it.type === "suite" && it.event !== "started") {
+    // What a test's program said last can stand before it, without an end of line.
+    const at = line.indexOf('{ "type": "');
+    const it = at < 0 ? null : eventOf(line.slice(at));
+    if (!it) {
+      lines.push(line);
+      continue;
+    }
+    if (at) lines.push(line.slice(0, at));
+    if (it.type === "suite" && it.event !== "started") {
       lines.push(`test result: ${it.event}. ${it.passed} passed; ${it.failed} failed; ${it.ignored} ignored${took(it)}`);
     } else if (it.type === "test" && it.event === "started") running.add(it.name);
     else if (it.type === "test" && it.event !== "timeout") {
       running.delete(it.name);
       // The nightly run looks for a line that ends in FAILED.
       lines.push(`test ${it.name} ... ${it.event === "failed" ? "FAILED" : it.event + took(it)}`);
-      if (it.event === "failed") reasons.push(`---- ${it.name}${took(it)} ----\n${it.stdout ?? it.reason ?? ""}`);
+      if (it.event === "failed") reasons.push(`---- ${it.name}${took(it)} ----\n${[it.stdout, it.message].filter(Boolean).join("\n")}`);
     }
   }
   return { text: [...reasons, ...lines].join("\n"), running: [...running] };
 }
 
-function eventOf(line) {
-  if (!line.startsWith('{ "type": "')) return null;
+function eventOf(text) {
   try {
-    return JSON.parse(line);
+    return JSON.parse(text);
   } catch {
     return null;
   }
