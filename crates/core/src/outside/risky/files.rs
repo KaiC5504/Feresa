@@ -1,0 +1,279 @@
+//! What becomes of the files that a command downloads or writes itself.
+
+use super::script::{is_autostart, reader_of_file};
+use super::{
+    Body, Command, Flow, INTERPRETERS, MAX_FILES, SCRIPT_FILES, SHELLS, STARTERS, Study, Word,
+    ending, file_of, is_flag, is_program, is_variable, path_of,
+};
+
+/// A word that a command starts, and the shell or interpreter it is given to.
+type Started<'a> = (&'a Word, Option<&'a str>);
+
+fn is_data(text: &str) -> bool {
+    let end = ending(text);
+    !end.is_empty() && !is_program(text) && !SCRIPT_FILES.contains(&end) && !is_variable(text)
+}
+
+fn plain_path(path: &str) -> String {
+    path.replace('\\', "/").trim_start_matches("./").to_string()
+}
+
+/// The folder an archive goes to, when the command names it.
+fn unpacks_to(command: &Command) -> Option<String> {
+    let mut words = command.after(command.first);
+    let is_option = |word: &&Word| {
+        let text = word.text.as_str();
+        text == "-d"
+            || text == "-c" && word.raw == "-C"
+            || "-destinationpath".starts_with(text) && text.len() > 3
+    };
+    words.find(is_option)?;
+    let folder = plain_path(&words.next()?.text);
+    let is_named = !folder.is_empty() && !folder.contains(['$', '%', '*']) && folder != ".";
+    is_named.then_some(folder)
+}
+
+impl Study {
+    pub(super) fn saved(&mut self, file: &str, address: &str) {
+        let known = self.named(file);
+        let shown = if known.is_empty() { file } else { &known };
+        self.program |=
+            is_program(shown) || (ending(shown).is_empty() && is_program(path_of(address)));
+        self.runs |= is_autostart(shown);
+        for file in [file, &known].map(file_of) {
+            if !file.is_empty() && self.files.len() < MAX_FILES {
+                self.files.push(file.into());
+            }
+        }
+    }
+
+    /// Notes what a command puts into `file`, and reads it at once when it is a script for a shell.
+    pub(super) fn written(&mut self, file: &str, body: Option<Body>, depth: usize) {
+        let known = self.named(file);
+        let shown = if known.is_empty() { file } else { &known };
+        let is_script = is_program(shown) || is_autostart(shown);
+        let name = file_of(shown).to_string();
+        let kept = match body {
+            Some(body) if is_script => {
+                self.nested(&body.text, &Flow::default(), depth, true);
+                None
+            }
+            body => body,
+        };
+        if self.made.len() < MAX_FILES && !name.is_empty() {
+            self.made.insert(name, kept);
+        }
+    }
+
+    /// The text that the variable of this name has.
+    fn named(&self, text: &str) -> String {
+        let value = self.values.get(text.trim_matches(['$', '%']));
+        value.map(|value| value.text.clone()).unwrap_or_default()
+    }
+
+    pub(super) fn is_saved(&self, text: &str) -> bool {
+        let file = file_of(text);
+        !file.is_empty() && self.files.iter().any(|saved| saved == file)
+    }
+
+    pub(super) fn is_saved_word(&self, word: &Word) -> bool {
+        self.is_saved(&word.text)
+            || (!word.quoted && self.in_script && self.is_saved(&self.named(&word.text)))
+    }
+
+    pub(super) fn is_saved_program(&self, word: &Word) -> bool {
+        let known = if word.quoted {
+            String::new()
+        } else {
+            self.named(&word.text)
+        };
+        self.is_saved_word(word) && !is_data(&word.text) && !is_data(&known)
+    }
+
+    fn started<'a>(&self, command: &Command<'a>) -> Vec<Started<'a>> {
+        let mut started = Vec::new();
+        for (at, name) in &command.names {
+            let after = command.after(*at);
+            if SHELLS.contains(name) || INTERPRETERS.contains(name) {
+                let is_option =
+                    |text: &str| is_flag(text) || matches!(text, "bypass" | "hidden" | "<" | "run");
+                let mut script = None;
+                let mut only_checks = false;
+                for word in after {
+                    let text = word.text.as_str();
+                    if matches!(text, "-" | "-s")
+                        || (INTERPRETERS.contains(name) && matches!(text, "-c" | "-e" | "-m"))
+                    {
+                        break;
+                    }
+                    if !is_option(text) {
+                        script = Some(word);
+                        break;
+                    }
+                    only_checks |= match text {
+                        "-n" => SHELLS.contains(name),
+                        "--check" => *name == "node",
+                        _ => false,
+                    };
+                }
+                let script = script.filter(|_| !only_checks);
+                started.extend(script.map(|word| (word, Some(*name))));
+            } else if !self.in_script && (STARTERS.contains(name) || (*name == "." && *at == 0)) {
+                started.extend(
+                    after
+                        .filter(|word| !is_flag(&word.text))
+                        .map(|word| (word, None)),
+                );
+            }
+        }
+        let first = command.words.get(command.first).copied().flatten();
+        if !self.in_script {
+            started.extend(first.map(|word| (word, None)));
+        }
+        started
+    }
+
+    pub(super) fn files_run(
+        &mut self,
+        command: &Command,
+        stdin: &Flow,
+        flow: &mut Flow,
+        depth: usize,
+    ) {
+        let has_files = !(self.files.is_empty() && self.made.is_empty() && self.edits.is_empty());
+        let has_saved = |study: &Self| {
+            let mut after = command.after(command.first);
+            has_files && after.any(|word| study.is_saved(&word.text))
+        };
+        match command.name {
+            "expand-archive" | "tar" | "unzip" | "7z" | "7za" | "unrar" => {
+                if stdin.fetched || has_saved(self) {
+                    self.unpacked = true;
+                    match unpacks_to(command) {
+                        Some(folder) => self.unpacked_to.push(folder),
+                        None => self.unpacked_anywhere = true,
+                    }
+                }
+                return;
+            }
+            "chmod" => {
+                let mut modes = command.after(command.first);
+                // `chmod 600` lets nobody start it.
+                let is_plain = modes.next().is_some_and(|word| {
+                    let digits = word.text.as_str();
+                    digits.len() >= 3 && digits.chars().all(|c| matches!(c, '0' | '2' | '4' | '6'))
+                });
+                self.program |= !is_plain && has_saved(self);
+                return;
+            }
+            "cat" | "gc" | "get-content" | "type" | "base64" | "base32" | "gunzip" | "zcat"
+            | "xzcat" | "bzcat" | "head" | "tail" | "iconv" | "xxd" => {
+                flow.fetched |= has_saved(self);
+                return;
+            }
+            "mv" | "cp" | "move" | "copy" | "ren" | "move-item" | "copy-item" | "rename-item"
+            | "install" | "ln" => {
+                self.unpacked_anywhere |= self.unpacked;
+                self.renamed(command, depth);
+                return;
+            }
+            "cd" | "pushd" | "set-location" | "sl" | "push-location" => {
+                self.unpacked_anywhere |= self.unpacked;
+                return;
+            }
+            _ if !has_files && !self.unpacked => return,
+            _ => {}
+        }
+        for (word, reader) in self.started(command) {
+            let text = word.text.as_str();
+            let is_local = text.starts_with("./") || text.starts_with(".\\");
+            let from_archive =
+                self.unpacked && (is_local || is_program(text)) && self.may_be_unpacked(text);
+            self.runs |= match reader {
+                Some(_) => self.is_saved_word(word),
+                None => !is_data(text) && (self.is_saved(text) || from_archive),
+            };
+            self.reads_file(command, word, reader, depth);
+        }
+    }
+
+    fn may_be_unpacked(&self, file: &str) -> bool {
+        let file = plain_path(file);
+        self.unpacked_anywhere
+            || !file.contains('/')
+            || file.contains(['$', '%', '*'])
+            || self.unpacked_to.iter().any(|to| file.starts_with(to))
+    }
+
+    /// Reads what the command wrote itself into a file that it now starts.
+    fn reads_file(&mut self, command: &Command, word: &Word, reader: Option<&str>, depth: usize) {
+        let known = self.named(&word.text);
+        for file in [&word.text, &known] {
+            let file = file_of(file);
+            if file.is_empty() {
+                continue;
+            }
+            self.edits_run(file);
+            if let Some(body) = self.made.get_mut(file).and_then(Option::take) {
+                let reader = reader.map_or_else(|| reader_of_file(file, &body.text), Some);
+                let interpreter = reader.filter(|name| INTERPRETERS.contains(name));
+                self.code(command, interpreter, &body, depth);
+            }
+        }
+    }
+
+    /// What a script put into this file counts once the file is run.
+    pub(super) fn edits_run(&mut self, file: &str) {
+        let edits = std::mem::take(&mut self.edits);
+        let (run, kept) = edits
+            .into_iter()
+            .partition(|(files, _)| files.contains(file));
+        self.edits = kept;
+        let run: Vec<(_, Study)> = run;
+        for (_, texts) in run {
+            self.absorb(&texts);
+        }
+    }
+
+    fn absorb(&mut self, texts: &Study) {
+        self.runs |= texts.runs;
+        self.program |= texts.program;
+        self.hides |= texts.hides;
+        self.unprotects |= texts.unprotects;
+        self.hands_over |= texts.hands_over;
+        self.fetches |= texts.fetches;
+        self.odd_address |= texts.odd_address;
+        self.short_address |= texts.short_address;
+        self.bypass |= texts.bypass;
+        self.socket |= texts.socket;
+        self.runs_text |= texts.runs_text;
+    }
+
+    fn renamed(&mut self, command: &Command, depth: usize) {
+        let words = command.after(command.first);
+        let words: Vec<&Word> = words.filter(|word| !is_flag(&word.text)).collect();
+        let Some((to, from)) = words.split_last() else {
+            return;
+        };
+        for word in from {
+            let file = file_of(&word.text);
+            if self.is_saved(&word.text) {
+                self.saved(&to.text, "");
+            } else {
+                let body = self.made.get(file).cloned().flatten();
+                self.written(&to.text, body, depth);
+            }
+            for (files, _) in &mut self.edits {
+                if files.contains(file) {
+                    files.insert(file_of(&to.text).into());
+                }
+            }
+        }
+    }
+
+    /// The text that `cat` and the like show when the command wrote the file itself.
+    pub(super) fn shown(&self, command: &Command) -> Option<Body> {
+        let mut words = command.after(command.first);
+        words.find_map(|word| self.made.get(file_of(&word.text)).cloned().flatten())
+    }
+}
