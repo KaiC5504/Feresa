@@ -376,6 +376,26 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE thread_state ADD COLUMN in_background INTEGER NOT NULL DEFAULT 0;
     ",
+    // 28: what commands failed on, `project_id` being empty for what is missing on the whole
+    // device, and the chats each happened in, which it goes on counting once they are deleted
+    "
+    CREATE TABLE trips (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        times INTEGER NOT NULL,
+        since_ms INTEGER NOT NULL,
+        last_ms INTEGER NOT NULL,
+        was_listed INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (kind, name, project_id)
+    );
+    CREATE TABLE trip_chats (
+        trip_id INTEGER NOT NULL REFERENCES trips (id) ON DELETE CASCADE,
+        thread_id TEXT NOT NULL,
+        PRIMARY KEY (trip_id, thread_id)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the

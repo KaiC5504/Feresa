@@ -4,6 +4,7 @@ import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
+import type { Trip } from "../protocol/Trip";
 
 type Seed = Parameters<typeof createFakeConnection>[0];
 export type FakeAfar = FakeConnection & Dialed;
@@ -23,6 +24,8 @@ const feresa: Project = {
   created_ms: now,
 };
 const notes: Project = { ...feresa, id: "laptop-notes", name: "Trip notes", path: "C:\\Work\\notes", github: undefined, position: 1 };
+
+const jq: Trip = { id: "1", kind: "program", name: "jq", times: 14, chats: 6, since_ms: now - 5 * 24 * 60 * MINUTE, install: "winget install --id jqlang.jq --exact" };
 
 const session = (id: string, project: Project, title: string, branch: string, extra: Partial<Session> = {}): Session => ({
   id,
@@ -78,6 +81,6 @@ export function createFakeAfar(seed: Partial<Seed> = {}): FakeAfar {
   ];
   const threads = seed.threads ?? sessions.map(chatOf);
   const snapshots = seed.snapshots ?? Object.fromEntries(threads.map((thread) => [thread.id, snapshotOf(thread)]));
-  const fake = createFakeConnection({ firstId: 1000, projects: [feresa, notes], ...seed, sessions, threads, snapshots });
+  const fake = createFakeConnection({ firstId: 1000, projects: [feresa, notes], trips: [jq], ...seed, sessions, threads, snapshots });
   return Object.assign(fake, { lastError: () => undefined, refused: () => false, close: () => {} });
 }

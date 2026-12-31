@@ -56,6 +56,7 @@ pub mod store;
 pub mod terminals;
 pub mod threads;
 pub mod titles;
+pub mod trips;
 pub mod updates;
 mod work_through;
 mod works_in;
@@ -115,6 +116,7 @@ use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
 use crate::titles::{NoTitler, Titler};
+use crate::trips::Installer;
 pub use crate::updates::UpdateTimes;
 use crate::updates::Updates;
 pub use crate::work_through::WorkThroughTimes;
@@ -169,6 +171,8 @@ pub struct CoreConfig {
     pub gh: Arc<dyn GhRunner>,
     /// Keeps Claude Code on its newest release; `None` leaves it as it is.
     pub claude_releases: Option<Arc<dyn ClaudeReleases>>,
+    /// Installs what Claude's commands miss, on the owner's click; `None` offers nothing.
+    pub installer: Option<Arc<dyn Installer>>,
     /// Opens the link to the owner's other devices; `None` never does.
     pub links: Option<Arc<dyn Links>>,
     /// What `links` binds to, which says which addresses it can reach.
@@ -256,6 +260,7 @@ impl CoreConfig {
             went_back: false,
             gh: Arc::new(SystemGh::new()),
             claude_releases: None,
+            installer: None,
             links: None,
             link_bind: Bind::Lan,
             claude_home: Arc::new(NoClaudeHome),
@@ -333,6 +338,7 @@ pub struct Core {
     /// Woken when a session leaves a folder to be deleted.
     pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
+    pub(crate) installs: trips::Installs,
     pub devices: Devices,
     pub(crate) moving: Moving,
     pub(crate) runs: Runs,
@@ -717,6 +723,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         starts: Starts::default(),
         leftover_added: Notify::new(),
         claude_updates,
+        installs: trips::Installs::default(),
         devices,
         moving: Moving::default(),
         runs: Runs::default(),
