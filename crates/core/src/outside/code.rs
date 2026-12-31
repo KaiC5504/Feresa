@@ -970,11 +970,6 @@ async fn home(core: &Core, id: &SessionId) -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(session.workdir))
 }
 
-async fn is_merged_in(core: &Core, id: &SessionId, pull: &Pull) -> anyhow::Result<bool> {
-    let until = Instant::now() + LOOK_AROUND;
-    merged::is_merged(core, &home(core, id).await?, pull, until).await
-}
-
 /// The code of others in the session that the owner has not let run, by what is in its folders now.
 /// What is about to come with the command `call` is left out, and so is what the project merged.
 async fn waiting_in(
@@ -982,8 +977,8 @@ async fn waiting_in(
     id: &SessionId,
     folders: &[PathBuf],
     call: Option<&str>,
+    until: Instant,
 ) -> anyhow::Result<Vec<Pull>> {
-    let until = Instant::now() + LOOK_AROUND;
     settle(core, id, None, call).await?;
     let session = id.clone();
     let had = core.store.call(move |db| store::came(db, &session));
@@ -1162,7 +1157,8 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, ask: &HookAsk) -> Option<
 async fn would_run(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result<Vec<Pull>> {
     let call = call_of(ask);
     let folders = [ask.cwd.clone()];
-    let mut code = waiting_in(core, id, &folders, Some(call)).await?;
+    let until = Instant::now() + LOOK_AROUND;
+    let mut code = waiting_in(core, id, &folders, Some(call), until).await?;
     let session = id.clone();
     let known = core
         .store
@@ -1175,7 +1171,10 @@ async fn would_run(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result
             its.is_some_and(|it| it.allowed && pull.head.split(' ').all(|head| has_head(it, head)));
         // What a fetch brings is known only by its end.
         let is_named = matches!(one.how, How::Named { .. });
-        if !is_allowed && !(is_named && is_merged_in(core, id, &pull).await?) {
+        let is_projects = !is_allowed
+            && is_named
+            && merged::is_merged(core, &home(core, id).await?, &pull, until).await?;
+        if !is_allowed && !is_projects {
             code.push(pull);
         }
     }
@@ -1204,7 +1203,8 @@ pub(crate) fn changes_agents_in(code: &[Pull]) -> bool {
 
 /// The code in the session that the owner has not let run; `None` when that is not known.
 pub(crate) async fn waiting(core: &Core, id: &SessionId) -> Option<Vec<Pull>> {
-    let waiting = async { waiting_in(core, id, &[home(core, id).await?], None).await };
+    let until = Instant::now() + LOOK_AROUND;
+    let waiting = async { waiting_in(core, id, &[home(core, id).await?], None, until).await };
     let waiting = waiting.await;
     if let Err(err) = &waiting {
         tracing::error!(session = %id.0, "whose code a session has is not known: {err:#}");
