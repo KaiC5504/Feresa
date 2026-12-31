@@ -20,6 +20,7 @@ mod ssh;
 mod terminals;
 mod thread_live;
 pub(crate) mod threads;
+mod trips;
 mod work_through;
 
 use feresa_protocol::{Hello, Project, RpcError};
@@ -49,6 +50,7 @@ pub(crate) fn register(router: &mut Router) {
     terminals::register(router);
     thread_live::register(router);
     threads::register(router);
+    trips::register(router);
     work_through::register(router);
 }
 

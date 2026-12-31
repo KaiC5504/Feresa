@@ -11,6 +11,7 @@ import type { StepStatus } from "../protocol/StepStatus";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { ToolKind } from "../protocol/ToolKind";
+import type { Trip } from "../protocol/Trip";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -383,4 +384,12 @@ export const sessionFiles = {
   } as Record<string, string>,
 };
 
-export const fixtures = { projects: [feresa, canvasalert, lockbox], github: onGithub, localIssues, sessions, threads, snapshots, browser, load, programs, programsLeft, ssh, ...sessionFiles };
+/** What the fake core's Claudes keep failing on. */
+const trips: Trip[] = [
+  { id: "1", kind: "python_library", name: "Pillow", times: 51, chats: 29, since_ms: now - 12 * 24 * 60 * MINUTE, install: "python -m pip install --no-input Pillow" },
+  { id: "2", kind: "not_bash", name: "pgrep", times: 9, chats: 6, since_ms: now - 8 * 24 * 60 * MINUTE },
+  { id: "3", kind: "path", name: "docs/ui", project: "Feresa", times: 5, chats: 4, since_ms: now - 5 * 24 * 60 * MINUTE },
+  { id: "4", kind: "program", name: "jq", times: 4, chats: 3, since_ms: now - 3 * 24 * 60 * MINUTE, install: "winget install --id jqlang.jq --exact" },
+];
+
+export const fixtures = { projects: [feresa, canvasalert, lockbox], github: onGithub, localIssues, sessions, threads, snapshots, browser, load, programs, programsLeft, ssh, trips, ...sessionFiles };

@@ -700,7 +700,7 @@ The sessions of a paired device are in this device's sidebar and are worked with
 - **When it cannot start there**, the message comes back to the start page with the same device picked, also when Feresa was closed before the laptop had it.
 - **A message is never sent twice**: when the link breaks before the laptop answered, the message comes back to the box, which says to look in the chat first.
 - **Issues proposed in a laptop chat** start on this device, and the card says so.
-- **What the other device may do here** is what the owner can do from it: anything in a session, its terminals included. What belongs to the device itself (its core, pairing, phone, browser, simulators, Screen tabs and SSH hosts) is neither done for it nor told to it.
+- **What the other device may do here** is what the owner can do from it: anything in a session, its terminals included. What belongs to the device itself (its core, pairing, phone, browser, simulators, Screen tabs and SSH hosts) is neither done for it nor told to it. The one exception is installing what its Claudes miss, on the owner's click (§30).
 - **Not from here**: dragging a laptop session to another place in the list. The iPhone app reaches the laptop's sessions by itself (§16).
 
 ## 25. Files (#152)
@@ -800,3 +800,16 @@ A scammer answered issues in the owner's public repositories with a command that
 - **The card makes the project, on the owner's click only**: the name, the folder with Change, the files that come along, and git, not ticked. The core makes a new folder and copies the chat's files into it. A folder that is there already is never written to, an empty one neither. When anything fails, the new folder goes again and the chat and its files are as they were. Then the project's start page opens with the first message written, waiting for Send.
 - **The chat stays** as "Became X", safe to remove. Deleting a chat tells first of the files that are nowhere else: all of them, or, while the project it became is there, those that came or changed since. Its Claude can change what is in the folder but not delete the folder.
 - Left out: a quick pop-up box, and starting such chats from the iPhone.
+
+## 30. What Claude keeps failing on (#486)
+
+Two missing Python libraries failed 82 commands in 43 chats before anybody noticed. Feresa now counts such failures by cause and offers the fix.
+
+- **On the start page** (the owner's pick from samples, over a page of its own and a pop-up): the three most frequent stand under the message box of a new session, with how often, in how many chats and since when. Nothing shows when there is none, and the message box does not move when the list comes. A low window shows fewer.
+- **All devices from the start**: each device counts its own, and the list here has them all, with the device's name on another one's. Install runs on the device the entry is of.
+- **From the second chat**: one chat's failure is not listed. Nearly every missing file in three weeks of transcripts was a wrong guess made once.
+- **What counts** (`crates/core/src/trips/causes.rs`): a Python library, Node package or program that is not installed, a file or folder that is not there, and a way of writing that belongs to the other shell. It is read from what a Bash or PowerShell command printed, subagents' too, and only where the command ran what the message names. A command that ends well counts too, as a pipe hides the failure of what is before it. Not counted: a failing test, the project's own modules, an empty search, what only prints a log, what ran on another machine, and temp and build folders.
+- **Only known names can be installed** (the owner's pick): a name in a failure can be a stranger's, so Install is there only for the libraries and programs listed in `crates/core/src/trips/install.rs`, through pip and winget. A project's own Python or `node_modules` gets no button. A session that has read a stranger's text or has a stranger's code (§28) is not counted at all.
+- **Leaving the list**: once installed, once the owner takes it off, or once Feresa finds the library, program or file there. After that a single failure brings it back. What did not fail for 14 days is taken for fixed, which is also how a project's own libraries and packages leave.
+- **Kept**: the cause, the numbers and the ids of the chats, never what a command printed. It costs no tokens.
+- **Claude is told** in one line, and so are subagents, to say when a tool is missing and not to work around it quietly.

@@ -62,6 +62,7 @@ import type { SlashCommand } from "../protocol/SlashCommand";
 import type { StartSettings } from "../protocol/StartSettings";
 import type { SshEntry } from "../protocol/SshEntry";
 import type { Terminal } from "../protocol/Terminal";
+import type { Trip } from "../protocol/Trip";
 import type { Thread } from "../protocol/Thread";
 import type { Item } from "../protocol/Item";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -224,6 +225,8 @@ export function createFakeConnection(seed: {
   load?: Load;
   /** What each chat has running; `left` of a program is what a stop of it does not end. */
   programs?: Record<string, Programs>;
+  /** What `trips.list` answers; `trips.install` puts in place what has an `install`. */
+  trips?: Trip[];
   programsLeft?: Record<string, ProgramLeft[]>;
   /** What Claude works through already; nothing unless given. */
   workThroughs?: WorkThrough[];
@@ -249,6 +252,7 @@ export function createFakeConnection(seed: {
     return { ...kept, skill_ready: (seed.commands?.[id] ?? []).some((command) => command.name === kept.skill) };
   };
   const programs = structuredClone(seed.programs ?? {});
+  let trips = seed.trips ?? [];
   const deletedFolders = new Set<string>();
   let sessions = [...seed.sessions];
   let threads = [...seed.threads];
@@ -1563,6 +1567,15 @@ export function createFakeConnection(seed: {
       return saveSkill(skill_id, { state: "approved", place });
     },
     "skill.reject": ({ skill_id }) => saveSkill(skill_id, { state: "rejected" }),
+    "trips.list": () => trips,
+    "trips.install": ({ trip_id }) => {
+      trips = trips.filter((trip) => trip.id !== trip_id);
+      return { after_restart: false };
+    },
+    "trips.clear": ({ trip_id }) => {
+      trips = trips.filter((trip) => trip.id !== trip_id);
+      return {};
+    },
     "device.list": () => devices,
     "device.pair_start": () => savePairing({ until_ms: Date.now() + 120_000, found: [FOUND] }),
     "device.pair_stop": () => savePairing(undefined),
