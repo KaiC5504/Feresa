@@ -645,11 +645,12 @@ pub(crate) async fn written(
     core: &Core,
     ids: &[String],
     whole: bool,
+    comments: bool,
 ) -> Result<Vec<Written>, RpcError> {
-    let data = gql(core, &queries::written(ids, whole), json!({})).await?;
-    let found = parse::written(data).map_err(unreadable)?;
+    let data = gql(core, &queries::written(ids, whole, comments), json!({})).await?;
+    let found = parse::written(data, comments).map_err(unreadable)?;
     match found.len() == ids.len() {
-        true => Ok(found),
+        true => Ok(found.concat()),
         false => Err(unavailable("GitHub left out some of the items.")),
     }
 }

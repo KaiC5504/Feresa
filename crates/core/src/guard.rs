@@ -239,9 +239,12 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Op
     let judged = async {
         let mut protected = Protected {
             reads_scripts: true,
+            changes_gh: commands.iter().any(|it| strangers::changes_gh(&it.command)),
             ..Protected::read(core, id).await?
         };
-        if let Some(own) = protected.instead.repo.clone() {
+        // A clone can make the folder another repository's before it is asked about.
+        let clones = commands.iter().any(|it| it.command.contains("clone"));
+        if let Some(own) = protected.instead.repo.clone().filter(|_| !clones) {
             let folders = folders_of_gh(&commands, &protected);
             protected.others = strangers::repos_elsewhere(&own, folders).await;
         }
@@ -249,7 +252,6 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Op
             let mut codes = Vec::new();
             let mut refusal = None;
             for one in commands {
-                protected.changes_gh |= strangers::changes_gh(&one.command);
                 refusal = judge(&one.command, one.shell, &one.cwd, &protected);
                 if refusal.is_some() {
                     break;
@@ -289,7 +291,7 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Op
         anyhow::Ok(None)
     };
     // Side by side, as Claude Code does not wait long.
-    match tokio::join!(outside::prints(core, id, prints, first), takes).1 {
+    match tokio::join!(outside::prints(core, id, prints, first, until), takes).1 {
         Ok(None) => merge::held(core, id, merges).await,
         Ok(refusal) => refusal,
         Err(err) => {

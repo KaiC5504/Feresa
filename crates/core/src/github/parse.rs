@@ -376,9 +376,10 @@ fn by_others(node: Node) -> Option<OutsideState> {
     }
 }
 
-/// The title of an item, and its description where that was asked for.
+/// The title of an item, with its description where that was asked for, or a comment on it.
 #[derive(Debug, Clone)]
 pub(crate) struct Written {
+    pub is_comment: bool,
     pub kind: GithubKind,
     pub number: u32,
     /// `owner/repo`.
@@ -389,7 +390,8 @@ pub(crate) struct Written {
     pub by: Option<OutsideState>,
 }
 
-pub(super) fn written(data: Value) -> Result<Vec<Written>> {
+/// Each item with its comments, where those were asked for.
+pub(super) fn written(data: Value, comments: bool) -> Result<Vec<Vec<Written>>> {
     let nodes = data["nodes"].as_array().context(ODD)?;
     let read = nodes.iter().map(Node).map(|node| {
         let kind = match node.get("__typename")? {
@@ -398,16 +400,47 @@ pub(super) fn written(data: Value) -> Result<Vec<Written>> {
             _ => anyhow::bail!("{ODD}, in `nodes`"),
         };
         let (title, body): (&str, String) = (node.get("title")?, node.asked("body")?);
-        Ok(Written {
+        let item = Written {
+            is_comment: false,
             kind,
             number: node.get("number")?,
             repo: node.needed("repository")?.get("nameWithOwner")?,
             author: person(node.get("author")?).0,
             text: format!("{title}\n\n{body}"),
             by: by_others(node),
-        })
+        };
+        let mut said = Vec::new();
+        if comments {
+            said = all_of(node, "comments")?;
+            if kind == GithubKind::Pull {
+                for review in all_of(node, "reviews")? {
+                    said.push(review);
+                    said.extend(all_of(review, "comments")?);
+                }
+            }
+        }
+        let said = said.into_iter().map(|comment| {
+            Ok(Written {
+                is_comment: true,
+                author: person(comment.get("author")?).0,
+                text: comment.get("body")?,
+                by: by_others(comment),
+                ..item.clone()
+            })
+        });
+        let said: Vec<Written> = said.collect::<Result<_>>()?;
+        Ok(std::iter::once(item.clone()).chain(said).collect())
     });
     read.collect()
+}
+
+/// What `page` lists, which has to be all there is.
+fn all_of<'a>(node: Node<'a>, page: &str) -> Result<Vec<Node<'a>>> {
+    let nodes = node.nodes(page)?;
+    let is_all = node.count(page)? as usize == nodes.len();
+    is_all
+        .then_some(nodes)
+        .context("There are too many to look at.")
 }
 
 /// What others wrote of an item in a list.

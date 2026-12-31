@@ -11,7 +11,15 @@ use crate::commands::{Shell, Word, is_shell, split};
 use crate::outside::{self, Prints};
 
 /// Far more than what somebody writes by hand.
-const LONGEST: u64 = 256 * 1024;
+const LONGEST: usize = 256 * 1024;
+const MOST_LOOKED_AT: u64 = 4 * 1024 * 1024;
+/// Each command of a script is held against those before it.
+const MOST_COMMANDS: usize = 3000;
+const MOST_CALLS: usize = 100;
+/// How far after `gh` its words can stand in a program's code.
+const MOST_PARTS: usize = 2000;
+/// How many words of a command are tried for the script's name.
+const MOST_PLAIN: usize = 6;
 const MOST_WORDS: usize = 60;
 const IN_COMMAND: &str = "a script in the command";
 const CODE: [&str; 3] = ["py", "rb", "pl"];
@@ -38,47 +46,64 @@ impl Reader<'_> {
             return;
         }
         let own = self.first_value(first);
-        let mut words = rest.iter().map(|word| self.first_value(word));
-        let file = match runs {
-            None => (kind_of(&own).is_some() || own.contains(['/', '\\'])).then_some(own),
-            Some(_) => words.find(|word| kind_of(word).is_some()).or_else(|| {
-                let mut plain = rest.iter().filter(|word| !word.text.starts_with('-'));
-                let named = plain.next().filter(|_| is_shell(program));
-                named.map(|word| self.first_value(word))
-            }),
+        let found = match runs {
+            None if kind_of(&own).is_some() || own.contains(['/', '\\']) => {
+                self.script_at(&own).map(|script| (own, script))
+            }
+            None => return,
+            // An option before the file can have a value.
+            Some(_) => {
+                let plain = rest.iter().filter(|word| !word.text.starts_with('-'));
+                let mut plain = plain.take(MOST_PLAIN).map(|word| self.first_value(word));
+                plain.find_map(|word| self.script_at(&word).map(|script| (word, script)))
+            }
         };
-        let Some(file) = file else {
+        let Some((file, script)) = found else {
             // A shell's is read with the command itself.
             if let Some(kind) = runs.filter(|kind| !matches!(kind, Kind::Shell(_))) {
                 self.reads_in(self.input(), kind, IN_COMMAND);
             }
             return;
         };
-        let Some(text) = self.text_of(&file) else {
-            return;
-        };
-        let kind = kind_of(&file).or(runs).or_else(|| by_line(&text));
         let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
-        if let Some(kind) = kind {
-            self.reads_in(&text, kind, &format!("the script {name}"));
+        let whose = format!("the script {name}");
+        match script {
+            Script::Text(text) => {
+                let kind = kind_of(&file).or(runs).or_else(|| by_line(&text));
+                if let Some(kind) = kind {
+                    self.reads_in(&text, kind, &whose);
+                }
+            }
+            Script::TooLong { asks } if asks => self.may_print(&whose),
+            Script::TooLong { .. } => {}
         }
+    }
+
+    fn may_print(&self, whose: &str) {
+        let what = outside::texts_in_repo("");
+        self.prints(Prints::Unknown(format!("{what}, through {whose}")));
     }
 
     /// Looks into code that stands among the command's own words, if any does. A shell's is read
     /// with the command itself.
     fn runs_words(&self, program: &str, rest: &[Word]) -> bool {
-        let options = ["-c", "-e", "--eval"];
+        let kind = kind_run_by(program);
+        // To others than Node `-p` is no code, as in `uv run -p 3.12`.
+        let options: &[&str] = match kind {
+            Some(Kind::JavaScript) => &["-e", "--eval", "-p", "-pe", "--print"],
+            _ => &["-c", "-e"],
+        };
         let at = rest
             .iter()
             .position(|word| options.contains(&&*word.text) && !is_shell(program));
         let code = at.and_then(|at| rest.get(at + 1));
-        if let (Some(code), Some(kind)) = (code, kind_run_by(program)) {
+        if let (Some(code), Some(kind)) = (code, kind) {
             self.reads_in(&code.text, kind, IN_COMMAND);
         }
         code.is_some()
     }
 
-    fn text_of(&self, file: &str) -> Option<String> {
+    fn script_at(&self, file: &str) -> Option<Script> {
         let path = match self.place(file) {
             Place::InTmp(at) => self.protected.tmp.join(at.join("/")),
             _ => self.path_of(file)?.into(),
@@ -112,8 +137,15 @@ impl Reader<'_> {
                 lines
             }
         };
+        if lines.len() > MOST_CALLS {
+            return self.may_print(whose);
+        }
         for line in lines {
-            Reader::new(shell, self.cwd(), &inner).read(&split(&line, shell));
+            let commands = split(&line, shell);
+            if commands.len() > MOST_COMMANDS {
+                return self.may_print(whose);
+            }
+            Reader::new(shell, self.cwd(), &inner).read(&commands);
         }
         for it in inner.prints.into_inner() {
             self.prints(match it {
@@ -136,15 +168,47 @@ fn kind_run_by(program: &str) -> Option<Kind> {
     })
 }
 
-fn read(path: &Path) -> Option<String> {
+enum Script {
+    Text(String),
+    /// Whether it seems to ask GitHub for something people wrote.
+    TooLong {
+        asks: bool,
+    },
+}
+
+/// `None` for what is no script, such as a program.
+fn read(path: &Path) -> Option<Script> {
     let file = std::fs::File::open(path).ok()?;
-    let about = file.metadata().ok()?;
-    if !about.is_file() || about.len() > LONGEST {
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    file.take(LONGEST).read_to_end(&mut bytes).ok()?;
-    (!bytes.contains(&0)).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    file.take(MOST_LOOKED_AT).read_to_end(&mut bytes).ok()?;
+    // As Windows PowerShell writes a file.
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units = bytes[2..].chunks_exact(2).map(|it| unit([it[0], it[1]]));
+        String::from_utf16_lossy(&units.collect::<Vec<_>>())
+    };
+    let text = match &bytes[..] {
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
+        _ if bytes.contains(&0) => return None,
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    if bytes.len() <= LONGEST {
+        return Some(Script::Text(text));
+    }
+    let signs = [
+        "gh issue",
+        "gh pr",
+        "gh api",
+        "gh search",
+        "\"gh\"",
+        "'gh'",
+        "gh.exe",
+    ];
+    let asks = signs.iter().any(|sign| text.contains(sign));
+    Some(Script::TooLong { asks })
 }
 
 fn kind_of(file: &str) -> Option<Kind> {
@@ -153,7 +217,7 @@ fn kind_of(file: &str) -> Option<Kind> {
     match ending {
         _ if stem.is_empty() => None,
         "sh" | "bash" | "zsh" => Some(Kind::Shell(Shell::Bash)),
-        "ps1" | "psm1" => Some(Kind::Shell(Shell::PowerShell)),
+        "ps1" | "psm1" | "bat" | "cmd" => Some(Kind::Shell(Shell::PowerShell)),
         _ if JAVASCRIPT.contains(&ending) => Some(Kind::JavaScript),
         _ => CODE.contains(&ending).then_some(Kind::Code),
     }
@@ -258,7 +322,8 @@ fn calls(code: &str, kind: Kind) -> (Vec<String>, bool) {
         }
         let is_gh = matches!(&*lower, "gh" | "gh.exe") || lower.ends_with("/gh");
         if is_gh {
-            lines.push(with_words(&parts[at + 1..]));
+            let after = &parts[at + 1..];
+            lines.push(with_words(&after[..after.len().min(MOST_PARTS)]));
         } else if lower.contains("gh ") && is_started(&parts[..at]) {
             lines.push(filled(text));
         }
@@ -396,6 +461,20 @@ mod tests {
                 "node -e \"require('child_process').execSync('gh issue view 5 --comments')\"",
                 Shell::Bash,
             ),
+            ("tool", bash, "bash ./tool notes.py", Shell::Bash),
+            ("a.py", python, "uv run -p 3.12 a.py 5", Shell::Bash),
+            (
+                "a.cmd",
+                "@echo off\ngh issue view %1 --comments\n",
+                "./a.cmd 5",
+                Shell::PowerShell,
+            ),
+            (
+                "a.txt",
+                "",
+                "node -p \"require('child_process').execSync('gh issue view 5 --comments')\"",
+                Shell::Bash,
+            ),
             (
                 "tool",
                 "#!/bin/sh\ngh issue view 5 -c",
@@ -404,11 +483,45 @@ mod tests {
             ),
         ] {
             let prints = prints(name, script, command, shell);
-            let [Prints::Unknown(what)] = &prints[..] else {
-                panic!("{command}: {prints:?}");
+            let is_known = match &prints[..] {
+                [Prints::Unknown(what)] => what.contains(", through "),
+                [Prints::Listed(it)] => it.comments,
+                _ => false,
             };
-            assert!(what.contains(", through "), "{what}");
+            assert!(is_known, "{command}: {prints:?}");
         }
+    }
+
+    #[test]
+    fn a_script_written_in_utf_16_or_too_long_to_read_is_known_too() {
+        let folder = feresa_testing::tempdir().unwrap();
+        let file = folder.path().join("a.ps1");
+        let line = "gh issue view 5 --comments\n";
+        let wide = std::iter::once(0xfeff).chain(line.encode_utf16());
+        let wide: Vec<u8> = wide.flat_map(u16::to_le_bytes).collect();
+        std::fs::write(&file, wide).unwrap();
+        assert!(matches!(read(&file), Some(Script::Text(text)) if text == line));
+
+        let long = "# x\n".repeat(LONGEST / 4 + 1);
+        for (end, asked) in [(line, true), ("echo done", false)] {
+            std::fs::write(&file, format!("{long}{end}")).unwrap();
+            assert!(matches!(read(&file), Some(Script::TooLong { asks }) if asks == asked));
+        }
+    }
+
+    #[test]
+    fn a_script_made_to_take_long_does_not() {
+        let started = std::time::Instant::now();
+        let python = "'gh'\n".repeat(50_000);
+        let bash = "gh issue view 5 | cat\n".repeat(11_000);
+        for (name, script, command) in
+            [("a.py", python, "python a.py"), ("a.sh", bash, "bash a.sh")]
+        {
+            let prints = prints(name, &script, command, Shell::Bash);
+            assert!(matches!(&prints[..], [Prints::Unknown(_)]), "{command}");
+        }
+        // Without its limits this takes minutes.
+        assert!(started.elapsed().as_secs() < 30);
     }
 
     #[test]

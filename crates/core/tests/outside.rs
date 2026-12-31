@@ -594,6 +594,58 @@ async fn a_list_holds_risky_commands_only_with_a_strangers_title_in_it() {
 }
 
 #[tokio::test]
+async fn an_issue_elsewhere_counts_only_with_a_strangers_text_in_it() {
+    let mut desk = Desk::new().await;
+    let says = |total: u32, by: &str| {
+        let comment = json!({
+            "author": {"__typename": "User", "login": by},
+            "viewerDidAuthor": by == "owner",
+            "body": "Me too",
+        });
+        let node = json!({
+            "__typename": "Issue",
+            "number": 5,
+            "title": "It stops",
+            "author": {"__typename": "User", "login": "owner"},
+            "viewerDidAuthor": true,
+            "repository": {"nameWithOwner": "owner/thing"},
+            "comments": {"totalCount": total, "nodes": [comment]},
+        });
+        gh().reply("issue view --json id", json!({"id": "I_5"}).to_string());
+        let answer = json!({"data": {"nodes": [node]}});
+        gh().reply("query Written", answer.to_string());
+    };
+    let with_comments = "gh issue view 5 -R owner/thing --comments";
+    let by_api = "gh api repos/owner/thing/issues/5/comments";
+    says(1, "owner");
+    let (mut agent, _tools) = desk.chat().await;
+    let waits = json!({
+        "command": "until gh issue view 5 -R owner/thing --json title,state | grep CLOSED; do sleep 60; done",
+        "description": "Waiting for the issue",
+        "run_in_background": true,
+    });
+    assert_eq!(agent.begin_as(waits).await.1, HookAnswer::Nothing);
+    for command in [with_comments, by_api, "gh api repos/owner/thing/issues/5"] {
+        agent.shell(command, || ()).await;
+    }
+    assert_eq!(held(&mut agent, RISKY).await, None, "all by the owner");
+
+    for (total, by, named) in [
+        (1, "Mika", "a comment by Mika on issue #5 in owner/thing"),
+        (101, "owner", "GitHub did not say"),
+    ] {
+        says(total, by);
+        for command in [with_comments, by_api] {
+            let (mut agent, _tools) = desk.chat().await;
+            agent.shell(command, || ()).await;
+            let why = held(&mut agent, RISKY).await.unwrap();
+            assert!(why.contains(named), "{command}: {why}");
+        }
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
 async fn a_list_that_github_cannot_tell_of_counts_as_a_strangers() {
     let mut desk = Desk::new().await;
     let signed_out = || gh().fail("issue list", GhError::Io("signed out".into()));
