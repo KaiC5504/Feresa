@@ -29,10 +29,10 @@ struct PlacesPage: View {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 LinearGradient(
-                    stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page, location: 0.72)],
+                    stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page, location: now == .files ? 0.5 : 0.72)],
                     startPoint: .top, endPoint: .bottom
                 )
-                .frame(height: 150)
+                .frame(height: now == .files ? 150 + FilesPage.sendRoom : 150)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -52,6 +52,24 @@ struct PlacesPage: View {
     }
 
     private var row: some View {
+        VStack(spacing: Bar.gap) {
+            if model.place == .files {
+                Button { model.files.isSending = true } label: { Label("Send", icon: .upload, size: 20) }
+                    .buttonStyle(WideButton(white: true))
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .transition(.opacity)
+            }
+            bottom
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, bar.edge)
+        .opacity(typing ? 0 : 1)
+        .accessibilityHidden(typing)
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .ignoresSafeArea(.keyboard)
+    }
+
+    private var bottom: some View {
         HStack(alignment: .bottom, spacing: 10) {
             PlaceBar(items: items, current: model.place) { place in
                 if place == model.place { model.toTop[place, default: 0] += 1 } else {
@@ -68,12 +86,6 @@ struct PlacesPage: View {
             .accessibilityLabel("New session")
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, bar.edge)
-        .opacity(typing ? 0 : 1)
-        .accessibilityHidden(typing)
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .ignoresSafeArea(.keyboard)
     }
 
     private var items: [BarItem<Place>] {

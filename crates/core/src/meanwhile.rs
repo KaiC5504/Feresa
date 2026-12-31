@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 pub enum Moment {
     /// Git is about to run.
     Git,
-    /// A file or folder was in use, and is about to be tried again.
+    /// A file or folder was in use, or git could not read a worktree: it is about to be tried again.
     Retry,
     /// All files of a phone are here: before it is settled that they go into place, and after.
     Placing,

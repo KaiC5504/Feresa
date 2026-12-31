@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use feresa_protocol::{
@@ -29,6 +29,10 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 /// A worktree can hold a build folder or `node_modules` of hundreds of thousands of files.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const RETRY_PAUSE: Duration = Duration::from_millis(200);
+/// How long to wait before each new try at a worktree git could not read.
+const LOOK_AGAIN: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(1)];
+/// A look that failed by running into its time limits is not worth several more as long.
+const LOOK_AGAIN_WITHIN: Duration = Duration::from_secs(15);
 const WORKTREES: &str = ".feresa-worktrees";
 /// Starts the name of a deleted session's folder until its files are gone. No branch can start
 /// with a dot, so no worktree has such a name.
@@ -655,6 +659,17 @@ fn spelled(path: &Path) -> String {
 /// or Feresa did not make them. With `sent`, all of the session's own work is on another device,
 /// so only what sits in the worktree without being part of it counts.
 pub async fn survey(session: &Session, sent: bool) -> Result<Option<Survey>, RpcError> {
+    let began = Instant::now();
+    for pause in LOOK_AGAIN {
+        match look(session, sent).await {
+            Err(err) if began.elapsed() < LOOK_AGAIN_WITHIN => {
+                tracing::warn!("checking the worktree {} again: {err:#}", session.workdir);
+                tokio::time::sleep(pause).await;
+                reached(Moment::Retry).await;
+            }
+            done => return done.map_err(|err| unreadable(&session.workdir, &err)),
+        }
+    }
     look(session, sent)
         .await
         .map_err(|err| unreadable(&session.workdir, &err))
@@ -663,7 +678,7 @@ pub async fn survey(session: &Session, sent: bool) -> Result<Option<Survey>, Rpc
 fn unreadable(folder: &str, err: &anyhow::Error) -> RpcError {
     tracing::error!("checking the worktree {folder} failed: {err:#}");
     unavailable(format!(
-        "Git could not read the worktree in {folder}, so Feresa cannot tell what deleting it would lose."
+        "Git could not read the worktree in {folder}, so Feresa cannot tell what deleting it would lose: {err:#}"
     ))
 }
 
@@ -1937,6 +1952,28 @@ mod tests {
         std::fs::write(folder.join("three.txt"), "newer").unwrap();
         super::remove(&session, false, true, &agreed).await.unwrap();
         assert!(!workdir.exists());
+    }
+
+    #[tokio::test]
+    async fn a_git_that_fails_for_a_moment_is_asked_again() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        std::fs::write(Path::new(&session.workdir).join("new.txt"), "new").unwrap();
+        let head = Path::new(&project.path).join(".git/HEAD");
+        let good = std::fs::read(&head).unwrap();
+        std::fs::write(&head, "broken").unwrap();
+
+        let refused = check(&session).await.unwrap_err();
+        assert!(refused.message.contains("fatal: "), "{refused:?}");
+
+        let mend = move |moment| {
+            if moment == Moment::Retry {
+                std::fs::write(&head, &good).unwrap();
+            }
+        };
+        let found = meanwhile(mend, check(&session)).await.unwrap().unwrap();
+        assert_eq!(found.uncommitted, 1);
     }
 
     #[tokio::test]

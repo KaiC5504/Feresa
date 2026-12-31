@@ -104,7 +104,7 @@ targets:
   FeresaShare:
     type: app-extension
     platform: iOS
-    sources: [Share, Shared, App/Controls.swift, App/Sky.swift]
+    sources: [Share, Shared, App/Controls.swift, App/FolderChips.swift, App/Sky.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).share

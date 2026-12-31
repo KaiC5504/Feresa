@@ -204,6 +204,7 @@ fn transfers(now: i64) -> Vec<Transfer> {
         device: PC.into(),
         incoming,
         first: first.into(),
+        names: vec![first.into()],
         count,
         bytes,
         moved: bytes,
@@ -219,6 +220,7 @@ fn transfers(now: i64) -> Vec<Transfer> {
         Transfer {
             moved: 9 * MB,
             state: TransferState::Moving,
+            names: (4021..4025).map(|n| format!("IMG_{n}.HEIC")).collect(),
             ..one("photos", false, "IMG_4021.HEIC", 4, 14 * MB, now)
         },
         Transfer {
@@ -239,6 +241,10 @@ fn transfers(now: i64) -> Vec<Transfer> {
             },
             ..one("key", false, "server.key", 1, 2048, now - HOUR)
         },
+        Transfer {
+            folder: Some("C:\\Users\\Sam\\Documents\\Invoices".into()),
+            ..one("receipt", false, "Receipt March.pdf", 1, MB, now - 2 * HOUR)
+        },
         one(
             "video",
             false,
@@ -247,6 +253,18 @@ fn transfers(now: i64) -> Vec<Transfer> {
             420 * MB,
             now - 26 * HOUR,
         ),
+        one("plan", true, "Trip plan.pdf", 1, MB, now - 27 * HOUR),
+        one("scan", false, "Scan 12.pdf", 1, MB, now - 75 * HOUR),
+        Transfer {
+            device: LAPTOP.into(),
+            ..one("fonts", true, "Fonts.zip", 3, 9 * MB, now - 76 * HOUR)
+        },
+        one("logo", true, "Logo final.svg", 1, MB, now - 150 * HOUR),
+        one("budget", true, "Budget 2027.xlsx", 1, MB, now - 220 * HOUR),
+        Transfer {
+            folder: Some("D:\\Work\\Screens".into()),
+            ..one("old", false, "IMG_3777.HEIC", 31, 88 * MB, now - 400 * HOUR)
+        },
     ]
 }
 

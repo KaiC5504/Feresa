@@ -10,7 +10,8 @@
     mac.py sim --home [TEST]  goes through Home, a session and what waits, writes in a chat and a new session, and
                               films it (home.mp4)
     mac.py sim --live [TEST]  types, taps, drags and swipes in a session's terminal and browser
-    mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
+    mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos;
+                              favourite folders stay, and the list is searched and cleared
     mac.py sim --video        a video from Photos is picked for a message
     mac.py sim --pc-files CODE FOLDER
                               the debug app against a PC: a picture comes from it and goes back into its folder
@@ -48,7 +49,7 @@ LOCKED = 75
 SCREENS = ["home", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
            "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "videos",
-           "files", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",
+           "files", "send", "sendgone", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",
            "new", "issues", "pair", "joined", "share", "sharecopying", "shareunpaired"]
 
 BUILD = r"""
@@ -230,7 +231,7 @@ check LiveCheck__TEST__ "the terminal and the browser held"
 """
 
 FILES = CHECK + r"""
-check FilesCheck "it went into Photos, and came back by the picker and by the share button"
+check FilesCheck "the picture went and came, and the favourites and the list held"
 """
 
 VIDEO = CHECK + r"""

@@ -33,20 +33,22 @@ final class PcFilesCheck: XCTestCase {
         let files = app.buttons["Files"].firstMatch
         try need(files, "Home")
         // What iOS asks can come up just then and take the tap.
-        for _ in 0..<5 where !app.buttons["Send photos"].exists {
+        for _ in 0..<5 where !app.buttons["Send"].exists {
             files.tap()
             try need(app.buttons.firstMatch, "the app")
-            _ = app.buttons["Send photos"].waitForExistence(timeout: 5)
+            _ = app.buttons["Send"].waitForExistence(timeout: 5)
         }
-        try need(app.buttons["Open"].firstMatch, "the picture from the PC", seconds: 60)
+        try need(app.buttons.matching(NSPredicate(format: "label CONTAINS 'From '")).firstMatch, "the picture from the PC", seconds: 60)
         // Photos is asked, and takes it, just after.
-        try need(app.buttons["Send photos"].firstMatch, "the page")
+        try need(app.buttons["Send"].firstMatch, "the page")
         sleep(3)
-        if system.alerts.firstMatch.exists { try need(app.buttons["Send photos"].firstMatch, "the page") }
+        if system.alerts.firstMatch.exists { try need(app.buttons["Send"].firstMatch, "the page") }
         XCTAssertFalse(app.buttons["OK"].exists, "Photos did not take the picture")
         try picture("came")
 
-        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Goes to'")).firstMatch.tap()
+        app.buttons["Send"].firstMatch.tap()
+        try need(app.buttons["Another folder"].firstMatch, "the Send sheet")
+        app.buttons["Another folder"].firstMatch.tap()
         try need(app.staticTexts["inside"].firstMatch, "the PC's folders")
         try picture("folders")
         app.buttons["Use this folder"].firstMatch.tap()
