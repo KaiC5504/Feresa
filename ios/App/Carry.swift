@@ -68,6 +68,10 @@ final class Carry {
         guard task?.identifier == id else { return }
         over = true
         end(success: false, why: "ended by iOS or on its card")
+        guard !Model.shared.isInFront else { return }
+        for chat in Set(Model.shared.files.transfers.filter(\.isOpen).compactMap(\.chat)) {
+            Task { await Model.shared.noteStopped(chat) }
+        }
     }
 
     private func end(success: Bool, why: String) {

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use crate::files::Over;
 use crate::link::{Link, What};
 use crate::state::{Due, KEPT_FOR_MS, State, Tell, add_chat, tell};
 use crate::{NewPicture, PhoneError, SessionPicks, TakenBack, WaitingMessage, failed};
@@ -28,6 +29,9 @@ pub struct SavedMessage {
     pub text: String,
     #[serde(default)]
     pub pictures: Vec<SentPicture>,
+    /// By name; the files are those of the transfer with this `send_id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub videos: Vec<String>,
     pub at_ms: i64,
     /// What its chat was called when it was written.
     #[serde(default)]
@@ -55,6 +59,8 @@ pub struct Outgoing {
     /// In the order of `saved.pictures`.
     pictures: Vec<Arc<Vec<u8>>>,
     due: Due,
+    /// Its videos are not all on the PC yet, and go before it.
+    waits_for_videos: bool,
     /// The picture being sent, and how much of it the PC has.
     at: (usize, usize),
     tries: u32,
@@ -70,6 +76,7 @@ impl Outgoing {
             saved.refused = Some("Its pictures are gone from your iPhone.".into());
         }
         Self {
+            waits_for_videos: !saved.videos.is_empty(),
             saved,
             pictures: pictures.into_iter().flatten().map(Arc::new).collect(),
             due: Due::Now,
@@ -94,6 +101,11 @@ impl Outgoing {
         self.at.0 >= self.pictures.len()
     }
 
+    /// Others can go before it, but not those of its own chat.
+    fn holds_up_its_chat(&self) -> bool {
+        self.waits_for_videos || self.is_starting()
+    }
+
     fn start_over(&mut self, due: Due) {
         self.due = due;
         self.at = (0, 0);
@@ -116,6 +128,7 @@ impl Outgoing {
                     thread_id,
                     text,
                     pictures,
+                    videos,
                     start,
                     ..
                 } = self.saved.clone();
@@ -125,12 +138,14 @@ impl Outgoing {
                         session: Box::new(session),
                         text,
                         pictures,
+                        videos,
                     },
                     None => Request::Send {
                         send_id,
                         thread_id,
                         text,
                         pictures,
+                        videos,
                     },
                 }
             }
@@ -159,11 +174,14 @@ impl State {
     ) -> oneshot::Receiver<Result<(), PhoneError>> {
         let (tx, rx) = oneshot::channel();
         let thread_id = saved.thread_id.clone();
-        let text = format!("kept {}, {} pictures", saved.send_id, saved.pictures.len());
+        let send_id = saved.send_id.clone();
+        let (pictures_kept, videos) = (saved.pictures.len(), saved.videos.len());
+        let text = format!("kept {send_id}, {pictures_kept} pictures, {videos} videos");
         self.note(LogLevel::Info, "message", &text);
         let mut message = Outgoing::new(saved, Some(pictures));
         message.waiters.push(tx);
         self.messages.push(message);
+        self.settle_videos(&send_id);
         self.wrote_back(&thread_id);
         self.messages_changed(&thread_id);
         self.send_due();
@@ -195,6 +213,7 @@ impl State {
             project: saved.project,
             text: saved.text,
             pictures: saved.pictures.len() as u32,
+            videos: saved.videos.len() as u32,
             at_ms: saved.at_ms,
             starts: saved.start.is_some(),
             can_change: self.can_change(message),
@@ -251,6 +270,7 @@ impl State {
             return None;
         }
         let message = self.messages.remove(at);
+        let videos = self.take_back_videos(send_id);
         self.messages_changed(&message.saved.thread_id);
         self.send_due();
         let device = self.device_id();
@@ -269,6 +289,7 @@ impl State {
         Some(TakenBack {
             text: message.saved.text,
             picks,
+            videos,
             pictures: pictures
                 .map(|(sent, bytes)| NewPicture {
                     media_type: sent.media_type,
@@ -306,16 +327,16 @@ impl State {
         Some(self.messages[self.next_message()?].due)
     }
 
-    /// One at a time, but a session being made holds up only its own chat.
+    /// One at a time, but a session being made, or videos on their way, hold up only their own chat.
     fn next_message(&self) -> Option<usize> {
-        let mut starting = Vec::new();
+        let mut held_up = Vec::new();
         self.messages.iter().position(|message| {
             let thread_id = message.saved.thread_id.as_str();
-            if !message.waits() || starting.contains(&thread_id) {
+            if !message.waits() || held_up.contains(&thread_id) {
                 return false;
             }
-            if message.is_starting() {
-                starting.push(thread_id);
+            if message.holds_up_its_chat() {
+                held_up.push(thread_id);
                 return false;
             }
             true
@@ -374,6 +395,29 @@ impl State {
         self.send_due();
     }
 
+    /// Has the message go on, or wait for the owner, by how its videos have fared.
+    pub fn settle_videos(&mut self, send_id: &str) {
+        let of_it = |message: &&mut Outgoing| message.saved.send_id == send_id;
+        let Some(message) = self.messages.iter_mut().find(of_it) else {
+            return;
+        };
+        if message.saved.videos.is_empty() || message.saved.refused.is_some() {
+            return;
+        }
+        match self.files.over(send_id) {
+            Some(None) => {}
+            Some(Some(Over::Done)) => {
+                message.waits_for_videos = false;
+                self.send_due();
+            }
+            Some(Some(Over::Failed(why))) => self.refuse_message(send_id, failed(why)),
+            None => {
+                let gone = failed("Its video is gone from your iPhone.");
+                self.refuse_message(send_id, gone);
+            }
+        }
+    }
+
     fn refuse_message(&mut self, send_id: &str, error: PhoneError) {
         let of_it = |message: &&mut Outgoing| message.saved.send_id == send_id;
         let Some(message) = self.messages.iter_mut().find(of_it) else {
@@ -385,6 +429,7 @@ impl State {
         self.news.unsent.push((thread_id.clone(), error.clone()));
         tell(std::mem::take(&mut message.waiters), &Err(error));
         self.messages_changed(&thread_id);
+        self.videos_refused(send_id);
         self.note(LogLevel::Warn, "message", &refused);
     }
 
@@ -414,6 +459,7 @@ impl State {
         }
         for message in gone {
             tell(message.waiters, &Ok(()));
+            self.videos_through(&message.saved.send_id);
         }
         self.unsaved.messages = true;
         self.news.home = true;

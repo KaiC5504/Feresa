@@ -71,7 +71,9 @@ impl Desk {
     }
 
     async fn says(&self, text: &str, pictures: Vec<NewPicture>) {
-        let sent = self.phone.send(self.id(), text.into(), pictures, 20_000);
+        let sent = self
+            .phone
+            .send(self.id(), text.into(), pictures, None, 20_000);
         within("the message", sent).await.unwrap();
     }
 
@@ -273,6 +275,7 @@ fn message(thread: &Thread, send_id: &str) -> Request {
         thread_id: thread.id.0.clone(),
         text: "and this".into(),
         pictures: Vec::new(),
+        videos: Vec::new(),
     }
 }
 

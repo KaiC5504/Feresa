@@ -170,6 +170,25 @@ async fn arrive(
     Ok((landing, staging, hashes))
 }
 
+/// As `landing`, for a folder of Feresa's own.
+pub(crate) async fn landing_in(
+    core: &Core,
+    batch: &Batch,
+    folder: PathBuf,
+    here: u64,
+) -> Result<Landing, String> {
+    if let Some(why) = refused(batch, &folder) {
+        return Err(why);
+    }
+    let sizes = batch.files.iter().map(|it| it.bytes);
+    let needed = sizes.fold(0, u64::saturating_add).saturating_sub(here);
+    room_for(core, &one_line(&batch.called), &folder, needed).await?;
+    Ok(Landing {
+        folder,
+        project: None,
+    })
+}
+
 /// `here` is how many bytes of it have arrived before. The error is a sentence for the owner of the
 /// other device.
 pub(crate) async fn landing(core: &Arc<Core>, batch: &Batch, here: u64) -> Result<Landing, String> {

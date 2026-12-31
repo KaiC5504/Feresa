@@ -18,10 +18,10 @@ use super::library::NoEars;
 const BATCH: &str = "0193a7f0-aaaa-7bbb-8ccc-0123456789ab";
 
 /// The app's library with its folders.
-struct App {
+pub struct App {
     phone: Option<Arc<Phone>>,
     key: Vec<u8>,
-    dir: feresa_testing::TempDir,
+    pub dir: feresa_testing::TempDir,
 }
 
 impl App {
@@ -35,7 +35,7 @@ impl App {
         app
     }
 
-    async fn paired(lab: &mut Lab) -> App {
+    pub async fn paired(lab: &mut Lab) -> App {
         let app = App::new();
         let code = lab.code().await.to_text();
         let pairing = app.phone().pair(code, "Test phone".into());
@@ -64,7 +64,7 @@ impl App {
         self.start();
     }
 
-    fn phone(&self) -> &Phone {
+    pub fn phone(&self) -> &Phone {
         self.phone.as_ref().unwrap()
     }
 
@@ -72,7 +72,7 @@ impl App {
         self.dir.path().join("received")
     }
 
-    fn new_file(&self, name: &str, bytes: &[u8]) -> NewFile {
+    pub fn new_file(&self, name: &str, bytes: &[u8]) -> NewFile {
         // A phone's names may hold what Windows can't.
         let path = self
             .dir
@@ -104,7 +104,7 @@ impl App {
 }
 
 /// More than a few parts, and different everywhere.
-fn big() -> Vec<u8> {
+pub fn big() -> Vec<u8> {
     (0..FILE_PART as u32 * 7 / 4 + 99)
         .flat_map(u32::to_le_bytes)
         .collect()
@@ -114,7 +114,7 @@ fn text_of(folder: &Path) -> String {
     folder.to_str().unwrap().to_owned()
 }
 
-fn names(folder: &Path) -> Vec<String> {
+pub fn names(folder: &Path) -> Vec<String> {
     let Ok(files) = fs::read_dir(folder) else {
         return Vec::new();
     };

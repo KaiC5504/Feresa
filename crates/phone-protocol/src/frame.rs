@@ -66,6 +66,9 @@ pub enum Request {
         text: String,
         #[serde(default)]
         pictures: Vec<SentPicture>,
+        /// The names of those that `BringVideos` announced.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        videos: Vec<String>,
     },
     /// Answers `StartOptions`.
     StartOptions {},
@@ -84,6 +87,8 @@ pub enum Request {
         text: String,
         #[serde(default)]
         pictures: Vec<SentPicture>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        videos: Vec<String>,
     },
     /// Ends the agent's turn; answers `Done`, as those below do.
     Stop {
@@ -174,6 +179,13 @@ pub enum Request {
         batch_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
+        files: Vec<FileInfo>,
+    },
+    /// Announces the videos of a message, which is sent once they are in place; answers `Held`.
+    /// They are a batch like that of `BringFiles`, whose id is the `send_id`.
+    BringVideos {
+        send_id: String,
+        thread_id: String,
         files: Vec<FileInfo>,
     },
     /// A part of an announced file, from byte `at` on, which is as much as the PC has of it.

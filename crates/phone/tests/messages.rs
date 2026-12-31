@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{OnAnswer, Pc, TestPhone, soon, until, you};
-use feresa_phone::{NewPicture, Phone, PhoneError, TakenBack, new_key};
+use feresa_phone::{NewFile, NewPicture, NewVideos, Phone, PhoneError, TakenBack, new_key};
 use feresa_phone_protocol::{About, Event, MOST_PICTURE_BYTES, PICTURE_PART, Request};
 use tempfile::tempdir;
 
@@ -24,7 +24,7 @@ async fn get(phone: &Phone) -> Vec<u8> {
 }
 
 async fn send(phone: &Phone, text: &str, within_ms: u64) -> Result<(), PhoneError> {
-    soon(phone.send("chat".into(), text.into(), Vec::new(), within_ms)).await
+    soon(phone.send("chat".into(), text.into(), Vec::new(), None, within_ms)).await
 }
 
 fn waiting(phone: &Phone) -> Vec<String> {
@@ -92,7 +92,7 @@ async fn a_message_cut_short_goes_again_and_arrives_once() {
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
     pc.said().on_send = OnAnswer::DecideThenBreak;
     let pictures = vec![picture(PICTURE_PART + 5), picture(3)];
-    let sent = phone.send("chat".into(), "look".into(), pictures.clone(), 10_000);
+    let sent = phone.send("chat".into(), "look".into(), pictures.clone(), None, 10_000);
     soon(sent).await.unwrap();
     assert_eq!(sends(&pc), 2);
     let said = pc.said();
@@ -108,7 +108,7 @@ async fn messages_kept_when_the_app_ends_go_later_in_their_order() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     pc.said().on_send = OnAnswer::Nothing;
-    let first = phone.send("chat".into(), "first".into(), vec![picture(9)], 300);
+    let first = phone.send("chat".into(), "first".into(), vec![picture(9)], None, 300);
     assert_eq!(
         soon(first).await,
         Err(PhoneError::OutOfReach { device: None })
@@ -141,7 +141,7 @@ async fn a_refused_message_is_told_and_can_be_taken_back() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     pc.said().on_send = OnAnswer::Refuse;
-    let sent = phone.send("chat".into(), "no".into(), vec![picture(9)], 10_000);
+    let sent = phone.send("chat".into(), "no".into(), vec![picture(9)], None, 10_000);
     assert_eq!(soon(sent).await, Err(PhoneError::NotFound));
     until("the listener knows", || {
         *phone.ears.unsent.lock().unwrap() == [("chat".to_owned(), PhoneError::NotFound)]
@@ -163,6 +163,7 @@ async fn a_refused_message_is_told_and_can_be_taken_back() {
     send(&phone, "another", 10_000).await.unwrap();
     assert_eq!(texts(&pc), ["another"], "it does not go by itself");
     let back = TakenBack {
+        videos: Vec::new(),
         text: "no".into(),
         pictures: vec![picture(9)],
         picks: None,
@@ -177,7 +178,13 @@ async fn a_message_the_pc_is_too_busy_for_goes_again() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
     pc.said().on_send = OnAnswer::Busy;
-    let sent = phone.send("chat".into(), "hello".into(), vec![picture(9)], 10_000);
+    let sent = phone.send(
+        "chat".into(),
+        "hello".into(),
+        vec![picture(9)],
+        None,
+        10_000,
+    );
     soon(sent).await.unwrap();
     assert_eq!((sends(&pc), texts(&pc).len()), (2, 1));
 }
@@ -281,7 +288,7 @@ async fn pictures_too_big_to_send_are_refused_at_once() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
     let big = vec![picture(MOST_PICTURE_BYTES / 2), picture(MOST_PICTURE_BYTES)];
-    let sent = soon(phone.send("chat".into(), "big".into(), big, 10_000)).await;
+    let sent = soon(phone.send("chat".into(), "big".into(), big, None, 10_000)).await;
     assert!(matches!(sent, Err(PhoneError::Failed { .. })), "{sent:?}");
     assert!(waiting(&phone).is_empty());
 }
@@ -378,4 +385,41 @@ async fn what_the_sheet_says_follows_the_pc_and_is_kept() {
     drop(phone);
     let phone = TestPhone::new(dir.path(), &key);
     assert_eq!(says(&phone), Some(about));
+}
+
+#[tokio::test]
+async fn a_video_outlasts_the_app_and_is_never_left_out_for_an_older_pc() {
+    let (dir, files) = (tempdir().unwrap(), tempdir().unwrap());
+    let (key, pc) = (new_key(), Pc::new().await);
+    let path = files.path().join("picked");
+    std::fs::write(&path, "video").unwrap();
+    let video = NewFile {
+        path: path.to_str().unwrap().into(),
+        name: "a.mov".into(),
+        modified_ms: None,
+    };
+    let phone = TestPhone::connected(dir.path(), &key, &pc).await;
+    let sent = phone.send(
+        "chat".into(),
+        "look".into(),
+        Vec::new(),
+        Some(NewVideos {
+            send_id: "0193A7F0-AAAA-4BBB-8CCC-0123456789AB".into(),
+            files: vec![video],
+        }),
+        10_000,
+    );
+    let refused = soon(sent).await.unwrap_err().to_string();
+    assert!(refused.contains("Update Feresa"), "{refused}");
+    assert_eq!(sends(&pc), 0, "it went without its video");
+    drop(phone);
+
+    let phone = TestPhone::new(dir.path(), &key);
+    let waiting = phone.waiting_messages("chat".into());
+    assert_eq!((waiting[0].videos, waiting[0].can_change), (1, true));
+    let back = phone.take_back(waiting[0].send_id.clone()).unwrap();
+    let video = &back.videos[0];
+    assert_eq!(video.name, "a.mov");
+    assert_eq!(std::fs::read(&video.path).unwrap(), b"video");
+    std::fs::remove_file(&video.path).unwrap();
 }
