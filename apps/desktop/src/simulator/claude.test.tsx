@@ -49,6 +49,7 @@ async function show(tabs: object = {}) {
       part({ udid, kind: "size", data: new TextEncoder().encode(JSON.stringify({ width: 1000, height: 2000 })) });
     }),
     rest: vi.fn(async () => {}),
+    finish: vi.fn(async () => {}),
     leave: vi.fn(async () => {}),
     shut: vi.fn(async () => {}),
     order: vi.fn(async (_: string, order: SimulatorOrder) => void orders.push(order)),
@@ -93,6 +94,7 @@ async function show(tabs: object = {}) {
       conn.emit("simulator.asked", { id: mine, thread_id: THREAD, session_id: SESSION, task });
       return waitFor(() => answers().get(mine) ?? Promise.reject(new Error("no answer")), { timeout: 3_000 });
     },
+    state: (state: SimulatorState) => tell(state),
     commands: (...now: Partial<MacCommand>[]) => conn.emit("mac.commands", { commands: now.map((one) => ({ ...command, ...one })) }),
     closes: (what: MacProgram) => close({ what }),
     uses: (udid: string, port = 4001) => use({ port, udid }),
@@ -133,6 +135,8 @@ it("claude_opens_one_behind_the_chat_and_its_unseen_tab_goes_with_the_turn", asy
   await app.ends();
   await waitFor(() => expect(app.tab()).toBeUndefined());
   expect(app.shell.leave).toHaveBeenCalledWith(A);
+  // Else it would be shut down as its tab goes.
+  expect(app.shell.finish.mock.invocationCallOrder[0]).toBeLessThan(app.shell.leave.mock.invocationCallOrder[0]!);
   expect(app.preview()).toBeNull();
 });
 
@@ -145,6 +149,48 @@ it("a_tab_the_owner_looked_at_stays_after_the_turn", async () => {
   expect(app.tab()).toBeTruthy();
   expect(app.shell.leave).not.toHaveBeenCalled();
   expect(app.tab()!.querySelector(".claude-mark")).toBeNull();
+  await waitFor(() => expect(app.shell.finish.mock.calls).toEqual([[A, true]]));
+  await app.ends({ status: "running" });
+  await waitFor(() => expect(app.shell.finish).toHaveBeenLastCalledWith(A, false));
+  await app.ends();
+  await waitFor(() => expect(app.shell.finish).toHaveBeenLastCalledWith(A, true));
+});
+
+it("one_the_owner_opened_is_not_finished_with_when_claude_is", async () => {
+  const app = await show({ simulator: true, front: `simulator:${SESSION}` });
+  fireEvent.click(await app.findByRole("button", { name: /iPhone 18 Pro/ }));
+  await app.ask({ tool: "open", simulator: A });
+  await app.ends();
+  await waitFor(() => expect(app.tab()!.querySelector(".claude-mark")).toBeNull());
+  expect(app.shell.finish).not.toHaveBeenCalled();
+});
+
+it("one_the_owner_took_over_is_finished_with_once_it_is_given_back", async () => {
+  const app = await show();
+  await app.ask({ tool: "open", simulator: A });
+  fireEvent.click(within(app.preview()!).getByRole("button", { name: "Open the simulator" }));
+  let now = 1e6;
+  vi.spyOn(performance, "now").mockImplementation(() => (now += 1000));
+  const card = () => within(app.getByRole("group", { name: "Claude on this simulator" }));
+  fireEvent.click(card().getByRole("button", { name: "Take over" }));
+  await app.ends();
+  await new Promise((done) => setTimeout(done, 20));
+  expect(app.shell.finish).not.toHaveBeenCalled();
+  fireEvent.click(card().getByRole("button", { name: "Give back" }));
+  await waitFor(() => expect(app.shell.finish).toHaveBeenLastCalledWith(A, true));
+});
+
+it("a_scripts_simulator_is_finished_with_even_when_the_tab_shows_another", async () => {
+  const app = await show({ simulator: true, front: `simulator:${SESSION}` });
+  fireEvent.click(await app.findByRole("button", { name: /iPhone 18 Pro/ }));
+  app.commands({});
+  await waitFor(() => expect(app.shell.watch).toHaveBeenLastCalledWith([4001]));
+  app.uses(B);
+  await app.ends();
+  await new Promise((done) => setTimeout(done, 20));
+  expect(app.shell.finish).not.toHaveBeenCalled();
+  app.commands();
+  await waitFor(() => expect(app.shell.finish.mock.calls).toEqual([[B, true]]));
 });
 
 it("a_tap_lands_where_the_picture_shows_it", async () => {
@@ -160,6 +206,16 @@ it("a_tap_lands_where_the_picture_shows_it", async () => {
   const beside = await app.ask({ tool: "act", action: "tap", at: "600,200" });
   expect(beside).toEqual({ failed: true, text: expect.stringContaining("500 by 1000") });
   expect(app.orders).toHaveLength(2);
+});
+
+it("one_feresa_only_let_go_of_is_still_finished_with_when_the_chat_is_done", async () => {
+  const app = await show();
+  await app.ask({ tool: "open", simulator: A });
+  app.state({ udid: A, state: "off", why: "It was out of view for 30 minutes." });
+  await app.ends();
+  await waitFor(() => expect(app.shell.finish.mock.calls).toEqual([[A, true]]));
+  app.state({ udid: A, state: "off", isShut: true });
+  await waitFor(() => expect(app.shell.finish).toHaveBeenLastCalledWith(A, false));
 });
 
 it("text_is_typed_by_key_and_pasted_when_a_key_is_missing", async () => {
@@ -273,6 +329,7 @@ it("a_command_never_takes_the_tab_from_the_simulator_the_owner_picked", async ()
   const app = await show({ simulator: true, front: `simulator:${SESSION}` });
   fireEvent.click(await app.findByRole("button", { name: /iPhone 18 Pro/ }));
   app.commands({});
+  await waitFor(() => expect(app.shell.watch).toHaveBeenLastCalledWith([4001]));
   app.uses(B);
   await new Promise((done) => setTimeout(done, 20));
   expect(app.tab()!.textContent).toContain("iPhone 18 Pro");

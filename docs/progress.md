@@ -89,7 +89,7 @@ The laptop's sessions are in the PC's sidebar, and the other way around (`docs/d
 
 SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, that holds the link and what is saved. What the phone and the PC say to each other is `crates/phone-protocol`: it only grows, so a phone and a PC of different ages still talk.
 
-- `python scripts/mac.py sim [screen ...]` builds it on the Mac and leaves pictures of its screens, with made-up content, in `ios/build/`. `phone` installs the development app on the iPhone, `build` does the same without installing, `stop` shuts the simulator down.
+- `python scripts/mac.py sim [screen ...]` builds it on the Mac and leaves pictures of its screens, with made-up content, in `ios/build/`. `phone` installs the development app on the iPhone, `build` does the same without installing, `stop` shuts the simulator down. Runs take turns: one started while another is on says so and waits.
 - `mac.py sim --chats [N]` opens long made-up chats N times each (saved, late, streaming, from a notification) and fails when one does not stand at its end (or at the start of a long answer that is new), or moves while older rows load. It also presses Send now on a queued message. `--only TEST` runs one of its tests.
 - `mac.py sim --home` goes through the bar's places and back, the sheet of what waits, a chat until the bar folds and unfolds, the changes one by one, and a new session, writes in both boxes and closes the keyboard with a tap outside, and films it (`ios/build/home.mp4`). `mac.py sim --live` types, taps, drags and swipes in a session's terminal and browser, and answers what a page asks. `--home TEST` and `--live TEST` run one test.
 - `mac.py sim --small [screen ...]` takes the pictures on the smallest iPhone, and `--text-size accessibility-large` with large text.
@@ -109,6 +109,8 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 `apps/desktop/electron/simulator` holds the Mac's side: `run.sh` goes down the SSH connection, builds `simulator.m` there when it changed, starts the simulator and ends with it. It needs the Mac's `~/.mac-dev/bin/mac-run` and Xcode.
 
 `watch.sh` runs there while a session's command is connected to the Mac, and says which simulator each connection uses (`crates/core/src/programs/mac.rs` finds the connections). Claude's tools go the way of the browser's: `simulator.use`, `simulator.asked`, then `apps/desktop/src/simulator/claude.ts`, over what it shares with the browser in `browser/works.ts`.
+
+`claude.ts` knows when Claude has finished with a simulator and tells the window's program, which counts the five minutes and then sends `finish.sh`: that shuts it down unless something else on the Mac uses it. `users.sh`, which `watch.sh` has too, finds what does.
 
 By hand, in a dev app: + menu, "Simulator", pick one, and wait until its home screen has icons. Tap an app, scroll, swipe up from the bottom, type in the search, turn it, and close the tab; `xcrun simctl list devices booted` on the Mac then no longer lists it. After a new Xcode, do this first.
 

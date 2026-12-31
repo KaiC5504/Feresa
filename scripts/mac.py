@@ -29,6 +29,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +42,8 @@ SIMULATOR = ("Feresa iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-P
 SMALL = ("Feresa small iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation")
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
+# What `lockf` ends with when another has the lock.
+LOCKED = 75
 SCREENS = ["home", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
            "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind",
@@ -245,6 +249,27 @@ def git(*args: str, env: dict[str, str] | None = None) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout.strip()
 
 
+@contextmanager
+def turn() -> Iterator[None]:
+    """Runs share one checkout and one simulator, so each waits for the one before it."""
+    # `cat` ends with the connection, so a run that is killed lets go too.
+    lock = f"mkdir -p {HOME} && exec lockf -s -k -t %s {HOME}/turn.lock sh -c 'echo mine; exec cat'"
+    for wait in (0, 7200):
+        ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "mac", lock % wait]
+        held = subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            if held.stdout.readline().strip() == b"mine":
+                yield
+                return
+        finally:
+            held.stdin.close()
+            code = held.wait()
+        if code != LOCKED:
+            sys.exit(code or 1)
+        print("another run has the Mac" + (", waiting for it" if wait == 0 else " for two hours now"), flush=True)
+    sys.exit(LOCKED)
+
+
 def push() -> None:
     """Sends the working tree as one commit with no history."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -288,7 +313,13 @@ def main() -> None:
     commands.add_parser("build")
     commands.add_parser("stop")
     args = parser.parse_args()
+    if args.command == "sim" and (unknown := set(args.screens) - set(SCREENS)):
+        parser.error(f"no such screen: {', '.join(sorted(unknown))}")
+    with turn():
+        run(args)
 
+
+def run(args: argparse.Namespace) -> None:
     if args.command == "stop":
         # Not "sim": the Mac refuses that on a low battery, when a simulator should go most of all.
         must_on_mac("plain", STOP)
@@ -298,9 +329,6 @@ def main() -> None:
         install = INSTALL if args.command == "phone" else ""
         must_on_mac("build", "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE + install)
         return
-    unknown = set(args.screens) - set(SCREENS)
-    if unknown:
-        parser.error(f"no such screen: {', '.join(sorted(unknown))}")
     # Asked before anything is sent, since a Mac may have the simulator switched off.
     must_on_mac("sim", "true")
     push()

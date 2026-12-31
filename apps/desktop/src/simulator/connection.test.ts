@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Life } from "../../electron/life";
 import type { Shell } from "../../electron/shell";
 import { listed, Simulators } from "../../electron/simulator/simulators";
@@ -60,7 +60,7 @@ it("shutting_down_tells_the_mac_and_the_tab_even_before_the_picture", () => {
   run("simulator_shut");
   expect(orders()).toEqual(['{"do":"shut"}\n']);
   expect(connections[0]!.stdin.writable).toBe(false);
-  expect(said.at(-1)).toEqual({ udid: UDID, state: "off" });
+  expect(said.at(-1)).toEqual({ udid: UDID, state: "off", isShut: true });
 });
 
 it("one_left_and_picked_again_keeps_its_new_connection", async () => {
@@ -163,6 +163,99 @@ it("its_picture_goes_on_out_of_view_while_claude_uses_it", () => {
   expect(orders().join()).not.toContain("rest");
   run("simulator_rest", { claude: true });
   expect(orders().at(-1)).toBe('{"do":"rest"}\n');
+});
+
+describe("one that Claude has finished with", () => {
+  const FIVE = 5 * 60_000;
+  const FINISHED = "Claude finished with it five minutes ago.";
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  /** What the Mac says to the last question. */
+  async function says(text: string, code = 0) {
+    connections.at(-1)!.stdout.emit("data", Buffer.from(text));
+    connections.at(-1)!.emit("close", code);
+    await wait(0);
+  }
+
+  it("is_shut_down_five_minutes_later_in_view_or_not_whoever_started_it", async () => {
+    run("simulator_show");
+    begin();
+    run("simulator_finish", { isFinished: true });
+    await wait(FIVE - 1);
+    expect(connections).toHaveLength(1);
+    await wait(1);
+    expect(connections).toHaveLength(2);
+    const token = /echo ([0-9a-f-]{36}) > "\$mine"/.exec(connections[0]!.written[0]!)![1]!;
+    expect(connections[1]!.written[0]).toContain(`users ${token}`);
+    expect(connections[1]!.written[0]).not.toMatch(/__[A-Z]+__/);
+    await says("off\n");
+    expect(connections[0]!.stdin.writable).toBe(false);
+    expect(said.at(-1)).toEqual({ udid: UDID, state: "off", isShut: true, why: FINISHED });
+    await wait(2 * FIVE);
+    expect(connections).toHaveLength(2);
+  });
+
+  it("starts_the_count_again_when_claude_or_the_owners_hand_is_back", async () => {
+    run("simulator_show");
+    begin();
+    run("simulator_finish", { isFinished: true });
+    await wait(FIVE - 1);
+    run("simulator_finish", { isFinished: false });
+    await wait(FIVE);
+    run("simulator_finish", { isFinished: true });
+    await wait(FIVE - 1);
+    run("simulator_order", { order: { do: "button", button: 1, down: true } });
+    await wait(FIVE - 1);
+    expect(connections).toHaveLength(1);
+    await wait(1);
+    expect(connections).toHaveLength(2);
+  });
+
+  it("stays_on_while_somebody_else_uses_it_and_is_asked_about_again", async () => {
+    run("simulator_show");
+    begin();
+    run("simulator_finish", { isFinished: true });
+    await wait(FIVE);
+    await says("used\n");
+    expect(connections[0]!.stdin.writable).toBe(true);
+    await wait(FIVE);
+    expect(connections).toHaveLength(3);
+    await says("off\n");
+    expect(connections[0]!.stdin.writable).toBe(false);
+  });
+
+  it("says_so_too_when_its_connection_ends_before_the_mac_has_answered", async () => {
+    run("simulator_show");
+    begin();
+    run("simulator_finish", { isFinished: true });
+    await wait(FIVE);
+    connections[0]!.emit("close", 0);
+    expect(said.at(-1)).toEqual({ udid: UDID, state: "off", why: FINISHED });
+    await says("off\n");
+    expect(said.at(-1)).toEqual({ udid: UDID, state: "off", isShut: true, why: FINISHED });
+    await wait(2 * FIVE);
+    expect(connections).toHaveLength(2);
+  });
+
+  it("outlives_its_tab_until_then_but_goes_with_the_tab_before_claude_is_done", async () => {
+    run("simulator_show");
+    begin();
+    run("simulator_finish", { isFinished: true });
+    run("simulator_leave");
+    expect(connections[0]!.stdin.writable).toBe(true);
+    run("simulator_finish", { isFinished: false });
+    run("simulator_leave");
+    expect(connections[0]!.stdin.writable).toBe(false);
+  });
+
+  it("without_a_tab_is_asked_about_once_when_the_mac_is_gone", async () => {
+    run("simulator_finish", { isFinished: true });
+    await wait(FIVE);
+    expect(connections).toHaveLength(1);
+    await says("", 255);
+    await wait(2 * FIVE);
+    expect(connections).toHaveLength(1);
+    expect(said).toEqual([]);
+  });
 });
 
 it("lists_only_the_simulators_of_ios", () => {

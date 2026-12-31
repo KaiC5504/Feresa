@@ -18,8 +18,11 @@ function readUsed(): UsedSimulator[] {
   return Array.isArray(saved) ? saved.filter((one) => typeof one?.udid === "string" && typeof one.name === "string") : [];
 }
 
+/** `isPicked` when the owner opened it, not Claude. */
+type Chosen = UsedSimulator & { isPicked?: true };
+
 type Kept = {
-  chosen: Record<string, UsedSimulator | undefined>;
+  chosen: Record<string, Chosen | undefined>;
   states: Record<string, SimulatorState | undefined>;
   ended: Record<string, string | undefined>;
   turned: Record<string, boolean | undefined>;
@@ -34,6 +37,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
   const [states, setStates] = createSignal(kept?.states ?? {});
   /** Why the one a session had is gone. */
   const [ended, setEnded] = createSignal(kept?.ended ?? {});
+  const [last, setLast] = createSignal(carry("simulators last", (): Record<string, UsedSimulator | undefined> => last()) ?? {});
   const [turned, setTurned] = createSignal(kept?.turned ?? {});
   const [used, setUsed] = createSignal(readUsed());
 
@@ -62,6 +66,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
         setTurned((all) => ({ ...all, [now.udid]: false }));
         for (const id of sessionsWith(now.udid)) {
           if (now.why !== undefined) setEnded((all) => ({ ...all, [id]: `${chosen()[id]!.name} is off. ${now.why}` }));
+          setLast((all) => ({ ...all, [id]: chosen()[id] }));
           setChosen(({ [id]: _, ...rest }) => rest);
         }
       });
@@ -120,6 +125,10 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
     },
     isOwn,
     endedOf: (sessionId: string) => ended()[sessionId],
+    /** The one it had when that ended. */
+    lastOf: (sessionId: string) => last()[sessionId],
+    /** The owner opened it, in any session. */
+    isPicked: (udid: string) => Object.values(chosen()).some((one) => one?.udid === udid && one.isPicked),
     /** The project's own and the last used first. */
     cards(project: string | undefined): UsedSimulator[] {
       const own = (one: { name: string }) => isOwn(project, one);
@@ -127,14 +136,14 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
       const fresh = (list() ?? []).filter((one) => own(one) && !all.some(({ udid }) => udid === one.udid));
       return [...all.filter(own), ...fresh.map((one) => ({ ...one, used_ms: 0 })), ...all.filter((one) => !own(one))].slice(0, MOST_CARDS);
     },
-    choose(sessionId: string, { udid, name, system, pad }: Omit<Simulator, "on">) {
+    choose(sessionId: string, { udid, name, system, pad }: Omit<Simulator, "on">, isPicked = false) {
       const before = chosen()[sessionId];
       const known = used().find((one) => one.udid === udid);
       const one: UsedSimulator = { ...known, udid, name, system, pad, used_ms: Date.now() };
       batch(() => {
         if (before !== undefined && before.udid !== udid) forget(sessionId);
         setEnded((all) => ({ ...all, [sessionId]: undefined }));
-        setChosen((all) => ({ ...all, [sessionId]: one }));
+        setChosen((all) => ({ ...all, [sessionId]: isPicked ? { ...one, isPicked } : one }));
         remember((all) => [one, ...all.filter((other) => other.udid !== udid)]);
       });
     },

@@ -92,11 +92,12 @@ struct WriteBox<Chips: View, Main: View>: View {
                 .focused($writing)
                 .accessibilityLabel("Message")
                 .padding(.horizontal, tall ? 20 : side + 4)
-                .padding(.top, 17)
-                .padding(.bottom, tall ? side + 8 : 17)
+                // As one row it is as high as its buttons, also with larger text.
+                .padding(.top, tall ? 17 : 8)
+                .padding(.bottom, tall ? side + 8 : 8)
                 .frame(maxWidth: .infinity, minHeight: side, alignment: .leading)
         }
-        .overlay(alignment: .bottom) {
+        .overlay(alignment: tall ? .bottom : .center) {
             HStack(spacing: 0) {
                 Button { picking = true } label: {
                     Icon(.attach, size: 22)

@@ -195,6 +195,38 @@ nonisolated struct PageDrag: Equatable {
     }
 }
 
+/// Which way the reader of a page goes, and since where. Down folds the bar, up and either end unfold it.
+nonisolated final class Reading {
+    struct At: Equatable {
+        var offset: CGFloat
+        var below: CGFloat
+        var height: CGFloat
+        var room: CGFloat
+    }
+
+    private var turned: CGFloat = 0
+    private var last: At?
+
+    /// `nil` leaves the bar as it is.
+    func folds(at now: At, byHand: Bool) -> Bool? {
+        let was = last ?? now
+        last = now
+        let moved = now.offset - was.offset
+        if now.height != was.height || abs(moved) > now.room / 2 {
+            // Rows came in above or below, or the page jumped: the reader is where they were.
+            turned += moved
+        } else if moved != 0, (moved > 0) != (was.offset > turned) {
+            turned = was.offset
+        }
+        if now.below < 8 || now.offset < 8 { return false }
+        guard byHand else { return nil }
+        let gone = now.offset - turned
+        if gone < -12 { return false }
+        // Near the end it would unfold again at once, over and over under a reply that grows.
+        return gone > 24 && now.below > now.room ? true : nil
+    }
+}
+
 /// Sends one thing at a time, in the order they came, and joins what comes meanwhile. What waits behind one that
 /// failed is dropped, as it would arrive with a hole before it.
 @MainActor final class OneByOne<Thing> {
