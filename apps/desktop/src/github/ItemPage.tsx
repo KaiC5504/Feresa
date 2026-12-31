@@ -24,6 +24,8 @@ export type ItemPageProps = {
   project: Project;
   number: number;
   sessions: Session[];
+  /** The session Back goes to; else the list. */
+  backTo?: string;
   onBack(): void;
   onStart(from: GithubLink): void;
   onGoToSession(sessionId: string): void;
@@ -96,7 +98,7 @@ export function ItemPage<T extends GithubItem>(props: {
   return (
     <div class="gh-scroll ui-grow" classList={{ "gh-on-files": props.onFiles }} aria-busy={props.load?.state === "loading"}>
       <div class="gh-in">
-        <Crumb kind={props.kind} project={page.project.name} onBack={page.onBack} />
+        <Crumb kind={props.kind} project={page.project.name} backTo={page.backTo} onBack={page.onBack} />
         <ItemHead
           kind={props.kind}
           number={page.number}

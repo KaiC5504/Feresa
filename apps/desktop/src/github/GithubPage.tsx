@@ -48,6 +48,8 @@ export function GithubPage(props: {
   projects: Project[];
   sessions: Session[];
   view: GithubView;
+  /** The session the open item was opened in; Back goes there instead of to the list. */
+  openedIn?: Session;
   onView(view: Partial<GithubView>): void;
   onStart(projectId: string, from: GithubLink): void;
   /** Starts ticked issues straight from the list; resolves to the ones that did not start. */
@@ -108,9 +110,12 @@ export function GithubPage(props: {
   const openIn = (from: GithubStore, kind: GithubKind) => from.counts(props.view.projectId)?.[kind === "issue" ? "issues" : "pulls"];
   const show = (view: Partial<GithubView>) => props.onView({ projectId: props.view.projectId, ...view });
   const listOf = (kind: GithubKind) => show({ kind });
-  const openItem = (kind: GithubKind, number: number) => show({ kind, open: { kind, number } });
+  const back = () => (props.openedIn === undefined ? listOf(props.view.kind) : props.onGoToSession(props.openedIn.id));
+  /** From one item to the next, Back still leads to the session the first was opened in. */
+  const showItem = (view: Partial<GithubView>) => show({ fromSession: props.view.fromSession, ...view });
+  const openItem = (kind: GithubKind, number: number) => showItem({ kind, open: { kind, number } });
   /** Opens an issue Feresa keeps, which stays that one when the project gets its GitHub remote meanwhile. */
-  const openLocal = (number: number) => show({ kind: props.view.kind, open: { kind: "issue", number, local: true } });
+  const openLocal = (number: number) => showItem({ kind: props.view.kind, open: { kind: "issue", number, local: true } });
   async function postOpen(number: number) {
     const { projectId } = props.view;
     const link = await local.post(projectId, [number]);
@@ -255,10 +260,11 @@ export function GithubPage(props: {
               project={project()!}
               number={open.number}
               sessions={props.sessions}
-              onBack={() => listOf(props.view.kind)}
+              backTo={props.openedIn?.title}
+              onBack={back}
               onStart={(from) => props.onStart(props.view.projectId, from)}
               onGoToSession={props.onGoToSession}
-              onOpenItem={({ kind, number, url }) => (isLocal({ url }) ? openLocal(number) : show({ open: { kind, number } }))}
+              onOpenItem={({ kind, number, url }) => (isLocal({ url }) ? openLocal(number) : showItem({ open: { kind, number } }))}
               onNewSubIssue={(parent) => {
                 writeSubIssue(props.view.projectId, parent);
                 show({ kind: "issue", form: "new_issue" });
@@ -274,7 +280,8 @@ export function GithubPage(props: {
               project={project()!}
               number={open.number}
               sessions={props.sessions}
-              onBack={() => listOf(props.view.kind)}
+              backTo={props.openedIn?.title}
+              onBack={back}
               onStart={(from) => props.onStart(props.view.projectId, from)}
               onGoToSession={props.onGoToSession}
             />

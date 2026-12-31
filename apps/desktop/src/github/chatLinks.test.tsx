@@ -63,6 +63,37 @@ describe("links in a chat", () => {
     expect(outside).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a_pull_request", "the pull request"],
+    ["an_issue", /issues\/57/],
+  ])("back_from_%s_opened_in_a_session_shows_that_session", async (_, name) => {
+    const { app, chat } = await openChat();
+    fireEvent.click(chat.getByRole("link", { name }));
+    const page = within(await app.findByRole("region", { name: "GitHub" }));
+    fireEvent.click(await page.findByRole("button", { name: /^Agent helper/ }));
+    expect(app.queryByRole("region", { name: "GitHub" })).toBeNull();
+    await app.findByRole("region", { name: "Chat" });
+    const nav = within(app.getByRole("navigation", { name: "Sessions" }));
+    expect(nav.getByRole("option", { name: /Agent helper/ }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it.each([
+    ["Issues", "Terminal loses its scrollback after a core update"],
+    ["Pull requests", "Fix #58: keep terminal scrollback through a swap"],
+  ])("back_from_an_item_opened_in_the_%s_list_shows_the_list", async (list, title) => {
+    const { app, chat } = await openChat();
+    // An item opened in the session before leaves nothing behind for the list.
+    fireEvent.click(chat.getByRole("link", { name: "the pull request" }));
+    fireEvent.click(within(app.getByRole("navigation", { name: "Sessions" })).getByRole("button", { name: "GitHub" }));
+    const page = within(await app.findByRole("region", { name: "GitHub" }));
+    fireEvent.click(await page.findByRole("button", { name: new RegExp(`^${list}`) }));
+    await page.findByRole("list", { name: list });
+    fireEvent.click(await page.findByText(title));
+    expect(page.queryByRole("list", { name: list })).toBeNull();
+    fireEvent.click(page.getByRole("button", { name: list }));
+    page.getByRole("list", { name: list });
+  });
+
   it("another_repositorys_link_opens_in_the_browser", async () => {
     const outside = vi.spyOn(window, "open").mockReturnValue(null);
     const { app, chat } = await openChat();

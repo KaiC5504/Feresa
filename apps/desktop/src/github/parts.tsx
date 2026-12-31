@@ -75,12 +75,13 @@ export function GhIconButton(props: {
   );
 }
 
-export function Crumb(props: { kind: GithubKind; project: string; onBack(): void }) {
+/** `backTo` names where Back leads when that is not the list. */
+export function Crumb(props: { kind: GithubKind; project: string; backTo?: string; onBack(): void }) {
   return (
     <div class="gh-crumb ui-row">
       <button type="button" class="gh-back ui-inline" onClick={() => props.onBack()}>
         <GhIcon name="back" />
-        {kindWords[props.kind].many}
+        <span class="gh-back-to">{props.backTo ?? kindWords[props.kind].many}</span>
       </button>
       <span aria-hidden="true">·</span>
       <span>{props.project}</span>
