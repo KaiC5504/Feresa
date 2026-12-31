@@ -25,6 +25,7 @@ const HERE_EVERY = 20_000;
 const RESTS_FOR = 30 * 60_000;
 /** A quick follow-up does not wait for it to start again. */
 const FINISHED_FOR = 5 * 60_000;
+const FINISHED = "Claude finished with it five minutes ago.";
 /** A script connects several times, and the next one may come soon. */
 const WATCHES_ON = 30_000;
 const WATCHES_AGAIN = 5_000;
@@ -110,6 +111,8 @@ export class Simulators {
   private readonly claudes: Set<string>;
   /** Those Claude has finished with, until they are shut down. */
   private readonly finished = new Map<string, { until: number; stop(): void }>();
+  /** Those the Mac is asked to shut down now, which can end their connection before it answers. */
+  private readonly asked = new Set<string>();
   /** The commands' connections to the Mac, by this PC's port, and the simulators each was seen to use. */
   private readonly commandsUse: Map<number, Set<string>>;
   /** All that the watch has said, which it says once: also of a port the core has not told of yet, or tells of again. */
@@ -195,7 +198,7 @@ export class Simulators {
       const { begun, said, tries } = one;
       const asleep = !begun && code === UNREACHED && /timed out|reset|closed/i.test(said);
       if (asleep && tries < TRIES) return this.start(udid, tries + 1, one);
-      const why = code === UNREACHED ? (begun ? "The Mac went out of reach." : unreached(said)) : lines(said) || lines(reader.words) || "The simulator was shut down on the Mac.";
+      const why = code === 0 && this.asked.has(udid) ? FINISHED : code === UNREACHED ? (begun ? "The Mac went out of reach." : unreached(said)) : lines(said) || lines(reader.words) || "The simulator was shut down on the Mac.";
       one.rests?.();
       this.running.delete(udid);
       this.say({ udid, state: "off", why });
@@ -320,12 +323,14 @@ export class Simulators {
   private async shutFinished(udid: string) {
     const count = this.finished.get(udid);
     const one = this.running.get(udid);
+    this.asked.add(udid);
     const said = this.isUsed(udid) ? "used" : await ask(filled(finishing, { USERS: users, UDID: udid, TOKEN: one?.token ?? randomUUID() })).then((out) => lines(out.toString()), () => undefined);
-    const isSame = this.running.get(udid) === one;
-    if (said === "off" && isSame) {
+    this.asked.delete(udid);
+    const now = this.running.get(udid);
+    if (said === "off" && (now === undefined || now === one)) {
       this.finish(udid, false);
       this.leave(udid);
-      return this.say({ udid, state: "off", why: "Claude finished with it five minutes ago." });
+      return this.say({ udid, state: "off", isShut: true, why: FINISHED });
     }
     if (this.finished.get(udid) !== count) return;
     // Without a connection to it, asking again would only wake a Mac that sleeps.
@@ -391,7 +396,7 @@ export class Simulators {
     simulator_shut: this.on(({ udid }) => {
       this.finish(udid, false);
       this.leave(udid, { do: "shut" });
-      this.say({ udid, state: "off" });
+      this.say({ udid, state: "off", isShut: true });
     }),
     simulator_order: this.on(({ udid, order }: { udid: string; order: SimulatorOrder }) => {
       const one = this.running.get(udid);

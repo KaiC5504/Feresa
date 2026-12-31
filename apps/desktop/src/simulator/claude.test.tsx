@@ -94,6 +94,7 @@ async function show(tabs: object = {}) {
       conn.emit("simulator.asked", { id: mine, thread_id: THREAD, session_id: SESSION, task });
       return waitFor(() => answers().get(mine) ?? Promise.reject(new Error("no answer")), { timeout: 3_000 });
     },
+    state: (state: SimulatorState) => tell(state),
     commands: (...now: Partial<MacCommand>[]) => conn.emit("mac.commands", { commands: now.map((one) => ({ ...command, ...one })) }),
     closes: (what: MacProgram) => close({ what }),
     uses: (udid: string, port = 4001) => use({ port, udid }),
@@ -205,6 +206,16 @@ it("a_tap_lands_where_the_picture_shows_it", async () => {
   const beside = await app.ask({ tool: "act", action: "tap", at: "600,200" });
   expect(beside).toEqual({ failed: true, text: expect.stringContaining("500 by 1000") });
   expect(app.orders).toHaveLength(2);
+});
+
+it("one_feresa_only_let_go_of_is_still_finished_with_when_the_chat_is_done", async () => {
+  const app = await show();
+  await app.ask({ tool: "open", simulator: A });
+  app.state({ udid: A, state: "off", why: "It was out of view for 30 minutes." });
+  await app.ends();
+  await waitFor(() => expect(app.shell.finish.mock.calls).toEqual([[A, true]]));
+  app.state({ udid: A, state: "off", isShut: true });
+  await waitFor(() => expect(app.shell.finish).toHaveBeenLastCalledWith(A, false));
 });
 
 it("text_is_typed_by_key_and_pasted_when_a_key_is_missing", async () => {

@@ -74,10 +74,14 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   const [commands, setCommands] = createSignal<MacCommand[]>([]);
   const [uses, setUses] = createSignal<Use[]>([]);
 
+  const done = createDone(conn);
   /** The chats whose Claude used each since it was started. */
   const [users, setUsers] = createSignal<Record<string, Record<string, string>>>(carry("simulators users", (): Record<string, Record<string, string>> => users()) ?? {});
   const usedBy = (udid: string, thread: string, session: string) => {
-    if (users()[udid]?.[thread] === undefined) setUsers((all) => ({ ...all, [udid]: { ...all[udid], [thread]: session } }));
+    if (users()[udid]?.[thread] !== undefined) return;
+    setUsers((all) => ({ ...all, [udid]: { ...all[udid], [thread]: session } }));
+    // A command can outlive its turn, whose end may not have been heard.
+    if (!done.has(thread)) void done.ask(thread);
   };
 
   const projectOf = (session: string) => {
@@ -282,7 +286,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
       else if (now.state === "running" && started.get(now.udid) === Infinity) started.set(now.udid, performance.now());
       else if (now.state === "off") {
         started.delete(now.udid);
-        setUsers(({ [now.udid]: _, ...rest }) => rest);
+        if (now.isShut) setUsers(({ [now.udid]: _, ...rest }) => rest);
       }
     }),
   );
@@ -348,7 +352,6 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   });
   onCleanup(() => screens.forEach((screen) => screen.close()));
 
-  const done = createDone(conn);
   createEffect(
     on(conn.state, (now) => {
       if (now === "open") for (const thread of new Set(Object.values(users()).flatMap(Object.keys))) void done.ask(thread);

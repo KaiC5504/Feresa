@@ -17,8 +17,8 @@ export type SimulatorStep = "reaching" | "making" | "starting";
 export type SimulatorState =
   | { udid: string; state: "starting"; step: SimulatorStep }
   | { udid: string; state: "running" }
-  /** `why` is there when nobody asked for it. */
-  | { udid: string; state: "off"; why?: string };
+  /** `why` is there when nobody asked for it. Without `isShut` it may only be out of reach, and run on. */
+  | { udid: string; state: "off"; why?: string; isShut?: true };
 
 /** `config` is an avcC record, which comes before a key frame; both kinds of frame are in AVCC form. */
 export type SimulatorPart = {

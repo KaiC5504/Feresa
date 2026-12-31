@@ -15,6 +15,7 @@ users() {
   }
   END {
     for (pid in line) for (udid in on) {
+      if (not != "" && index(line[pid], not)) continue
       if (line[pid] ~ /simctl (shutdown|erase|delete) /) continue
       if (!index(line[pid], udid) && line[pid] !~ /simctl .* booted( |$)/ && !named(line[pid], udid)) continue
       for (at = pid; at > 1; at = up[at]) if (line[at] ~ /^ *sshd[^ ]*: [^ ]+@/) { print at ":" udid; break }

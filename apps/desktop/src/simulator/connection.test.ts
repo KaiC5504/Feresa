@@ -60,7 +60,7 @@ it("shutting_down_tells_the_mac_and_the_tab_even_before_the_picture", () => {
   run("simulator_shut");
   expect(orders()).toEqual(['{"do":"shut"}\n']);
   expect(connections[0]!.stdin.writable).toBe(false);
-  expect(said.at(-1)).toEqual({ udid: UDID, state: "off" });
+  expect(said.at(-1)).toEqual({ udid: UDID, state: "off", isShut: true });
 });
 
 it("one_left_and_picked_again_keeps_its_new_connection", async () => {
@@ -167,6 +167,7 @@ it("its_picture_goes_on_out_of_view_while_claude_uses_it", () => {
 
 describe("one that Claude has finished with", () => {
   const FIVE = 5 * 60_000;
+  const FINISHED = "Claude finished with it five minutes ago.";
   const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
   /** What the Mac says to the last question. */
   async function says(text: string, code = 0) {
@@ -188,7 +189,7 @@ describe("one that Claude has finished with", () => {
     expect(connections[1]!.written[0]).not.toMatch(/__[A-Z]+__/);
     await says("off\n");
     expect(connections[0]!.stdin.writable).toBe(false);
-    expect(said.at(-1)).toEqual({ udid: UDID, state: "off", why: "Claude finished with it five minutes ago." });
+    expect(said.at(-1)).toEqual({ udid: UDID, state: "off", isShut: true, why: FINISHED });
     await wait(2 * FIVE);
     expect(connections).toHaveLength(2);
   });
@@ -220,6 +221,19 @@ describe("one that Claude has finished with", () => {
     expect(connections).toHaveLength(3);
     await says("off\n");
     expect(connections[0]!.stdin.writable).toBe(false);
+  });
+
+  it("says_so_too_when_its_connection_ends_before_the_mac_has_answered", async () => {
+    run("simulator_show");
+    begin();
+    run("simulator_finish", { isFinished: true });
+    await wait(FIVE);
+    connections[0]!.emit("close", 0);
+    expect(said.at(-1)).toEqual({ udid: UDID, state: "off", why: FINISHED });
+    await says("off\n");
+    expect(said.at(-1)).toEqual({ udid: UDID, state: "off", isShut: true, why: FINISHED });
+    await wait(2 * FIVE);
+    expect(connections).toHaveLength(2);
   });
 
   it("outlives_its_tab_until_then_but_goes_with_the_tab_before_claude_is_done", async () => {
