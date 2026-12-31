@@ -7,7 +7,13 @@ import UserNotifications
     static let shared = Model()
 
     private(set) var home = HomeView(
-        sessions: [], on: [:], devices: [], link: .unpaired, pcName: "", seenMs: nil, current: false, waiting: [])
+        sessions: [], on: [:], devices: [], link: .unpaired, pcName: "", seenMs: nil, current: false, waiting: []
+    ) { didSet { noteOff() } }
+    /// The devices that could not be reached and were not since. Kept, as after a start it takes a while to find out,
+    /// and trying again says nothing yet.
+    private(set) var off = Set(UserDefaults.standard.stringArray(forKey: "off") ?? []) {
+        didSet { UserDefaults.standard.set(Array(off), forKey: "off") }
+    }
     private(set) var paired = false { didSet { files.tellShare() } }
     private(set) var chats: [String: ChatPage] = [:]
     /// Answers on their way, by item.
@@ -406,6 +412,18 @@ import UserNotifications
 
     /// Rows that move while another page covers Home would lie over each other when it goes.
     private var homeMoves: Animation? { path.isEmpty ? .glide : nil }
+
+    private func noteOff() {
+        var now = off.intersection(home.devices.map(\.id))
+        for device in home.devices {
+            switch device.link {
+            case .away: now.insert(device.id)
+            case .connected: now.remove(device.id)
+            case .connecting, .unpaired: break
+            }
+        }
+        if now != off { off = now }
+    }
 
     fileprivate func homeChanged(_ new: HomeView) {
         let others = new.devices.map(\.id) != home.devices.map(\.id)

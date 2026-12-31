@@ -9,11 +9,13 @@ struct SessionRow: View {
     /// Said only where it is not what the others have.
     let device: PairedDevice?
     let isFirst: Bool
+    /// Its device is off, so this is how it was, and its project has no heading above.
+    var isOff = false
     @Environment(Model.self) private var model
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        let line = session.words
+        let line = isOff ? session.lastWords : session.words
         let hasLine = line != nil || device != nil
         Button { model.path.append(.chat(thread: session.threadId)) } label: {
             HStack(spacing: 14) {
@@ -21,11 +23,12 @@ struct SessionRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(session.title)
-                            .type(17, session.group == .quiet ? .medium : .semibold)
+                            .type(17, isOff || session.group == .quiet ? .medium : .semibold)
+                            .foregroundStyle(isOff ? Color.text3 : .text1)
                             .lineLimit(size.isAccessibilitySize ? 3 : 1)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                        if !hasLine, let pull = session.pull { PullBadge(pull: pull) }
+                        if !hasLine, let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
                         Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3)
                     }
                     if hasLine {
@@ -33,10 +36,10 @@ struct SessionRow: View {
                             if let line { Text(line).lineLimit(size.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading) }
                             if let device { DeviceLabel(device: device).fixedSize() }
                             Spacer(minLength: 0)
-                            if let pull = session.pull { PullBadge(pull: pull) }
+                            if let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
                         }
                         .type(15)
-                        .foregroundStyle(Color(hex: 0x9a9a9a))
+                        .foregroundStyle(isOff ? Color.text3 : Color(hex: 0x9a9a9a))
                     }
                 }
             }
@@ -53,6 +56,8 @@ struct SessionRow: View {
     @ViewBuilder private var mark: some View {
         if let place = session.movedTo {
             Icon(model.home.devices.first { $0.name == place }?.icon ?? .desktop, size: 20).foregroundStyle(Color.text3)
+        } else if isOff {
+            StatusMark(kind: session.mark == .running ? .idle : session.mark.kind).grayscale(1).opacity(0.6)
         } else if session.mark == .running {
             WorkRing(plan: session.plan)
         } else {
@@ -71,6 +76,13 @@ private extension HomeSession {
         if group == .quiet, line == "Finished" { return nil }
         if mark == .finished, line.hasPrefix("Finished: ") { return String(line.dropFirst(10)).leading }
         return line
+    }
+
+    /// The same of a session whose device is off, after its project.
+    var lastWords: String? {
+        let was = movedTo != nil ? words : mark == .running ? "Was working" : mark == .needsYou ? "Needs you" : words
+        let parts = [project, was ?? ""].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
@@ -108,18 +120,19 @@ private struct WorkRing: View {
 
 private struct PullBadge: View {
     let pull: PullMark
+    let isOff: Bool
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         HStack(spacing: 3) {
             Icon(icon, size: 14)
-                .phaseAnimator(pull.state == .checking && !still ? [1, 0.4] : [1]) { mark, light in
+                .phaseAnimator(pull.state == .checking && !still && !isOff ? [1, 0.4] : [1]) { mark, light in
                     mark.opacity(light)
                 } animation: { _ in .easeInOut(duration: 0.9) }
             Text("#\(pull.number)").monospacedDigit()
         }
         .type(13.5)
-        .foregroundStyle(color)
+        .foregroundStyle(isOff ? Color.text3 : color)
         .fixedSize()
         .accessibilityElement()
         .accessibilityLabel("Pull request \(pull.number), \(words)")
