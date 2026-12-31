@@ -99,6 +99,9 @@ final class HomeCheck: XCTestCase {
                 withVelocity: 700, thenHoldForDuration: 0.3)
         }
         XCTAssertFalse(folded.exists, "folded at the end of the chat")
+        drag(from: 0.4, to: 0.7)
+        drag(from: 0.6, to: 0.5)
+        XCTAssertFalse(folded.waitForExistence(timeout: 1), "folded although the end is near")
         for _ in 0..<4 { drag(from: 0.3, to: 0.7) }
         XCTAssertFalse(folded.exists, "folded on the way up")
         drag(from: 0.6, to: 0.35)
