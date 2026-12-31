@@ -251,7 +251,9 @@ impl Reader<'_> {
     /// not tell.
     fn each_time(&self, words: &[Word], texts: &[&str]) -> Option<Vec<Vec<String>>> {
         let values: Vec<_> = words.iter().map(|word| self.filled(word, &[])).collect();
-        if values.iter().flatten().any(|value| value.contains(UNKNOWN)) {
+        // `{}` and `%1` stand for what `find` and a batch file put there.
+        let is_open = |value: &String| value.contains([UNKNOWN, '%']) || value.contains("{}");
+        if values.iter().flatten().any(is_open) {
             return None;
         }
         // Bash makes several words of these.
@@ -266,8 +268,9 @@ impl Reader<'_> {
         let Some(times) = varying.next().map(Vec::len) else {
             return Some(vec![texts.iter().copied().map(str::to_owned).collect()]);
         };
-        let is_plain = self.shell == Shell::Bash && (2..=MOST_TIMES).contains(&times);
-        if !is_plain || varying.next().is_some() {
+        // PowerShell can give a search all of them at once.
+        let is_loop = self.shell == Shell::Bash || texts.first() != Some(&"search");
+        if !is_loop || !(2..=MOST_TIMES).contains(&times) || varying.next().is_some() {
             return None;
         }
         let nth = |at: usize| {
@@ -439,7 +442,7 @@ fn asking_ids(texts: &[&str], shell: Shell) -> Option<(Vec<String>, bool)> {
         (_, "list" | "ls") => named.is_empty(),
         ("pr", "view") => named.len() <= 1,
         ("issue", "view") => named.len() == 1,
-        ("search", _) => shell != Shell::PowerShell,
+        ("search", _) => shell != Shell::PowerShell || named.len() <= 1,
         _ => false,
     };
     names_repo |= named
@@ -960,6 +963,10 @@ mod tests {
             "gh api repos/other/thing/issues/5/timeline",
             "gh api --hostname x.invalid repos/other/thing/issues/5",
             "gh pr status",
+            "gh pr list -R o/x --json number | xargs -I{} gh pr view {} -R o/x",
+            "gh pr list -R o/x --json number | xargs -n1 gh pr view --json title",
+            "find . -name x -exec gh pr view {} --json title \\;",
+            "gh pr view %1 --json title",
             "gh pr view 5 --json title,commits",
             "gh issue view 5 --json title,subIssues",
             "gh issue view 5 --json parent",

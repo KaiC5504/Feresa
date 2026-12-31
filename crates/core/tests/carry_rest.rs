@@ -1016,8 +1016,10 @@ async fn whose_a_commit_is_stays_settled_when_the_other_device_does_not_know() {
     let told = pc.call(move |db| {
         outside::keep_commits(db, &here)?;
         outside::keep_undecided(db, &open_there)?;
-        outside::take_commits(db, &sent, &[open_here])?;
+        outside::take_commits(db, &sent, None)?;
         let ids = ["here".to_owned(), "there".to_owned()];
+        assert_eq!(outside::undecided_among(db, &ids)?.len(), 1);
+        outside::take_commits(db, &sent, Some(&[open_here]))?;
         assert_eq!(outside::undecided_among(db, &ids)?, []);
         outside::whose_are(db, sent.to_vec())
     });

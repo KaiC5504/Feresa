@@ -78,9 +78,10 @@ pub(super) fn written(ids: &[String], whole: bool, comments: bool) -> String {
     let ids: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
     let body = if whole { "body" } else { "" };
     let fields = format!(
-        "number title {body} author {{ login __typename }} viewerDidAuthor repository {{ nameWithOwner }}"
+        "number title {body} author {{ login __typename }} editor {{ login }} viewerDidAuthor repository {{ nameWithOwner viewerCanAdminister }}"
     );
-    let said = "totalCount nodes { author { login __typename } viewerDidAuthor body";
+    let said =
+        "totalCount nodes { author { login __typename } editor { login } viewerDidAuthor body";
     let (comments, reviews) = match comments {
         true => (
             format!("comments(first: 100) {{ {said} }} }}"),

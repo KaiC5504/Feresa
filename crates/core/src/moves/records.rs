@@ -52,8 +52,9 @@ pub struct Records {
     pub outside_code: Vec<outside::Pull>,
     #[serde(default)]
     pub outside_commits: Vec<outside::Known>,
+    /// `None` from a Feresa that keeps none.
     #[serde(default)]
-    pub outside_undecided: Vec<outside::Undecided>,
+    pub outside_undecided: Option<Vec<outside::Undecided>>,
     #[serde(default)]
     pub outside_printed: Vec<outside::Printed>,
 }
@@ -141,7 +142,7 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
         outside_read: read,
         outside_code: outside::code_of(db, id)?,
         outside_commits: outside::commits_in(db, id)?,
-        outside_undecided: outside::undecided_in(db, id)?,
+        outside_undecided: Some(outside::undecided_in(db, id)?),
         outside_printed: outside::printed(db, id)?,
         session,
     })
@@ -266,7 +267,11 @@ pub fn write(
     }
     // Last, as keeping the code names that as the newest read.
     outside::has_read(tx, &sent.id, &records.outside_read)?;
-    outside::take_commits(tx, &records.outside_commits, &records.outside_undecided)?;
+    outside::take_commits(
+        tx,
+        &records.outside_commits,
+        records.outside_undecided.as_deref(),
+    )?;
     for record in &records.threads {
         write_thread(tx, record)?;
     }

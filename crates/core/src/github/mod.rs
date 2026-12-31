@@ -612,17 +612,19 @@ pub(crate) async fn listed_ids(
     folder: Option<&Path>,
     args: Vec<String>,
 ) -> Result<Vec<String>, RpcError> {
+    let is_unnamed = args.last().is_some_and(|last| last == "--");
     let output = match folder {
         Some(folder) => core.config.gh.run_in(folder, args).await,
         None => core.config.gh.run(args, None).await,
     };
     let output = output.map_err(|err| github_unavailable(err.to_string()))?;
     if output.status != 0 {
-        // The command it is asked for says so too, and nothing else.
-        return match output
-            .stderr
-            .starts_with(b"no pull requests found for branch")
-        {
+        // A command that names no pull request says so too, and prints nothing else.
+        let is_none = is_unnamed
+            && output
+                .stderr
+                .starts_with(b"no pull requests found for branch");
+        return match is_none {
             true => Ok(Vec::new()),
             false => Err(failed(&output)),
         };

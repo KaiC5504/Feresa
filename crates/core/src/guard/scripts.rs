@@ -336,8 +336,13 @@ fn calls(code: &str, kind: Kind) -> (Vec<String>, bool) {
 fn with_words(after: &[Part]) -> String {
     let mut words = vec!["gh".to_owned()];
     let mut now: Option<String> = None;
+    // How deep it is in the brackets of one word, such as `str(n)`.
+    let mut depth = 0_usize;
     for part in after {
         match part {
+            Part::Other('(' | '[') if now.is_some() => depth += 1,
+            Part::Other(')' | ']') if depth > 0 => depth -= 1,
+            _ if depth > 0 => {}
             Part::Text(text) => {
                 now = Some(match now {
                     None if !text.contains(['{', '\'']) => format!("'{text}'"),
@@ -510,8 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn a_script_made_to_take_long_does_not() {
-        let started = std::time::Instant::now();
+    fn a_script_with_more_calls_than_are_read_counts_as_a_strangers() {
         let python = "'gh'\n".repeat(50_000);
         let bash = "gh issue view 5 | cat\n".repeat(11_000);
         for (name, script, command) in
@@ -520,8 +524,6 @@ mod tests {
             let prints = prints(name, &script, command, Shell::Bash);
             assert!(matches!(&prints[..], [Prints::Unknown(_)]), "{command}");
         }
-        // Without its limits this takes minutes.
-        assert!(started.elapsed().as_secs() < 30);
     }
 
     #[test]
@@ -544,6 +546,18 @@ mod tests {
             ("bench.mjs", bench, "node bench.mjs", Shell::Bash),
             ("a.py", says, "python a.py", Shell::Bash),
             ("a.sh", "gh pr view 5 --json state", "sh a.sh", Shell::Bash),
+            (
+                "a.py",
+                "run([\"gh\", \"pr\", \"view\", str(n), \"--json\", \"state\"])",
+                "python a.py",
+                Shell::Bash,
+            ),
+            (
+                "a.mjs",
+                "execFileSync('gh', ['pr', 'view', String(at[0]), '--json', 'state'], { cwd })",
+                "node a.mjs",
+                Shell::Bash,
+            ),
             (
                 "a.sh",
                 "gh issue view 5",

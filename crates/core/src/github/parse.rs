@@ -376,6 +376,18 @@ fn by_others(node: Node) -> Option<OutsideState> {
     }
 }
 
+/// The same for a text of any repository. Another repository's workflows are strangers, and so is
+/// whoever changed the text of somebody else.
+fn by_others_in(node: Node, is_admin: bool) -> Option<OutsideState> {
+    let (author, editor) = (&node.0["author"]["login"], &node.0["editor"]["login"]);
+    let is_changed = editor.is_string() && editor != author;
+    match by_others(node) {
+        None if is_changed => Some(OutsideState::Waiting),
+        Some(OutsideState::Allowed) if !is_admin => Some(OutsideState::Waiting),
+        by => by,
+    }
+}
+
 /// The title of an item, with its description where that was asked for, or a comment on it.
 #[derive(Debug, Clone)]
 pub(crate) struct Written {
@@ -400,14 +412,16 @@ pub(super) fn written(data: Value, comments: bool) -> Result<Vec<Vec<Written>>> 
             _ => anyhow::bail!("{ODD}, in `nodes`"),
         };
         let (title, body): (&str, String) = (node.get("title")?, node.asked("body")?);
+        let repo = node.needed("repository")?;
+        let is_admin = repo.asked("viewerCanAdminister")?;
         let item = Written {
             is_comment: false,
             kind,
             number: node.get("number")?,
-            repo: node.needed("repository")?.get("nameWithOwner")?,
+            repo: repo.get("nameWithOwner")?,
             author: person(node.get("author")?).0,
             text: format!("{title}\n\n{body}"),
-            by: by_others(node),
+            by: by_others_in(node, is_admin),
         };
         let mut said = Vec::new();
         if comments {
@@ -424,7 +438,7 @@ pub(super) fn written(data: Value, comments: bool) -> Result<Vec<Vec<Written>>> 
                 is_comment: true,
                 author: person(comment.get("author")?).0,
                 text: comment.get("body")?,
-                by: by_others(comment),
+                by: by_others_in(comment, is_admin),
                 ..item.clone()
             })
         });

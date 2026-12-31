@@ -295,7 +295,7 @@ fn folder_of(folder: Option<&String>, ask: &HookAsk) -> String {
     folder.cloned().unwrap_or_else(own)
 }
 
-fn call_of(ask: &HookAsk) -> &str {
+pub(super) fn call_of(ask: &HookAsk) -> &str {
     ask.call.as_deref().unwrap_or(&ask.id)
 }
 

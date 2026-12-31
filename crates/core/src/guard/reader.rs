@@ -290,7 +290,15 @@ impl<'a> Reader<'a> {
         if self.sets_variable(words) {
             return None;
         }
-        let words = self.without_prefix(words);
+        let all = words;
+        let mut words = self.without_prefix(all);
+        let before = &all[..all.len() - words.len()];
+        if before.iter().any(|word| program(word) == "xargs") {
+            words.push(Word {
+                text: UNKNOWN.into(),
+                ..Word::default()
+            });
+        }
         let (first, rest) = words.split_first()?;
         let program = program(first);
         let program = program.as_str();

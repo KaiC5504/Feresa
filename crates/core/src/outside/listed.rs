@@ -11,12 +11,11 @@ use feresa_protocol::{OutsideState, RpcError, SessionId};
 use futures_util::future::{join_all, try_join_all};
 use tokio::time::{Instant, timeout_at};
 
+use super::code::{LOOK_UP, call_of};
 use super::{signs, was_read};
 use crate::Core;
 use crate::github::{self, Written};
 
-/// Claude Code waits 30 s for a word on a command.
-const LOOK_UP: Duration = Duration::from_secs(14);
 /// Nobody can count on a stranger's text to come between the look and a command quicker than this.
 const QUICK: Duration = Duration::from_secs(3);
 /// A command that was cut off never tells of its end.
@@ -85,10 +84,6 @@ impl Printing {
         listed.retain(|it| is_slow || it.again);
         listed
     }
-}
-
-fn call_of(ask: &HookAsk) -> &str {
-    ask.call.as_deref().unwrap_or(&ask.id)
 }
 
 /// Keeps what a stranger wrote of what the command is about to print.

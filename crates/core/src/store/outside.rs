@@ -244,7 +244,26 @@ pub fn forget_printed(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::R
     exec(db, sql, params![id.0, pull.repo, pull.number])?;
     let sql = "DELETE FROM outside_code
                WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND NOT here";
-    exec(db, sql, params![id.0, pull.repo, pull.number])
+    exec(db, sql, params![id.0, pull.repo, pull.number])?;
+    forget_unknown(db, id, pull)
+}
+
+/// Takes back that the session read code by somebody Feresa could not look up, once it has none of
+/// that pull request.
+fn forget_unknown(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
+    let is_its = |it: &Pull| (&it.repo, it.number) == (&pull.repo, pull.number);
+    if code_of(db, id)?.iter().any(is_its) || printed(db, id)?.iter().any(|it| is_its(&it.pull)) {
+        return Ok(());
+    }
+    let unknown = Pull {
+        author: String::new(),
+        ..pull.clone()
+    };
+    let mut read = was_read(db, id)?;
+    read.retain(|it| *it != unknown.code_named());
+    let sql = "DELETE FROM outside_readers WHERE session_id = ?1";
+    exec(db, sql, [&id.0])?;
+    has_read(db, id, &read)
 }
 
 pub fn printed(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Printed>> {
@@ -272,7 +291,8 @@ pub fn waiting_code(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>
 /// It turned out to be the owner's.
 pub fn forget_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
     let sql = "DELETE FROM outside_code WHERE session_id = ?1 AND repo = ?2 AND number = ?3";
-    exec(db, sql, params![id.0, pull.repo, pull.number])
+    exec(db, sql, params![id.0, pull.repo, pull.number])?;
+    forget_unknown(db, id, pull)
 }
 
 /// Who brought a commit that the project's default branch does not have.
@@ -502,8 +522,11 @@ pub fn stand_in(db: &Connection, one: &Undecided, below: &str) -> anyhow::Result
 pub fn take_commits(
     db: &Connection,
     commits: &[Known],
-    undecided: &[Undecided],
+    undecided: Option<&[Undecided]>,
 ) -> anyhow::Result<()> {
+    let Some(undecided) = undecided else {
+        return keep_commits(db, commits);
+    };
     let ids: Vec<String> = commits.iter().map(|it| it.id.clone()).collect();
     let open: HashSet<String> = undecided_among(db, &ids)?
         .into_iter()
@@ -655,7 +678,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mark_that_names_nothing_is_none() {
+    fn a_mark_that_names_nothing_or_the_owners_code_is_none() {
         let mut db = Connection::open_in_memory().unwrap();
         super::super::migrations::migrate(&mut db).unwrap();
         db.execute_batch(
@@ -669,6 +692,21 @@ mod tests {
         let id = SessionId("a".into());
         assert_eq!(was_read(&db, &id).unwrap(), [] as [&str; 0]);
         has_read(&db, &id, &["issue #5 in o/app, by Mika".into()]).unwrap();
+        assert_eq!(was_read(&db, &id).unwrap(), ["issue #5 in o/app, by Mika"]);
+
+        let pull = Pull {
+            repo: "o/app".into(),
+            number: 7,
+            author: String::new(),
+            head: String::new(),
+            files: None,
+            changes: None,
+            here: true,
+            allowed: false,
+        };
+        take_code(&db, &id, &pull).unwrap();
+        assert_eq!(was_read(&db, &id).unwrap().len(), 2);
+        forget_code(&db, &id, &pull).unwrap();
         assert_eq!(was_read(&db, &id).unwrap(), ["issue #5 in o/app, by Mika"]);
     }
 }
