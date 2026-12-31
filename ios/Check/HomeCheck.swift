@@ -210,7 +210,7 @@ final class HomeCheck: XCTestCase {
         try picture("empty")
         let narrow = field.frame
         let row = app.descendants(matching: .any)["message box"].firstMatch.frame
-        for name in ["Add photos", "Stop"] {
+        for name in ["Add photos or videos", "Stop"] {
             let button = app.buttons[name].firstMatch.frame
             print("BOX \(name) \(button.midY - row.midY) points below the middle of \(row.height)")
             XCTAssertEqual(button.midY, row.midY, accuracy: 0.6, "\(name) is not in the middle of the box")
