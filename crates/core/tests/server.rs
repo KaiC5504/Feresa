@@ -1351,7 +1351,9 @@ async fn a_session_whose_project_folder_is_gone_deletes_once_forced() {
         })
         .await
         .unwrap();
-    assert!(check.unreadable.unwrap().contains(&session.workdir));
+    let unreadable = check.unreadable.unwrap();
+    assert!(unreadable.contains(&session.workdir), "{unreadable}");
+    assert!(unreadable.contains("fatal: "), "{unreadable}");
     let refused = assert_code(
         client.call::<SessionDelete>(delete(false)).await,
         ErrorCode::Unavailable,
