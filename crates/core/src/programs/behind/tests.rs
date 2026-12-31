@@ -2,7 +2,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 
-use feresa_testing::{pause_blocking, until_blocking};
+use feresa_testing::{look_again_blocking, pause_blocking, until_blocking};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event,
@@ -827,6 +827,14 @@ impl Drop for ClosesFolders {
             // SAFETY: the message has no content; the window may be gone.
             unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
         }
+        // Explorer may be slow about it, and the next test wants the front. A test that has failed
+        // may not fail again here.
+        let started = Instant::now();
+        while folders().iter().any(|it| !self.0.contains(it))
+            && started.elapsed() < Duration::from_secs(30)
+        {
+            look_again_blocking();
+        }
     }
 }
 
@@ -893,14 +901,17 @@ fn a_folder_the_owner_had_open_does_not_come_up_for_a_chat() {
     let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
 
-    owners.take_front();
-    folder.take_front();
-    pause_blocking(
-        2 * PRESSED_WITHIN,
-        "nothing may happen, as no chat has asked, and a test before this one pressed the mouse; \
-         a longer pause is as good",
-    );
-    assert!(is_front(folders_window));
+    // Again when a folder of a test before this one comes up late.
+    until_blocking("the folder to stay in front, as no chat has asked", || {
+        owners.take_front();
+        folder.take_front();
+        pause_blocking(
+            2 * PRESSED_WITHIN,
+            "nothing may happen, and a test before this one pressed the mouse; a longer pause is \
+             as good",
+        );
+        is_front(folders_window)
+    });
 
     owners.take_front();
     shell.run(r#"cmd /d /c "schtasks /run /tn feresa-test-none & set /p x=""#);

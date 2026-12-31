@@ -4,7 +4,7 @@
 // Every test target belongs to exactly one shard, and one no shard names falls to its package's
 // `*` shard or to `*`, so a new test file or crate can't be left out.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import path from "node:path";
 import { makeBusy } from "./busy.mjs";
@@ -35,6 +35,9 @@ const SHARDS = {
 const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-helper:engine", "feresa-agents:process"];
 // Fills every core by itself, and others have time limits, so it runs after them.
 const ALONE = ["feresa-agents:replay"];
+// Tests that wait for one another, as there is one screen. Among the program's others they would hold
+// every thread while one of them runs, so they run beside those, as a program of their own.
+const APART = { "feresa-core:feresa_core": "programs::" };
 // Twice what the slowest program needs. A test that hangs would otherwise use up the job's own
 // limit, which ends it without the output that names the test.
 const LIMIT_MS = 5 * 60_000;
@@ -93,13 +96,13 @@ const tests = mine.filter((t) => t.test).flatMap((t) => {
 console.log(`rust-tests: ${name} built ${tests.length} test programs in ${seconds(started)}`);
 
 const documented = new Set(mine.filter((t) => t.doctest).map((t) => t.pkg));
-const logs = mkdtempSync(path.join(tmpdir(), "rust-tests-"));
+const logFolder = mkdtempSync(path.join(tmpdir(), "rust-tests-"));
 const env = { ...process.env, CARGO: process.env.CARGO ?? "cargo" };
 if (buildOnly) {
   // Cargo can't build doctests without running them, and builds some dependencies again for them.
   // Those must be in the cache too: trim.mjs leaves no code to build them from later.
   const ok = !documented.size || (await runDoctests()).ok;
-  rmSync(logs, { recursive: true, force: true });
+  rmSync(logFolder, { recursive: true, force: true });
   process.exit(ok ? 0 : 1);
 }
 if (shard.fakeClaude) {
@@ -115,7 +118,7 @@ if (shard.fakeClaude) execFileSync(env.FERESA_TEST_FAKE_CLAUDE, ["--version"]);
 const running = Date.now();
 const results = repeated ? await repeat() : await runAll(tests, documented.size ? [runDoctests] : []);
 try {
-  rmSync(logs, { recursive: true, force: true });
+  rmSync(logFolder, { recursive: true, force: true });
 } catch {
   // A program a test left behind can still hold its log open.
 }
@@ -125,12 +128,23 @@ if (failed.length) fail(`failed: ${failed.map((r) => r.label).join(", ")}`);
 
 async function runAll(tests, others = []) {
   const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
-  const jobs = [...tests.filter((t) => !alone(t)).map((t) => () => runTest(t)), ...others];
+  const jobs = [...tests.filter((t) => !alone(t)).flatMap(runsOf), ...others];
   // Most of a test's time is spent waiting for the programs it starts, so whole test programs
   // side by side keep the runner's four cores busy.
   const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
   for (const t of tests.filter(alone)) results.push(await runTest(t));
   return results;
+}
+
+function runsOf(test) {
+  const apart = !repeated && APART[programOf(test)];
+  if (!apart) return [() => runTest(test)];
+  const own = async () => {
+    const result = await runTest(test, [apart]);
+    if (result.ok && !result.passed) fail(`${programOf(test)} has no ${apart} to run apart`);
+    return result;
+  };
+  return [own, () => runTest(test, ["--skip", apart])];
 }
 
 async function repeat() {
@@ -257,14 +271,17 @@ function config() {
   return (shard.optimised ?? []).flatMap((p) => ["--config", `profile.dev.package.${p}.opt-level=1`]);
 }
 
-function runTest(test) {
+function runTest(test, which = []) {
   const pkg = packages.find((p) => p.name === test.pkg);
-  const args = shuffle ? ["-Z", "unstable-options", "--shuffle"] : [];
+  const args = ["-Z", "unstable-options", "--format=json", "--report-time", ...which];
+  if (shuffle) args.push("--shuffle");
   if (repeated) args.push("--exact", ...namedIn(test));
   else if (shard.part) args.push("--exact", ...partOf(test));
-  return run(`${test.pkg} ${test.kind} ${test.name}`, test.exe, args, test.dir, {
+  const share = which.length ? ` (${which.join(" ")})` : "";
+  return run(`${test.pkg} ${test.kind} ${test.name}${share}`, test.exe, args, test.dir, {
     ...env,
-    ...(shuffle && { RUSTC_BOOTSTRAP: "1" }),
+    // For the options above.
+    RUSTC_BOOTSTRAP: "1",
     CARGO_MANIFEST_DIR: test.dir,
     CARGO_MANIFEST_PATH: pkg.manifest_path,
     CARGO_PKG_NAME: pkg.name,
@@ -297,31 +314,35 @@ function runDoctests() {
   return run(`${[...documented].join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...config(), ...names.flatMap((n) => ["-p", n])], process.cwd(), env, documented.size);
 }
 
-/** Output goes to a file: a pipe stays open for as long as any program a test left behind. */
+/** Output goes to files: a pipe stays open for as long as any program a test left behind. */
 function run(label, exe, args, cwd, childEnv, summaries = 1) {
   const from = Date.now();
-  const log = path.join(logs, `${label.replace(/\W+/g, "-")}.txt`);
-  const file = openSync(log, "w");
-  const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", file, file] });
-  closeSync(file);
+  // Apart, or what the programs of a test say would come in the middle of a line about another.
+  const logs = ["out", "err"].map((it) => path.join(logFolder, `${label.replace(/\W+/g, "-")}.${it}.txt`));
+  const files = logs.map((it) => openSync(it, "w"));
+  const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", ...files] });
+  files.forEach(closeSync);
   return new Promise((resolve) => {
-    let hung = false;
+    let sizes = null;
     const limit = setTimeout(() => {
-      hung = true;
+      // A test whose programs are ended before it fails for that.
+      sizes = logs.map((it) => statSync(it).size);
       endTree(child);
     }, process.env.CI ? Math.max(0, Math.min(LIMIT_MS, started + JOB_MS - Date.now())) : LIMIT_MS);
     const done = (code) => {
       clearTimeout(limit);
-      const out = readFileSync(log, "utf8");
-      const totals = [...out.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)];
+      const [said, errors] = logs.map((it, i) => readFileSync(it).subarray(0, sizes?.[i]).toString().trimEnd());
+      const { text, running } = readable(said);
+      const totals = [...text.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)];
       const count = (i) => totals.reduce((n, t) => n + Number(t[i]), 0);
       // Without its summary a program has not run all its tests, whatever its exit code.
       const ok = code === 0 && totals.length >= summaries;
       const result = { label, ok, passed: count(1), failed: count(2), ignored: count(3) };
       console.log(`::group::${ok ? "" : "FAILED "}${label}: ${result.passed} passed in ${seconds(from)}`);
-      console.log(out.trimEnd());
+      if (errors) console.log(errors);
+      console.log(text);
       console.log("::endgroup::");
-      if (hung) console.log(`::error::${label} was stopped after ${seconds(from)}, still running: ${unfinished(out).join(", ") || "unknown"}`);
+      if (sizes) console.log(`::error::${label} was stopped after ${seconds(from)}, still running: ${running.join(", ") || "unknown"}`);
       else if (!ok) console.log(`::error::${label} failed (exit ${code})`);
       resolve(result);
     };
@@ -330,16 +351,44 @@ function run(label, exe, args, cwd, childEnv, summaries = 1) {
   });
 }
 
+/**
+ * What libtest says as JSON, in its usual words. Only as JSON does it tell which tests have begun,
+ * and why one failed before all have ended. Other lines, such as cargo's, stay as they are.
+ */
+function readable(said) {
+  const lines = [];
+  const reasons = [];
+  const running = new Set();
+  const took = (it) => (it.exec_time >= 1 ? `, ${it.exec_time.toFixed(1)}s` : "");
+  for (const line of said.split(/\r?\n/)) {
+    const it = eventOf(line);
+    if (!it) lines.push(line);
+    else if (it.type === "suite" && it.event !== "started") {
+      lines.push(`test result: ${it.event}. ${it.passed} passed; ${it.failed} failed; ${it.ignored} ignored${took(it)}`);
+    } else if (it.type === "test" && it.event === "started") running.add(it.name);
+    else if (it.type === "test" && it.event !== "timeout") {
+      running.delete(it.name);
+      // The nightly run looks for a line that ends in FAILED.
+      lines.push(`test ${it.name} ... ${it.event === "failed" ? "FAILED" : it.event + took(it)}`);
+      if (it.event === "failed") reasons.push(`---- ${it.name}${took(it)} ----\n${it.stdout ?? it.reason ?? ""}`);
+    }
+  }
+  return { text: [...reasons, ...lines].join("\n"), running: [...running] };
+}
+
+function eventOf(line) {
+  if (!line.startsWith('{ "type": "')) return null;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
 /** With the programs its tests started, which would keep the runner busy. */
 function endTree(child) {
   if (process.platform !== "win32") return child.kill("SIGKILL");
   spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore" });
-}
-
-/** The tests libtest said were slow and never said how they ended. */
-function unfinished(out) {
-  const slow = [...out.matchAll(/^test (.+) has been running for over/gm)].map((m) => m[1]);
-  return slow.filter((test) => !out.includes(`test ${test} ... `));
 }
 
 async function pool(tasks, size) {

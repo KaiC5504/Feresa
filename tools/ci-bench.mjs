@@ -97,7 +97,7 @@ function named(run) {
     let program = "";
     for (const { text } of logOf(run, job)) {
       const started = /Running (?:unittests )?(\S+) \(.*?feresa-(\w[\w-]*?)[\\/][0-9a-f]{16}/.exec(text);
-      const grouped = /##\[group\](?:FAILED )?feresa-(\S+) (\w+) (\S+): \d+ passed/.exec(text);
+      const grouped = /##\[group\](?:FAILED )?feresa-(\S+) (\w+) (\S+)(?: \(.*\))?: \d+ passed/.exec(text);
       if (started) program = `feresa-${started[2]} ${path.win32.basename(started[1], ".rs")}`;
       if (grouped) program = `feresa-${grouped[1]} ${grouped[2] === "test" ? grouped[3] : grouped[2] === "lib" ? "lib" : grouped[3] === `feresa-${grouped[1]}` || grouped[1] === "desktop" ? "main" : grouped[3]}`;
       // A test's own output can land between its name and its result.
