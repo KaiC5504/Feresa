@@ -160,16 +160,21 @@ struct Gathering: Identifiable {
 
     func send(_ photos: [PhotosPickerItem], to device: String) {
         let still = photos.allSatisfy { $0.supportedContentTypes.contains { $0.conforms(to: .image) } }
-        gather(photos, to: device, photos: still, name: { _ in nil }) { photo in
-            guard let original = try await photo.loadTransferable(type: Original.self) else {
-                throw CocoaError(.fileReadUnknown)
-            }
-            return original.item
-        }
+        gather(photos, to: device, photos: still, name: { _ in nil }) { try await Self.taken($0) }
     }
 
+    /// Copies in `outgoing`, for the caller to hand over.
+    nonisolated static func taken(_ photo: PhotosPickerItem) async throws -> Shares.Item {
+        guard let original = try await photo.loadTransferable(type: Original.self) else { throw CocoaError(.fileReadUnknown) }
+        return original.item
+    }
+
+    nonisolated static func taken(_ file: URL) async throws -> Shares.Item { try await copy(file) }
+
+    static func path(of item: Shares.Item) -> String { outgoing.appending(path: item.file).path }
+
     func send(_ files: [URL], to device: String) {
-        gather(files, to: device, photos: false, name: \.lastPathComponent) { try await Self.copy($0) }
+        gather(files, to: device, photos: false, name: \.lastPathComponent) { try await Self.taken($0) }
     }
 
     func cancel(_ one: Gathering) {
@@ -245,7 +250,7 @@ struct Gathering: Identifiable {
         return sent
     }
 
-    private nonisolated static func discard(_ items: [Shares.Item]) {
+    nonisolated static func discard(_ items: [Shares.Item]) {
         for item in items { try? FileManager.default.removeItem(at: outgoing.appending(path: item.file)) }
     }
 
@@ -458,7 +463,7 @@ struct Gathering: Identifiable {
 
 /// Keeps iOS from pausing the app halfway through something short. Once iOS wants the time back it has to
 /// end, or iOS closes the app instead of pausing it.
-private final class MoreTime {
+final class MoreTime {
     private var id = UIBackgroundTaskIdentifier.invalid
 
     init() { id = UIApplication.shared.beginBackgroundTask { [weak self] in self?.end() } }

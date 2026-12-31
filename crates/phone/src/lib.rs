@@ -367,9 +367,21 @@ impl Phone {
         let request = Request::UsePage {
             thread_id,
             page_id,
-            act,
+            act: Box::new(act),
         };
         device.act(request).await
+    }
+
+    /// Has the page's device keep a copy of this file, for `PageReply::Files`; answers its id. The
+    /// page asked for it on this connection, so one that breaks off is not gone on with.
+    pub async fn give_page_file(
+        &self,
+        thread_id: String,
+        path: String,
+        name: String,
+    ) -> Result<String, PhoneError> {
+        let device = self.all.with_page(&thread_id);
+        files::give_to_page(&device, path.into(), &name).await
     }
 
     /// Connects to every device if need be. Kept, and sent again on each connection until the

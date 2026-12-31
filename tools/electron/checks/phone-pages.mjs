@@ -1,6 +1,7 @@
 // The PC's web pages on the owner's phone: a real core, a real window and a phone over a real connection.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -19,6 +20,23 @@ const HTML = `<!doctype html><title>Trial</title><meta name="viewport" content="
   addEventListener("click", ({ target, isTrusted }) => clicks.push(target.id + (isTrusted ? "" : " by a script")));
   for (let i = 0; i < 200; i++) list.insertAdjacentHTML("beforeend", "<li>Row " + i + "</li>");
 </script>`;
+
+/** What the browser draws or asks outside of the page. */
+const asksOf = (port) => `<!doctype html><title>Asks</title><meta name="viewport" content="width=device-width">
+<style>body{margin:0 0 900px;font:16px sans-serif}button,select,iframe,input{display:block;margin:8px;width:240px;height:40px;border:0;box-sizing:border-box}</style>
+<label>Size <select id="size" onchange="told('size ' + this.value + ' ' + event.bubbles)"><option hidden>Pick one</option><option>Small</option><optgroup label="Big"><option>Large</option><option disabled>Huge</option></optgroup></select></label>
+<iframe id="own" srcdoc="<body style='margin:0'><select id=s style='width:240px;height:40px' onchange='parent.heard.push(&quot;own &quot; + value)'><option>One<option>Two</select>"></iframe>
+<iframe id="away" src="http://localhost:${port}/frame"></iframe>
+<button id="alert" onclick="alert('Hello'); told('alerted')">Alert</button><button id="confirm" onclick="told('confirmed ' + confirm('Really?'))">Confirm</button>
+<button id="prompt" onclick="told('prompted ' + prompt('Name?', 'Ann'))">Prompt</button>
+<button id="choose" onclick="file.click()">Choose</button><input id="file" type="file" multiple accept=".txt, image/*" style="display:none" onchange="Promise.all([...files].map(async (one) => one.name + '=' + await one.text())).then((all) => told('files ' + all))">
+<button id="sure" onclick="if (confirm('Replace it?')) file.click()">Replace</button><button id="busy" onclick="for (const until = Date.now() + 1500; Date.now() < until; ); told('busy')">Busy</button>
+<button id="sign" onclick="window.open('/signin', 'signin', 'width=400,height=500')">Sign in</button>
+<script>window.heard = []; const told = (what) => heard.push(what); addEventListener("message", ({ data }) => told(data));</script>`;
+const FRAME = `<!doctype html><body style="margin:0"><select style="width:240px;height:40px" onchange="parent.postMessage('away ' + value, '*')"><option>Red<option>Blue</select><div style="height:400px"></div>
+<script>onscroll = () => scrollY === 60 && parent.postMessage("scrolled", "*")</script>`;
+const SIGN_IN = `<!doctype html><title>Sign in there</title><meta name="viewport" content="width=device-width"><body style="margin:0;background:rgb(32,96,192)">
+<input id="user" style="display:block;margin:8px;width:240px;height:40px"><button id="done" style="display:block;margin:8px;width:240px;height:40px" onclick="opener.postMessage('signed in ' + user.value, '*'); window.close()">Done</button>`;
 
 /** The phone's end, which is a test program of the core's that does as it is told. */
 class Phone {
@@ -71,9 +89,16 @@ class Phone {
   }
 }
 
-export default async function check(says) {
+/** Each in a program of its own: a page lets no list open once the window was in the tray. `phone-pages.asks` runs one alone. */
+export const parts = {
+  uses: (says) => check(says, [uses]),
+  asks: (says) => check(says, [asks]),
+  ends: (says) => check(says, [ends]),
+};
+
+async function check(says, parts) {
   const port = await freePort();
-  const server = createServer((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end(HTML));
+  const server = createServer((request, response) => response.writeHead(200, { "content-type": "text/html" }).end({ "/asks": asksOf(port), "/frame": FRAME, "/signin": SIGN_IN }[request.url] ?? HTML));
   await new Promise((done) => server.listen(port, "127.0.0.1", done));
   let phone;
   try {
@@ -91,8 +116,7 @@ export default async function check(says) {
       // Playwright makes a page believe it is seen, and then even a minimised window is drawn.
       await app.browser.close();
       await inWindow(main, "0");
-      await all(main, phone, page.id, thread.id, port, says);
-      await ends(app, main, phone, page.id, thread.id, port, says);
+      for (const part of parts) await part({ app, main, phone, page: page.id, thread: thread.id, port, says });
     });
   } finally {
     phone?.close();
@@ -106,7 +130,7 @@ const inWindow = async (main, work) => {
 };
 const inFeresa = (main, script) => main((electron, script) => electron.BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(script), script);
 
-async function all(main, phone, page, thread, port, says) {
+async function uses({ main, phone, page, thread, port, says }) {
   const here = (script) => inPage(main, `:${port}`, script);
   const size = () => here("JSON.stringify([innerWidth, innerHeight, devicePixelRatio, navigator.maxTouchPoints])");
   const use = (act) => phone.ask("use_page", { thread_id: thread, page_id: page, act });
@@ -173,8 +197,214 @@ async function all(main, phone, page, thread, port, says) {
   }
 }
 
+const TAP_ANSWERS_WITHIN = 2_000;
+
+async function asks({ main, phone, thread, port, says }) {
+  await inWindow(main, "window.showInactive()");
+  const { page_id: page } = await phone.ask("open_page", { thread_id: thread, url: `http://127.0.0.1:${port}/asks` });
+  const at = `127.0.0.1:${port}/asks`;
+  const look = (of, height = VIEW.height) => phone.ask("look", { at: { at: "page", thread_id: thread, page_id: of, ...VIEW, height } });
+  await look(page);
+  const here = (script) => inPage(main, at, script);
+  await until("the page that asks", 15_000, async () => (await here("document.readyState + innerWidth")) === `complete${VIEW.width}`);
+  const use = (act, of = page) => phone.ask("use_page", { thread_id: thread, page_id: of, act });
+  const places = JSON.parse(await here(`JSON.stringify(Object.fromEntries([...document.querySelectorAll("[id]")].map((one) => [one.id, one.getBoundingClientRect()]).map(([id, r]) => [id, { x: r.x + r.width / 2, y: r.y + r.height / 2 }])))`));
+  const tab = () => phone.told.at(-1).tabs.find(({ id }) => id === page);
+  const asked = (what) => until(`${what} on the phone`, 5_000, async () => tab()?.ask, 10);
+  const answer = async (reply, id) => {
+    await use({ act: "answer", ask: id, reply });
+    await until("the question to be over", 5_000, async () => tab().ask === undefined, 10);
+  };
+  const heard = async (wanted) => {
+    await until(`the page to hear "${wanted}"`, 5_000, async () => (await here("heard.at(-1)")) === wanted).catch(async () => fail(`the page heard ${JSON.stringify(await here("heard"))}, not "${wanted}"`));
+    await here("heard.length = 0");
+  };
+  const tap = async (id) => {
+    const began = Date.now();
+    await use({ act: "tap", ...places[id] });
+    if (Date.now() - began > TAP_ANSWERS_WITHIN) fail(`the tap on ${id} was answered after ${Date.now() - began} ms`);
+  };
+
+  const isOpen = () => here("document.getElementById('size').matches(':open')");
+  const front = (find) => inFeresa(main, `void [...document.querySelectorAll('[role="tab"]')].${find}.click()`);
+  const showAsks = () => front('find((tab) => tab.textContent.includes("Asks"))');
+  await showAsks();
+  await sleep(500);
+  const press = async (type) =>
+    main(
+      (_, at, type, { x, y }, scale) => {
+        const page = globalThis.pageAt(at);
+        return page.debugger.sendCommand("Input.dispatchMouseEvent", { type, x: x * scale, y: y * scale, button: "left", buttons: 1, clickCount: 1 });
+      },
+      at,
+      type,
+      places.size,
+      VIEW.scale / (await inFeresa(main, "devicePixelRatio")),
+    );
+  await press("mousePressed");
+  await until("a list that is open to be seen as one", 5_000, isOpen);
+  await press("mouseReleased");
+  await here("document.getElementById('size').blur()");
+  await until("that list to close", 5_000, async () => !(await isOpen()));
+
+  await tap("size");
+  const list = await asked("the list");
+  same("the list", list.what, {
+    kind: "list",
+    title: "Size",
+    options: [
+      { text: "Small", chosen: false, disabled: false },
+      { text: "Large", group: "Big", chosen: false, disabled: false },
+      { text: "Huge", group: "Big", chosen: false, disabled: true },
+    ],
+  });
+  if (await isOpen()) fail("the list is open on the PC too");
+  await answer({ reply: "pick", at: 1 }, list.id);
+  await heard("size Large true");
+  await tap("size");
+  const again = await asked("the list again");
+  same("what is chosen now", again.what.options.map(({ chosen }) => chosen), [false, true, false]);
+  await answer({ reply: "no" }, again.id);
+  same("the list that was put away", await here("size.value + heard.length"), "Large0");
+  for (const [frame, second] of [["own", "own Two"], ["away", "away Blue"]]) {
+    await tap(frame);
+    await answer({ reply: "pick", at: 1 }, (await asked(`the list in the frame ${frame}`)).id);
+    await heard(second);
+  }
+  await tap("size");
+  const kept = await asked("the list a new look is to keep");
+  phone.told.length = 0;
+  await look(page, 500);
+  await until("the page's new height", 5_000, async () => (await here("innerHeight")) === 500);
+  await until("the same list on a new look", 5_000, async () => phone.told.length > 0 && tab().ask?.id === kept.id);
+  await answer({ reply: "pick", at: 0 }, kept.id);
+  await heard("size Small true");
+  await look(page);
+  await until("the page's own height", 5_000, async () => (await here("innerHeight")) === VIEW.height);
+  await here("size.onmousedown = () => { for (const until = Date.now() + 700; Date.now() < until; ); }; 0");
+  await tap("size");
+  await answer({ reply: "no" }, (await asked("the list of a page that is busy")).id);
+  await here("size.onmousedown = null; 0");
+  // Its answer comes too late to end the listener.
+  await use({ act: "tap", ...places.busy });
+  await heard("busy");
+  await sleep(1_000);
+  await press("mousePressed");
+  await until("a list to open on the PC after a tap that kept the page busy", 5_000, isOpen);
+  await press("mouseReleased");
+  await here("size.blur()");
+  await until("that list to close again", 5_000, async () => !(await isOpen()));
+  await use({ act: "scroll", ...places.away, dx: 0, dy: -60 });
+  await heard("scrolled");
+  await use({ act: "scroll", ...places.away, dx: 0, dy: -600 });
+  await sleep(500);
+  await use({ act: "scroll", ...places.away, dx: 0, dy: -60 });
+  await until("the page to scroll on where its frame ends", 5_000, async () => Math.abs((await here("scrollY")) - 60) <= 2);
+  await here("scrollTo(0, 0)");
+  says("lists, in frames too, open on the phone alone, and what is picked lands");
+
+  await tap("alert");
+  const alert = await asked("the alert");
+  same("the alert", alert.what, { kind: "words", title: `127.0.0.1:${port} says`, text: "Hello", yes: "OK" });
+  if (!(await inFeresa(main, "document.querySelector('.page-box-over') !== null"))) fail("the alert does not show on the PC");
+  await answer({ reply: "yes" }, alert.id);
+  await heard("alerted");
+  if (await inFeresa(main, "document.querySelector('.page-box-over') !== null")) fail("the alert still shows on the PC");
+  for (const [reply, wanted] of [["yes", "confirmed true"], ["no", "confirmed false"]]) {
+    await tap("confirm");
+    await answer({ reply }, (await asked("the question")).id);
+    await heard(wanted);
+  }
+  await tap("prompt");
+  const prompt = await asked("the prompt");
+  same("the prompt", [prompt.what.value, prompt.what.no], ["Ann", "Cancel"]);
+  await answer({ reply: "text", text: "Zoë" }, prompt.id);
+  await heard("prompted Zoë");
+  await tap("alert");
+  await asked("an alert that is there when the phone looks again");
+  phone.told.length = 0;
+  await look(page);
+  await until("the alert to be told to a new look", 5_000, async () => phone.told.length > 0 && tab().ask !== undefined);
+  await answer({ reply: "yes" }, tab().ask.id);
+  await heard("alerted");
+  says("an alert, a question and a prompt are answered from the phone, and no tap waits for them");
+
+  await tap("choose");
+  const files = await asked("the file picker");
+  same("the file picker", files.what, { kind: "files", several: true, accepts: [".txt", "image/*"] });
+  const sent = [["one.txt", "first"], ["two.txt", "second"]].map(([name, text]) => ({ file_id: randomUUID(), name, text }));
+  for (const { text, ...file } of sent) await phone.ask("page_file_part", { ...file, at: 0, data: Buffer.from(text).toString("base64") });
+  await answer({ reply: "files", files: sent.map(({ file_id }) => file_id) }, files.id);
+  await heard("files one.txt=first,two.txt=second");
+  await tap("choose");
+  await answer({ reply: "no" }, (await asked("the file picker again")).id);
+  same("the files after none was picked", await here("file.files.length"), 2);
+  await tap("sure");
+  const sure = await asked("the question before the files");
+  await sleep(1_500);
+  await use({ act: "answer", ask: sure.id, reply: { reply: "yes" } });
+  await until("the file picker after a question", 5_000, async () => tab().ask?.what.kind === "files");
+  await answer({ reply: "no" }, tab().ask.id);
+  says("files of the phone reach the page, also after a question");
+
+  for (const [where, go] of Object.entries({
+    "behind the chat": () => front("at(0)"),
+    "in front": showAsks,
+    "in front, then minimised": async () => {},
+    minimised: () => inWindow(main, "window.minimize()"),
+  })) {
+    await go();
+    await sleep(500);
+    phone.pictures.length = 0;
+    await tap("sign");
+    const popup = await until(`the sign-in window ${where}`, 10_000, async () => {
+      const { shown } = phone.told.at(-1);
+      return shown !== page && shown;
+    });
+    await look(popup);
+    const there = (script) => inPage(main, `127.0.0.1:${port}/signin`, script);
+    await until(`the sign-in at the phone's size ${where}`, 10_000, async () => (await there("innerWidth + 'x' + innerHeight")) === `${VIEW.width}x${VIEW.height}`).catch(async () => fail(`${where} the sign-in is ${await there("innerWidth + 'x' + innerHeight")}`));
+    const pictured = () => until(`a picture of the sign-in ${where}`, 5_000, async () => phone.pictures.findLast(({ page_id }) => page_id === popup));
+    await pictured();
+    if (where === "in front") {
+      await look(page);
+      await until("the sign-in to have its own size again", 5_000, async () => (await there("innerWidth")) !== VIEW.width);
+      await sleep(1_000);
+      same("the windows once the phone looks elsewhere", await main((electron) => electron.BrowserWindow.getAllWindows().length), 1);
+      await look(popup);
+      await until("the sign-in at the phone's size again", 5_000, async () => (await there("innerWidth")) === VIEW.width);
+    }
+    if (where.includes("then")) await inWindow(main, "window.minimize()");
+    await sleep(1_500);
+    const picture = await pictured();
+    writeFileSync(join(target, `phone-popup ${where}.jpg`), Buffer.from(picture.data, "base64"));
+    const seen = await main((electron, data) => {
+      const image = electron.nativeImage.createFromBuffer(Buffer.from(data, "base64"));
+      const { width, height } = image.getSize();
+      const bits = image.toBitmap();
+      const colour = (x, y) => [...bits.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)].reverse();
+      return { width, height, edges: [colour(2, 2), colour(width - 3, height >> 1), colour(width >> 1, height - 3)] };
+    }, picture.data);
+    if (seen.edges.some((colour) => colour.some((part, at) => Math.abs(part - [32, 96, 192][at]) > 12))) fail(`${where} the sign-in's picture is ${JSON.stringify(seen)}`);
+    if (Math.abs(seen.height / seen.width - VIEW.height / VIEW.width) > 0.02 || seen.width < VIEW.width * (where === "in front" ? 1 : VIEW.scale) - 4) fail(`${where} the sign-in's picture is ${seen.width}x${seen.height}`);
+    const spot = async (id) => JSON.parse(await there(`(({ x, y, width, height }) => JSON.stringify({ x: x + width / 2, y: y + height / 2 }))(document.getElementById('${id}').getBoundingClientRect())`));
+    const [user, done] = [await spot("user"), await spot("done")];
+    await use({ act: "tap", ...user }, popup);
+    await use({ act: "type", text: "ann" }, popup);
+    await until(`what is typed into the sign-in ${where}`, 5_000, async () => (await there("user.value")) === "ann");
+    await use({ act: "tap", ...done }, popup);
+    await until(`the phone to be back at the page ${where}`, 10_000, async () => phone.told.at(-1).shown === page);
+    await look(page);
+    await heard("signed in ann");
+    says(`a sign-in window ${where}: ${seen.width} x ${seen.height} pixels, used from the phone, and back at its page once it closes`);
+  }
+  await inWindow(main, "window.restore(); window.showInactive()");
+  await use({ act: "close" });
+  await phone.ask("look", {});
+}
+
 /** The interface's process ends while the phone looks, and then the core. */
-async function ends(app, main, phone, page, thread, port, says) {
+async function ends({ app, main, phone, page, thread, port, says }) {
   const size = () => inPage(main, `:${port}`, "JSON.stringify([innerWidth, innerHeight, devicePixelRatio])");
   const isPhones = async () => (await size().catch(() => "")) === JSON.stringify([VIEW.width, VIEW.height, VIEW.scale]);
   await inWindow(main, "window.showInactive()");

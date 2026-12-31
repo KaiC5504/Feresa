@@ -257,8 +257,58 @@ pub struct LookedPage {
     /// What can be typed into, once it has the focus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<PageFieldKind>,
+    /// What the browser asks outside of the page's picture, only in the page that is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<LookedAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<String>,
+}
+
+/// `id` names it in the answer; the next one has another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct LookedAsk {
+    pub id: String,
+    pub what: LookedAskKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(optional_fields)]
+pub enum LookedAskKind {
+    /// An alert or a question of the page. Without `no` there is only the one button.
+    Words {
+        title: String,
+        text: String,
+        yes: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no: Option<String>,
+        /// It has a field to write in, which holds this at first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
+    /// The site wants a user name and a password.
+    SignIn { title: String, text: String },
+    /// A drop-down list.
+    List {
+        title: String,
+        options: Vec<ListOption>,
+    },
+    Files {
+        several: bool,
+        /// Endings such as `.pdf` and types such as `image/*`; any file when empty.
+        accepts: Vec<String>,
+    },
+}
+
+/// Answered by its place in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct ListOption {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub chosen: bool,
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -324,6 +374,33 @@ pub enum OwnerDeed {
     Close {},
     TakeOver {},
     GiveBack {},
+    /// To the `LookedAsk` with this id.
+    Answer {
+        ask: String,
+        reply: OwnerReply,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub enum OwnerReply {
+    /// Put away without an answer.
+    No {},
+    Yes {},
+    Text {
+        text: String,
+    },
+    SignIn {
+        user: String,
+        password: String,
+    },
+    Pick {
+        at: u32,
+    },
+    /// Whole paths on this PC.
+    Files {
+        paths: Vec<String>,
+    },
 }
 
 /// Only for a page of this session. `page` is absent in `open` alone.

@@ -75,8 +75,8 @@ export class Pages {
   private readonly searches = new WeakMap<OpenPage, Search>();
   private readonly ads: Ads;
   readonly asking: Asking;
-  private readonly boxes: Boxes;
-  private readonly popups: Popups;
+  readonly boxes: Boxes;
+  readonly popups: Popups;
   readonly downloads: Downloads;
   readonly stores: Stores;
   private readonly carried: Carried;

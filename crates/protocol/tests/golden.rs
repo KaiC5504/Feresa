@@ -1295,6 +1295,18 @@ fn a_phones_look_at_the_browser() {
         "id": 8, "session_id": "s1", "deed": { "deed": "open", "url": "example.com" }
     }));
     assert_eq!(opens.page, None);
+    let picks: OwnerDeed = round_trip(&json!({
+        "deed": "answer", "ask": "list-1", "reply": { "reply": "pick", "at": 3 }
+    }));
+    let reply = OwnerReply::Pick { at: 3 };
+    assert!(matches!(picks, OwnerDeed::Answer { reply: is, .. } if is == reply));
+    let list: LookedAsk = round_trip(&json!({
+        "id": "list-1",
+        "what": { "kind": "list", "title": "Country", "options": [
+            { "text": "Malaysia", "group": "Asia", "chosen": true, "disabled": false }
+        ] }
+    }));
+    assert!(matches!(list.what, LookedAskKind::List { options, .. } if options[0].chosen));
 }
 
 #[test]

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { type HandlerDetails, View, type WebContents, WebContentsView, type WindowOpenHandlerResponse } from "electron";
-import type { Area, Rect } from "../../src/browser/shell";
+import { BrowserWindow, type HandlerDetails, screen as screens, View, type WebContents, WebContentsView, type WindowOpenHandlerResponse } from "electron";
+import type { Area, LiveDrawn, LiveView, Rect } from "../../src/browser/shell";
 import type { KeptPages } from "../kept";
+import type { Life } from "../life";
 import { guard, type Pages } from "../pages";
 import type { Shell } from "../shell";
 import type { OpenPage } from "./page";
@@ -10,7 +11,16 @@ import { rust } from "./native";
 /** Chromium tells of a script's own window just before it asks for one. */
 const TOLD_JUST_BEFORE = 1_000;
 
+/** Out of view a page takes in no new size, so one that a phone showed is drawn for this much longer. */
+const SIZES_BACK_WITHIN = 800;
+
 type Told = { url: string; userGesture: boolean; windowFeatures: string[]; at: number };
+/**
+ * `before` is its size out of view, and `ending` that the phone looks no more. Out of sight, as in a minimised window,
+ * Chromium draws nothing of a new view or a new size, but does so in a window that was never shown: its `stage`, up to
+ * the first picture.
+ */
+type Afar = { view: LiveView; before: Rect; life: Life; told: string; drawnAs(drawn: LiveDrawn): void; stage?: BrowserWindow; ending?: true };
 /** A page that was asked for and has no contents of its own yet. `from`: the page that led to it. */
 type Coming = { opener: OpenPage; url: string; from: Electron.Referrer | undefined };
 
@@ -23,6 +33,8 @@ export class Popups {
   private readonly views = new Map<OpenPage, { clip: View; view: WebContentsView }>();
   private readonly live: Set<string>;
   private front: { id: string; area: Area; free: Rect } | undefined;
+  /** Those a phone sees. */
+  private readonly afar = new Map<OpenPage, Afar>();
 
   constructor(
     private readonly shell: Shell,
@@ -133,7 +145,10 @@ export class Popups {
   takeAway(page: OpenPage) {
     const view = this.views.get(page);
     if (view === undefined) return;
+    const afar = this.afar.get(page);
+    if (afar !== undefined && this.shell.window?.isDestroyed() === false) this.leaveStage(page, afar);
     this.views.delete(page);
+    this.afar.delete(page);
     if (this.shell.window?.isDestroyed() === false) this.shell.window.contentView.removeChildView(view.clip);
   }
 
@@ -154,6 +169,83 @@ export class Popups {
     this.lay();
   }
 
+  /** Lays it out for a phone's picture, and says how it is drawn each time that changes. */
+  showAfar(page: OpenPage, view: LiveView, drawnAs: (drawn: LiveDrawn) => void) {
+    const kept = this.views.get(page);
+    if (kept === undefined) return;
+    const known = this.afar.get(page);
+    const { before, life, stage } = known ?? { before: kept.view.getBounds(), life: page.life.part() };
+    const one: Afar = { view, before, life, told: "", drawnAs, ...(stage && { stage }) };
+    this.afar.set(page, one);
+    if (known === undefined) {
+      this.toStage(one, kept.clip);
+      const heard = life.to(this.shell.window!);
+      for (const event of ["show", "hide", "minimize", "restore"]) heard.on(event as "show", () => this.lay());
+    }
+    this.lay();
+  }
+
+  /** A picture of it has come, in its size. */
+  hasDrawn(page: OpenPage) {
+    const one = this.afar.get(page);
+    if (one?.stage === undefined) return;
+    this.leaveStage(page, one);
+    this.lay();
+  }
+
+  private toStage(one: Afar, clip: View) {
+    const { x, y } = this.shell.window!.getBounds();
+    one.stage = new BrowserWindow({ x, y, show: false, focusable: false, skipTaskbar: true, frame: false });
+    one.stage.contentView.addChildView(clip);
+  }
+
+  private leaveStage(page: OpenPage, one: Afar) {
+    const kept = this.views.get(page);
+    if (one.stage === undefined) return;
+    if (kept !== undefined) this.shell.window?.contentView.addChildView(kept.clip);
+    one.stage.destroy();
+    one.stage = undefined;
+  }
+
+  endAfar(page: OpenPage) {
+    const one = this.afar.get(page);
+    if (one === undefined || one.ending) return;
+    one.ending = true;
+    this.leaveStage(page, one);
+    this.lay();
+    page.life.after(SIZES_BACK_WITHIN, () => {
+      if (this.afar.get(page) !== one) return;
+      this.afar.delete(page);
+      one.life.end();
+      this.lay();
+    });
+  }
+
+  /** The phone's shape in the middle of the area, and in the window's own measure as large as the picture is at the most. */
+  private layAfar(one: Afar, { clip, view }: { clip: View; view: WebContentsView }, front: { area: Rect; free: Rect; radius: number } | undefined) {
+    const window = this.shell.window!;
+    const { scaleFactor } = screens.getDisplayMatching(window.getBounds());
+    const whole = one.view.scale / scaleFactor;
+    const scale = front === undefined ? whole : Math.min(whole, front.area.width / one.view.width, front.area.height / one.view.height);
+    const [width, height] = [Math.round(one.view.width * scale), Math.round(one.view.height * scale)];
+    const drawn: LiveDrawn = { scale: width / one.view.width, shrinks: 1, pixels: (width / one.view.width) * scaleFactor };
+    const told = JSON.stringify(drawn);
+    const isNew = told !== one.told;
+    one.told = told;
+    if (isNew && front === undefined && one.stage === undefined) this.toStage(one, clip);
+    if (front === undefined) {
+      clip.setBounds({ x: one.stage ? 0 : window.getContentBounds().width + 10, y: 0, width, height });
+      view.setBounds({ x: 0, y: 0, width, height });
+      view.setBorderRadius(0);
+    } else {
+      const { area, free } = front;
+      clip.setBounds(free);
+      view.setBounds({ x: Math.round(area.x + (area.width - width) / 2) - free.x, y: Math.round(area.y + (area.height - height) / 2) - free.y, width, height });
+      view.setBorderRadius(front.radius);
+    }
+    if (isNew) one.drawnAs(drawn);
+  }
+
   private lay() {
     const { window } = this.shell;
     if (window === undefined || window.isDestroyed()) return;
@@ -166,18 +258,26 @@ export class Popups {
     });
     for (const [page, { clip, view }] of this.views) {
       const isFront = page.id === this.front?.id;
-      if (isFront) {
-        const area = scaled(this.front!.area);
-        const free = scaled(this.front!.free);
+      const afar = this.afar.get(page);
+      const area = isFront ? scaled(this.front!.area) : undefined;
+      const free = isFront ? scaled(this.front!.free) : undefined;
+      if (afar !== undefined && !afar.ending) {
+        const radius = Math.round((this.front?.area.radius ?? 0) * scale);
+        this.layAfar(afar, { clip, view }, afar.stage === undefined && this.shell.isSeen && area && free ? { area, free, radius } : undefined);
+      } else if (area && free) {
         clip.setBounds(free);
         view.setBounds({ ...area, x: area.x - free.x, y: area.y - free.y });
         view.setBorderRadius(Math.round(this.front!.area.radius * scale));
+      } else if (afar !== undefined) {
+        const { width, height } = afar.before;
+        clip.setBounds({ x: window.getContentBounds().width + 10, y: 0, width, height });
+        view.setBounds({ x: 0, y: 0, width, height });
       } else if (this.live.has(page.id)) {
         const { width, height } = window.getContentBounds();
         clip.setBounds({ x: width + 10, y: 0, width, height });
         view.setBounds({ x: 0, y: 0, width, height });
       }
-      clip.setVisible(isFront || this.live.has(page.id));
+      clip.setVisible(isFront || afar !== undefined || this.live.has(page.id));
     }
   }
 }

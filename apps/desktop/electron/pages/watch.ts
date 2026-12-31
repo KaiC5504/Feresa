@@ -163,7 +163,7 @@ export async function ourWorld(cdp: Cdp, session: string | undefined, frameId: s
   return executionContextId;
 }
 
-async function runIn<T>(cdp: Cdp, session: string | undefined, frameId: string, expression: string): Promise<T | undefined> {
+export async function runIn<T>(cdp: Cdp, session: string | undefined, frameId: string, expression: string): Promise<T | undefined> {
   const contextId = await ourWorld(cdp, session, frameId);
   const { result } = await cdp.send<{ result?: { value?: T } }>("Runtime.evaluate", { expression, contextId, returnByValue: true, awaitPromise: true }, session);
   return result?.value;

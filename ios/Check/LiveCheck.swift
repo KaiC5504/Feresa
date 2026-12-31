@@ -219,6 +219,102 @@ final class LiveCheck: XCTestCase {
     }
 
     @MainActor
+    func testWhatAPageAsksIsAnswered() throws {
+        for (kind, press, answer) in [("alert", "OK", "yes"), ("confirm", "Cancel", "no"), ("list", "1 hour", "pick 2")] {
+            launch("taken", ["-Ask", kind])
+            let button = app.buttons[press].firstMatch
+            XCTAssert(button.waitForExistence(timeout: 20), "nothing came up for \(kind)")
+            sleep(1)
+            try keep("ask-\(kind)")
+            button.tap()
+            waits("the answer to \(kind) did not arrive") { acts.last == "answer ask-1 \(answer)" }
+            waits("it did not go") { !button.exists }
+            sleep(1)
+            XCTAssertEqual(acts.filter { $0.hasPrefix("answer") }.count, 1, "\(kind) was answered twice")
+            XCTAssertEqual(acts.filter { $0.hasPrefix("look") }.count, 1, "the page was left for \(kind)")
+        }
+    }
+
+    @MainActor
+    func testAPickCanBringAQuestion() throws {
+        launch("taken", ["-Ask", "sure"])
+        let hour = app.buttons["1 hour"].firstMatch
+        XCTAssert(hour.waitForExistence(timeout: 20), "no list")
+        sleep(1)
+        hour.tap()
+        XCTAssert(app.staticTexts["Are you sure?"].waitForExistence(timeout: 10), "the question did not come after the list")
+        sleep(1)
+        try keep("ask-sure")
+        app.buttons["OK"].tap()
+        waits("the answer did not arrive") { acts.last == "answer ask-2 yes" }
+        waits("the question did not go") { !app.staticTexts["Are you sure?"].exists }
+    }
+
+    @MainActor
+    func testWhatAPageAsksCanBeWritten() throws {
+        launch("taken", ["-Ask", "prompt"])
+        let name = app.textFields["A name for this upload"]
+        XCTAssert(name.waitForExistence(timeout: 20), "no field")
+        XCTAssertEqual(name.value as? String, "Harbor", "it does not hold what the page put there")
+        waits("the keyboard did not come up") { app.keyboards.count > 0 }
+        app.typeText(" two")
+        try keep("ask-prompt")
+        app.buttons["OK"].tap()
+        waits("the text did not arrive") { acts.last == "answer ask-1 text Harbor two" }
+
+        launch("taken", ["-Ask", "signin"])
+        XCTAssert(app.secureTextFields["Password"].waitForExistence(timeout: 20), "no field for the password")
+        app.textFields["User name"].tap()
+        app.typeText("mia")
+        app.secureTextFields["Password"].tap()
+        app.typeText("open sesame")
+        try keep("ask-signin")
+        app.buttons["Sign in"].tap()
+        waits("the sign-in did not arrive") { acts.last == "answer ask-1 sign in mia open sesame" }
+    }
+
+    @MainActor
+    func testALongListIsSearchedAndASheetPutAwaySaysNo() throws {
+        launch("taken", ["-Ask", "long"])
+        let search = app.textFields["Search"]
+        XCTAssert(search.waitForExistence(timeout: 20), "no search in a long list")
+        let chosen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " 51")).firstMatch
+        waits("it does not open at what is chosen") { chosen.exists && chosen.isHittable }
+        try keep("ask-long")
+        search.tap()
+        app.typeText(" 77")
+        let found = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " 77")).firstMatch
+        waits("the search found nothing") { found.exists && found.isHittable && !chosen.exists }
+        try keep("ask-long-search")
+        sleep(1)
+        XCTAssertEqual(acts.filter { $0.hasPrefix("look") }.count, 1, "the page was laid out anew for the keyboard")
+        found.tap()
+        waits("the pick did not arrive") { acts.last == "answer ask-1 pick 76" }
+
+        launch("taken", ["-Ask", "files"])
+        XCTAssert(app.buttons["Photos"].waitForExistence(timeout: 20), "no way to the photos")
+        XCTAssert(app.buttons["Files"].exists, "no way to the files")
+        sleep(1)
+        try keep("ask-files")
+        let top = app.staticTexts["Choose files"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 500)))
+        waits("putting it away was not told") { acts.last == "answer ask-1 no" }
+    }
+
+    @MainActor
+    func testPhotosGoToThePage() throws {
+        launch("taken", ["-Ask", "files"])
+        XCTAssert(app.buttons["Photos"].waitForExistence(timeout: 20), "no way to the photos")
+        app.buttons["Photos"].tap()
+        let photo = app.scrollViews.images.matching(NSPredicate(format: "label BEGINSWITH %@", "Photo")).firstMatch
+        XCTAssert(photo.waitForExistence(timeout: 20), "the photos did not open")
+        photo.tap()
+        app.buttons["Add"].firstMatch.tap()
+        waits("the photo did not arrive", for: 20) { acts.last == "answer ask-1 files file-1" }
+        XCTAssert(acts.contains { $0.hasPrefix("file ") }, "no file went over: \(acts)")
+    }
+
+    @MainActor
     func testAPageTheTerminalServesOpens() throws {
         launch("terminal")
         XCTAssert(app.buttons["Open page"].waitForExistence(timeout: 20), "no way to the page")

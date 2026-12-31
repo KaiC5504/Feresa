@@ -3,20 +3,21 @@
 use std::sync::Arc;
 
 use feresa_phone_protocol::{
-    Event, Look, PageAct, PageField, PageKey, PagePoint, PageTab, Reply, Request, WebPages,
+    Event, Look, PageAct, PageAsk, PageAskKind, PageField, PageKey, PageOption, PagePoint,
+    PageReply, PageTab, Reply, Request, WebPages,
 };
 use feresa_protocol::{
-    BrowserLookedParams, BrowserPictureParams, LookedPage, OwnerDeed, OwnerKey, PageFieldKind,
-    PageLook, SessionId, ThreadId,
+    BrowserLookedParams, BrowserPictureParams, LookedAsk, LookedAskKind, LookedPage, OwnerDeed,
+    OwnerKey, OwnerReply, PageFieldKind, PageLook, RpcError, SessionId, ThreadId,
 };
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, ready};
 use tokio::sync::{mpsc, watch};
 
 use super::answers::refused;
+use super::page_files;
 use crate::Core;
 use crate::browser_use::{self, Looked};
-use crate::events::Conn;
 
 /// Of the phone's screen, whatever it says of itself.
 const SIDES: std::ops::RangeInclusive<u32> = 100..=2000;
@@ -173,12 +174,59 @@ fn tab_of(page: LookedPage) -> PageTab {
             PageFieldKind::Url => PageField::Url,
             PageFieldKind::Search => PageField::Search,
         }),
+        ask: page.ask.map(ask_of),
         trouble: page.trouble,
     }
 }
 
-fn deed_of(act: PageAct) -> OwnerDeed {
-    match act {
+fn ask_of(LookedAsk { id, what }: LookedAsk) -> PageAsk {
+    let what = match what {
+        LookedAskKind::Words {
+            title,
+            text,
+            yes,
+            no,
+            value,
+        } => PageAskKind::Words {
+            title,
+            text,
+            yes,
+            no,
+            value,
+        },
+        LookedAskKind::SignIn { title, text } => PageAskKind::SignIn { title, text },
+        LookedAskKind::List { title, options } => PageAskKind::List {
+            title,
+            options: options
+                .into_iter()
+                .map(|option| PageOption {
+                    text: option.text,
+                    group: option.group,
+                    chosen: option.chosen,
+                    disabled: option.disabled,
+                })
+                .collect(),
+        },
+        LookedAskKind::Files { several, accepts } => PageAskKind::Files { several, accepts },
+    };
+    PageAsk { id, what }
+}
+
+fn reply_of(core: &Core, phone: &str, reply: PageReply) -> Result<OwnerReply, RpcError> {
+    Ok(match reply {
+        PageReply::No {} => OwnerReply::No {},
+        PageReply::Yes {} => OwnerReply::Yes {},
+        PageReply::Text { text } => OwnerReply::Text { text },
+        PageReply::SignIn { user, password } => OwnerReply::SignIn { user, password },
+        PageReply::Pick { at } => OwnerReply::Pick { at },
+        PageReply::Files { files } => OwnerReply::Files {
+            paths: page_files::paths(core, phone, &files)?,
+        },
+    })
+}
+
+fn deed_of(core: &Core, phone: &str, act: PageAct) -> Result<OwnerDeed, RpcError> {
+    Ok(match act {
         PageAct::Tap { x, y } => OwnerDeed::Tap { x, y },
         PageAct::Scroll { x, y, dx, dy } => OwnerDeed::Scroll { x, y, dx, dy },
         PageAct::Type { text } => OwnerDeed::Type { text },
@@ -197,14 +245,18 @@ fn deed_of(act: PageAct) -> OwnerDeed {
         PageAct::Close {} => OwnerDeed::Close {},
         PageAct::TakeOver {} => OwnerDeed::TakeOver {},
         PageAct::GiveBack {} => OwnerDeed::GiveBack {},
-    }
+        PageAct::Answer { ask, reply } => OwnerDeed::Answer {
+            ask,
+            reply: reply_of(core, phone, reply)?,
+        },
+    })
 }
 
 /// Does what the phone asks of a page, in the order it is asked; a request that is not about pages
 /// comes back.
 pub(super) fn ask(
     core: &Arc<Core>,
-    _conn: &Conn,
+    phone: &str,
     request: Request,
 ) -> Result<BoxFuture<'static, Reply>, Request> {
     let (thread_id, page, deed) = match request {
@@ -213,7 +265,23 @@ pub(super) fn ask(
             thread_id,
             page_id,
             act,
-        } => (thread_id, Some(page_id), deed_of(act)),
+        } => match deed_of(core, phone, *act) {
+            Ok(deed) => (thread_id, Some(page_id), deed),
+            Err(err) => return Ok(ready(refused(err)).boxed()),
+        },
+        Request::PageFilePart {
+            file_id,
+            name,
+            at,
+            data,
+        } => {
+            let (core, phone) = (core.clone(), phone.to_owned());
+            let taking = async move {
+                let taken = page_files::take_part(&core, &phone, file_id, name, at, data).await;
+                taken.map_or_else(refused, |()| Reply::Done {})
+            };
+            return Ok(taking.boxed());
+        }
         other => return Err(other),
     };
     let opens = page.is_none();

@@ -457,7 +457,7 @@ impl Talk {
                 });
                 let asked = asked
                     .or_else(|other| terminals::ask(&self.core, conn, other))
-                    .or_else(|other| web::ask(&self.core, conn, other));
+                    .or_else(|other| web::ask(&self.core, &self.phone, other));
                 match asked {
                     Ok(done) => self.work(id, done),
                     Err(other) => {
@@ -935,6 +935,7 @@ fn is_brief(request: &Request) -> bool {
         Request::UsePage {
             thread_id, page_id, ..
         } => are_short([thread_id, page_id]),
+        Request::PageFilePart { file_id, name, .. } => are_short([file_id, name]),
         Request::PictureSeen { page_id, .. } => are_short([page_id]),
         Request::WatchHome {}
         | Request::WatchFiles {}

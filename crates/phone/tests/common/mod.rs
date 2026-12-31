@@ -67,6 +67,8 @@ pub struct Said {
     pub on_answer: OnAnswer,
     /// The parts of pictures that came over the connection there is.
     pub parts: HashMap<String, Vec<u8>>,
+    /// Each with its name.
+    pub page_files: HashMap<String, (String, Vec<u8>)>,
     /// Each message once, by its id, with its pictures.
     pub messages: Vec<(String, String, Vec<Vec<u8>>)>,
     pub on_send: OnAnswer,
@@ -118,6 +120,7 @@ impl Pc {
             decided: 0,
             on_answer: OnAnswer::Confirm,
             parts: HashMap::new(),
+            page_files: HashMap::new(),
             messages: Vec::new(),
             on_send: OnAnswer::Confirm,
             starts: Vec::new(),
@@ -369,6 +372,17 @@ impl Pc {
                 }
                 assert_eq!(picture.len() as u64, at, "a part is missing");
                 picture.extend(BASE64.decode(data).unwrap());
+                Reply::Done {}
+            }
+            Request::PageFilePart {
+                file_id,
+                name,
+                at,
+                data,
+            } => {
+                let (_, file) = said.page_files.entry(file_id).or_insert((name, Vec::new()));
+                assert_eq!(file.len() as u64, at, "a part is missing");
+                file.extend(BASE64.decode(data).unwrap());
                 Reply::Done {}
             }
             Request::Log { .. } if !said.takes_log => failed(Failure::Unsupported),
