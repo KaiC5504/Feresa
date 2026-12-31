@@ -10,7 +10,7 @@ use feresa_protocol::{FileChange, GithubRepo, SessionId};
 use tokio::time::{Instant, timeout_at};
 
 use super::risky::is_invisible;
-use super::{commits, repo_key, risky};
+use super::{commits, merged, repo_key, risky};
 use crate::commands::Shell;
 use crate::guard::{self, By, Code, Named, Runs, Taken, github_repo, repo_at};
 use crate::store::outside::{self as store, Coming, How, Printed, Pull, Whose};
@@ -589,11 +589,13 @@ fn has_head(pull: &Pull, head: &str) -> bool {
     !head.is_empty() && pull.head.split(' ').any(|it| it == head)
 }
 
-/// Whether the session is known to have this code, or a newer state of it.
+/// Whether the session is known to have this code, or a newer state of it that the owner let run.
+/// Without their OK each state counts by itself, as only the newest may be what is merged later.
 async fn is_covered(folder: &Path, had: &[Pull], pull: &Pull) -> bool {
     let its = had.iter().find(|it| it.here && is_same(it, pull));
     match its {
-        Some(it) => stands_on(folder, it, pull).await,
+        Some(it) if it.allowed => stands_on(folder, it, pull).await,
+        Some(it) => pull.head.split(' ').all(|head| has_head(it, head)),
         None => false,
     }
 }
@@ -650,10 +652,10 @@ async fn take(
     let mut had = had.await?.into_iter();
     let had = had.find(|it| it.here && !it.head.is_empty() && is_same(it, &pull));
     if let Some(had) = had {
-        if !pull.allowed && stands_on(folder, &had, &pull).await {
+        if !pull.allowed && is_covered(folder, std::slice::from_ref(&had), &pull).await {
             return Ok(());
         }
-        if !stands_on(folder, &pull, &had).await {
+        if !(pull.allowed || had.allowed) || !stands_on(folder, &pull, &had).await {
             pull.allowed &= had.allowed;
             join(&mut pull, had);
         }
@@ -883,8 +885,10 @@ async fn has_made(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result<
     others.dedup();
     others.retain(|folder| *folder != path_key(&ask.cwd));
     let others = others.into_iter().map(PathBuf::from);
+    let home = home(core, id).await?;
+    let until = Instant::now() + LOOK_AROUND;
     for folder in std::iter::once(ask.cwd.clone()).chain(others) {
-        for (pull, commit) in commits::made_of(core, &folder, &came).await? {
+        for (pull, commit) in commits::made_of(core, &home, &folder, &came, until).await? {
             let (session, pull) = (id.clone(), pull.clone());
             let keep = move |db: &mut rusqlite::Connection| {
                 let tx = db.transaction()?;
@@ -959,15 +963,22 @@ async fn settle(
     Ok(())
 }
 
+/// The session's own folder, whose default branch tells what the project took in.
+async fn home(core: &Core, id: &SessionId) -> anyhow::Result<PathBuf> {
+    let session = core.session(id).await;
+    let session = session.map_err(|err| anyhow::anyhow!(err.message))?;
+    Ok(PathBuf::from(session.workdir))
+}
+
 /// The code of others in the session that the owner has not let run, by what is in its folders now.
-/// What is about to come with the command `call` is left out.
+/// What is about to come with the command `call` is left out, and so is what the project merged.
 async fn waiting_in(
     core: &Core,
     id: &SessionId,
     folders: &[PathBuf],
     call: Option<&str>,
+    until: Instant,
 ) -> anyhow::Result<Vec<Pull>> {
-    let until = Instant::now() + LOOK_AROUND;
     settle(core, id, None, call).await?;
     let session = id.clone();
     let had = core.store.call(move |db| store::came(db, &session));
@@ -998,7 +1009,17 @@ async fn waiting_in(
     let waiting = core.store.call(move |db| store::waiting_code(db, &session));
     let mut waiting = waiting.await?;
     waiting.extend(unsure);
-    Ok(waiting)
+    if waiting.is_empty() {
+        return Ok(waiting);
+    }
+    let home = home(core, id).await?;
+    let mut left = Vec::new();
+    for pull in waiting {
+        if !merged::is_merged(core, &home, &pull, until).await? {
+            left.push(pull);
+        }
+    }
+    Ok(left)
 }
 
 /// GitHub could not say before whose pull request this is.
@@ -1136,7 +1157,8 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, ask: &HookAsk) -> Option<
 async fn would_run(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result<Vec<Pull>> {
     let call = call_of(ask);
     let folders = [ask.cwd.clone()];
-    let mut code = waiting_in(core, id, &folders, Some(call)).await?;
+    let until = Instant::now() + LOOK_AROUND;
+    let mut code = waiting_in(core, id, &folders, Some(call), until).await?;
     let session = id.clone();
     let known = core
         .store
@@ -1147,7 +1169,12 @@ async fn would_run(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result
         let its = had.iter().find(|it| is_same(it, &pull));
         let is_allowed =
             its.is_some_and(|it| it.allowed && pull.head.split(' ').all(|head| has_head(it, head)));
-        if !is_allowed {
+        // What a fetch brings is known only by its end.
+        let is_named = matches!(one.how, How::Named { .. });
+        let is_projects = !is_allowed
+            && is_named
+            && merged::is_merged(core, &home(core, id).await?, &pull, until).await?;
+        if !is_allowed && !is_projects {
             code.push(pull);
         }
     }
@@ -1176,11 +1203,8 @@ pub(crate) fn changes_agents_in(code: &[Pull]) -> bool {
 
 /// The code in the session that the owner has not let run; `None` when that is not known.
 pub(crate) async fn waiting(core: &Core, id: &SessionId) -> Option<Vec<Pull>> {
-    let waiting = async {
-        let session = core.session(id).await;
-        let session = session.map_err(|err| anyhow::anyhow!(err.message))?;
-        waiting_in(core, id, &[PathBuf::from(session.workdir)], None).await
-    };
+    let until = Instant::now() + LOOK_AROUND;
+    let waiting = async { waiting_in(core, id, &[home(core, id).await?], None, until).await };
     let waiting = waiting.await;
     if let Err(err) = &waiting {
         tracing::error!(session = %id.0, "whose code a session has is not known: {err:#}");

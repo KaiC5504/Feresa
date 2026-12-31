@@ -73,6 +73,8 @@ pub(super) const PULL_SIZE: &str = include_str!("queries/pull_size.graphql");
 
 pub(super) const HEAD: &str = include_str!("queries/head.graphql");
 
+pub(super) const MERGED: &str = include_str!("queries/merged.graphql");
+
 pub(super) const PREVIEW: &str = include_str!("queries/preview.graphql");
 
 pub(super) const BRANCH_PULLS: &str = include_str!("queries/branch_pulls.graphql");

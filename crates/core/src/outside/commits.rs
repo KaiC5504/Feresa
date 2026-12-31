@@ -9,6 +9,7 @@ use feresa_protocol::{GithubRepo, RpcError};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use tokio::time::{Instant, timeout_at};
 
+use super::merged;
 use crate::github::{self, Push};
 use crate::guard;
 use crate::store::outside::{self as store, Known, Pull, Whose};
@@ -42,7 +43,7 @@ pub(super) async fn is_in(folder: &Path, commit: &str, of: &str) -> bool {
 }
 
 /// The branch whose code is the project's own.
-async fn base(folder: &Path) -> anyhow::Result<Option<String>> {
+pub(super) async fn base(folder: &Path) -> anyhow::Result<Option<String>> {
     if let Some(head) = worktrees::origin_head(folder).await?
         && let Some(id) = commit(folder, &format!("{REMOTES}{head}")).await?
     {
@@ -827,11 +828,14 @@ fn down_from<'a>(commits: &'a [Commit], id: &'a str) -> Vec<&'a Commit> {
 /// The commits made in this folder that have some of the code of others without standing on the
 /// commits it came with, as after a squash, each with that code, and those that are the same as one
 /// of these but for what they stand on. What is made before the code came (`came`, in seconds) has
-/// none of it.
+/// none of it, and work on what a merged pull request put on the default branch of the project in
+/// `home` is the owner's too.
 pub(super) async fn made_of<'a>(
     core: &Core,
+    home: &Path,
     folder: &Path,
     came: &'a [(Pull, i64)],
+    until: Instant,
 ) -> anyhow::Result<Vec<(&'a Pull, Known)>> {
     let mut found: Vec<(&Pull, Known)> = Vec::new();
     let first = came.iter().map(|(_, at)| *at).min();
@@ -874,6 +878,8 @@ pub(super) async fn made_of<'a>(
         let ids = its.iter().chain(new.iter().copied());
         let ids: Vec<&str> = ids.map(|it| it.id.as_str()).collect();
         let changes = changes(folder, &ids).await?;
+        // GitHub is asked only once a commit here has some of the code.
+        let mut merge = None;
         for one in &new {
             let is_after = made.iter().any(|it| it.tip == one.id && it.at >= *since);
             let is_told = pull.head.split(' ').any(|head| head == one.id);
@@ -893,12 +899,31 @@ pub(super) async fn made_of<'a>(
                     .iter()
                     .any(|b| b.id == it.id || b.written == it.written)
             };
-            let mut left = its.iter().filter(|it| !is_below(it));
-            let has_some = left.any(|it| {
-                let both = changes.get(&it.id).zip(changes.get(&one.id));
-                both.is_some_and(|(a, b)| !a.is_disjoint(b))
-            });
-            if has_some {
+            let left = its.iter().filter(|it| !is_below(it));
+            let mut shared: Vec<(&String, HashSet<&String>)> = left
+                .filter_map(|it| {
+                    let (a, b) = changes.get(&it.id).zip(changes.get(&one.id))?;
+                    Some((&it.id, a.intersection(b).collect()))
+                })
+                .collect();
+            shared.retain(|(_, both)| !both.is_empty());
+            if !shared.is_empty() && merge.is_none() {
+                let found = merged::merge_of(core, home, pull, until).await?;
+                merge = Some(match found {
+                    Some(it) => Some((merged::contents(home, &it.commit).await?, it)),
+                    None => None,
+                });
+            }
+            if !shared.is_empty()
+                && let Some(Some((there, merge))) = &merge
+                && is_in(folder, &merge.commit, &one.id).await
+            {
+                let is_projects = |(id, both): &(&String, HashSet<&String>)| {
+                    merge.commits.contains(id) && both.iter().all(|it| there.contains(*it))
+                };
+                shared.retain(|it| !is_projects(it));
+            }
+            if !shared.is_empty() {
                 let whose = Whose {
                     repo: pull.repo.clone(),
                     number: pull.number,
