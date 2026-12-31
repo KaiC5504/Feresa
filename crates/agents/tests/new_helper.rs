@@ -75,9 +75,14 @@ impl Place {
     }
 
     /// Another build: the same program with a few bytes more.
-    fn install_new(&mut self) {
+    async fn install_new(&mut self) {
         let aside = format!("feresa-helper.old.exe.1-{}.failed", self.builds);
-        fs::rename(self.helper(), self.install.path().join(aside)).unwrap();
+        let aside = self.install.path().join(aside);
+        // Windows refuses while something else, such as a virus scanner, looks at the new program.
+        until("the helper's program can be renamed", || {
+            fs::rename(self.helper(), &aside).is_ok()
+        })
+        .await;
         let mut program = fs::read(STAND_IN).unwrap();
         program.extend(vec![0; self.builds.into()]);
         fs::write(self.helper(), program).unwrap();
@@ -216,7 +221,7 @@ async fn the_next_core_brings_in_a_new_helper_with_every_child() {
         echo.say(&line);
         let before = host.helper_pid();
         host.detach().await;
-        place.install_new();
+        place.install_new().await;
         host = place.core().await;
         assert_ne!(host.helper_pid(), before, "the old helper goes on");
         echo.attach(&host).await;
@@ -235,7 +240,7 @@ async fn the_new_helper_is_started_while_the_core_before_still_works() {
     let same = NextHelper::start(&place.options()).await.unwrap();
     assert!(same.is_none(), "the same build needs no other helper");
 
-    place.install_new();
+    place.install_new().await;
     let next = NextHelper::start(&place.options()).await.unwrap();
     assert!(next.is_some());
     echo.say("before;");
@@ -258,7 +263,7 @@ async fn the_new_helper_is_started_while_the_core_before_still_works() {
 async fn a_helper_that_cannot_start_the_next_one_ahead_is_not_asked_to() {
     let mut place = Place::new(2);
     let host = place.core().await;
-    place.install_new();
+    place.install_new().await;
     let next = NextHelper::start(&place.options()).await.unwrap();
     assert!(next.is_none());
     host.shutdown().await;
@@ -271,7 +276,7 @@ async fn nobody_notices_that_a_new_helper_died() {
     let first = host.helper_pid();
     let mut echo = Echo::start(&host, "a").await;
     host.detach().await;
-    place.install_new();
+    place.install_new().await;
     let host = place.core().await;
     let new = host.helper_pid();
     assert_ne!(new, first);
@@ -317,7 +322,7 @@ async fn a_helper_that_cannot_hand_over_keeps_its_children_beside_the_new_one() 
     host.detach().await;
 
     place.speaks(2);
-    place.install_new();
+    place.install_new().await;
     let host = place.core().await;
     let new = host.helper_pid();
     assert_ne!(new, old);
@@ -365,7 +370,7 @@ async fn a_helper_that_cannot_hand_over_keeps_its_children_beside_the_new_one() 
     // Nothing of an idle one is left to be passed on, and it goes over all the same.
     host.detach().await;
     let new_process = Process::open(new);
-    place.install_new();
+    place.install_new().await;
     let host = place.core().await;
     assert_ne!(host.helper_pid(), new, "this one can hand over");
     assert!(!place.data.path().join("helper-2.json").exists());
@@ -384,13 +389,13 @@ async fn the_newer_of_two_helpers_starts_the_next_one_ahead() {
     let mut first = Echo::start(&host, "a").await;
     host.detach().await;
     place.speaks(3);
-    place.install_new();
+    place.install_new().await;
     let host = place.core().await;
     let newer = host.helper_pid();
     first.attach(&host).await;
     let mut second = Echo::start(&host, "b").await;
 
-    place.install_new();
+    place.install_new().await;
     let next = NextHelper::start(&place.options()).await.unwrap();
     assert!(next.is_some());
     host.detach().await;
@@ -421,7 +426,7 @@ async fn a_quit_ends_both_helpers() {
     let first = Echo::start(&host, "a").await;
     let mut left = vec![host.helper_pid(), first.child.pid];
     host.detach().await;
-    place.install_new();
+    place.install_new().await;
     let host = place.core().await;
     let second = Echo::start(&host, "b").await;
     left.extend([host.helper_pid(), second.child.pid]);
