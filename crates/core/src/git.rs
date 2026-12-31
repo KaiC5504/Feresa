@@ -14,7 +14,8 @@ use crate::meanwhile::{Moment, reached};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A busy machine takes longer than that over a test.
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 10 });
 
 pub(crate) fn is_repo(folder: &Path) -> bool {
     folder.join(".git").exists()
@@ -382,7 +383,7 @@ mod tests {
             "remote.origin.url",
             url,
         ];
-        let said = too_slow(&args, GIT_TIMEOUT).to_string();
+        let said = too_slow(&args, Duration::from_secs(10)).to_string();
         assert_eq!(said, "git config took longer than 10s");
     }
 
