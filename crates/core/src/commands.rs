@@ -45,6 +45,9 @@ pub struct Command {
     pub blocks: Vec<usize>,
     /// The same for the commands before one `&` of Bash, which the shell does not wait for.
     pub apart: Option<usize>,
+    /// The `((…))` of Bash in it or right before it, which run nothing, each with how many words
+    /// stand in front of it.
+    pub sums: Vec<(usize, String)>,
 }
 
 /// The simple commands of a line, the ones in a `$(…)` before the one that takes their output.
@@ -77,6 +80,7 @@ struct Splitter<'a> {
     list_start: usize,
     outer_starts: Vec<usize>,
     apart: usize,
+    sums: Vec<(usize, String)>,
     /// What ends each heredoc whose text starts at the next line, and the command it is for once
     /// that has ended.
     heredocs: Vec<(String, Option<usize>)>,
@@ -170,6 +174,7 @@ impl<'a> Splitter<'a> {
             list_start: 0,
             outer_starts: Vec::new(),
             apart: 0,
+            sums: Vec::new(),
             heredocs: Vec::new(),
         }
     }
@@ -303,7 +308,7 @@ impl<'a> Splitter<'a> {
     }
 
     /// Bash's brackets that hold no command, read to their end: of `name()`, `name=(…)` and
-    /// `((…))`, which is kept as a word behind another one, as in `for ((…))`.
+    /// `((…))`.
     fn runs_nothing(&mut self) -> bool {
         if self.chars.peek() == Some(&')') {
             let Some(name) = self.word.as_mut().or(self.words.last_mut()) else {
@@ -328,10 +333,8 @@ impl<'a> Splitter<'a> {
             return false;
         }
         self.chars = ahead;
-        if !is_list && !self.words.is_empty() {
-            let word = self.word();
-            word.open = true;
-            word.text = format!("({inner})");
+        if !is_list {
+            self.sums.push((self.words.len(), inner));
         }
         true
     }
@@ -554,6 +557,7 @@ impl<'a> Splitter<'a> {
                 within: self.within.clone(),
                 blocks: self.blocks.clone(),
                 apart: None,
+                sums: std::mem::take(&mut self.sums),
             });
         }
         let last = self.commands.len().checked_sub(1);
@@ -771,14 +775,17 @@ mod tests {
     }
 
     #[test]
-    fn a_sum_in_bash_is_a_word() {
+    fn a_sum_in_bash_is_kept_beside_the_words() {
+        let line = "for ((i=0; i<3; i++)) do a; ((n++)) && b; done";
         assert_eq!(
-            words("for ((i=0; i<3; i++)); do a; done", Shell::Bash),
-            [
-                vec!["for", "((i=0; i<3; i++))"],
-                vec!["do", "a"],
-                vec!["done"]
-            ]
+            words(line, Shell::Bash),
+            [vec!["for", "do", "a"], vec!["b"], vec!["done"]]
         );
+        let sums: Vec<_> = split(line, Shell::Bash)
+            .into_iter()
+            .map(|it| it.sums)
+            .collect();
+        let sum = |at, text: &str| vec![(at, text.to_owned())];
+        assert_eq!(sums, [sum(1, "(i=0; i<3; i++)"), sum(0, "(n++)"), vec![]]);
     }
 }

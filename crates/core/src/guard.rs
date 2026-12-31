@@ -369,6 +369,8 @@ mod tests {
             "rm -rf 'Q:\\Repos\\.feresa-worktrees\\app\\issue-8'",
             "cd .. && rm -rf issue-8",
             "cd ../issue-8; ls; rm -rf target",
+            "while ((k++ < 1)) do rm -rf ../issue-8; done",
+            "if ((1)) then rm -rf ../issue-8; fi",
             "ls && (cd ../issue-8 && rm a.txt)",
             "git worktree remove ../issue-8",
             "git worktree remove --force ../owners || git worktree remove ../../../owners",

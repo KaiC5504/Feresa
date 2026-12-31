@@ -50,6 +50,10 @@ struct Step<'a> {
     key: &'a str,
     words: &'a [Word],
     apart: Option<usize>,
+    /// What it is given to read.
+    input: &'a str,
+    /// The `((…))` in it or right before it.
+    sums: Vec<&'a str>,
 }
 
 const KEYS: [&str; 14] = [
@@ -101,13 +105,10 @@ fn name_in(text: &str) -> &str {
     text.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
 }
 
-/// The last whole number in a text, as in `$((SECONDS + 50))`.
-fn last_number(text: &str) -> Option<f64> {
-    let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
-    words
-        .filter_map(|word| word.parse::<u32>().ok())
-        .next_back()
-        .map(f64::from)
+/// The names and numbers in a text.
+fn parts(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+    let parts = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+    parts.filter(|part| !part.is_empty())
 }
 
 /// How many `1..30` and `{1..30}` are.
@@ -120,7 +121,7 @@ fn range(text: &str) -> Option<f64> {
 }
 
 /// A sum of Bash that compares, as `[` would be given it.
-fn compared(sum: &str) -> Option<[String; 3]> {
+fn compared(sum: &str) -> Option<Vec<String>> {
     let at = sum.find(['<', '>', '='].as_slice());
     let mut from = at?;
     loop {
@@ -131,10 +132,23 @@ fn compared(sum: &str) -> Option<[String; 3]> {
         if let Some(sign) = sign {
             let left = sum[..from].rsplit([';', '&', '|']).next()?;
             let right = rest[sign.len()..].split([';', '&', '|']).next()?;
-            return Some([left.into(), "-lt".into(), right.into()]);
+            return Some(vec![left.into(), "-lt".into(), right.into()]);
         }
         from += 1 + sum[from + 1..].find(['<', '>', '='].as_slice())?;
     }
+}
+
+fn texts(words: &[Word]) -> Vec<String> {
+    words.iter().map(|word| word.text.clone()).collect()
+}
+
+/// What steps compare and run, each `((…))` like a command of its own.
+fn asked(steps: &[Step]) -> Vec<Vec<String>> {
+    let of = |step: &Step| {
+        let sums: Vec<_> = step.sums.iter().filter_map(|sum| compared(sum)).collect();
+        sums.into_iter().chain([texts(step.words)])
+    };
+    steps.iter().flat_map(of).collect()
 }
 
 impl<'a> Line<'a> {
@@ -190,30 +204,53 @@ impl<'a> Line<'a> {
             it if it.contains("addhours") => 3600.0,
             _ => 1.0,
         };
-        last_number(value).map(|number| number * unit)
+        let known = |part: &str| {
+            let set = self
+                .variables
+                .get(part)
+                .map(|value| parts(value).next_back());
+            part.parse::<u32>().ok().or_else(|| set??.parse().ok())
+        };
+        // The last one, as in `$((SECONDS + 50))`.
+        let number = parts(value).rev().find_map(known)?;
+        Some(f64::from(number) * unit)
     }
 
     fn bash(&self) -> f64 {
         let mut steps: Vec<Step> = Vec::new();
         for command in &self.commands {
             let mut words = &command.words[..];
-            while let Some(first) = words.first()
-                && let Some(key) = KEYS.iter().find(|key| !first.quoted && **key == first.text)
+            let first = steps.len();
+            // Which step each `((…))` goes with is known by the words before it.
+            let sums_at = |at: usize| -> Vec<&str> {
+                let sums = command.sums.iter().filter(|(before, _)| *before == at);
+                sums.map(|(_, sum)| sum.as_str()).collect()
+            };
+            while let Some(word) = words.first()
+                && let Some(key) = KEYS.iter().find(|key| !word.quoted && **key == word.text)
             {
-                let of_key = if *key == "for" { words } else { &[] };
+                let sums = sums_at(command.words.len() - words.len() + 1);
+                let lists = *key == "for" && sums.is_empty();
                 steps.push(Step {
                     key,
-                    words: of_key,
+                    words: if lists { words } else { &[] },
                     apart: command.apart,
+                    input: "",
+                    sums,
                 });
-                words = if *key == "for" { &[] } else { &words[1..] };
+                words = if lists { &[] } else { &words[1..] };
             }
             if !words.is_empty() {
                 steps.push(Step {
                     key: "",
                     words,
                     apart: command.apart,
+                    input: &command.input,
+                    sums: Vec::new(),
                 });
+            }
+            if let Some(step) = steps.get_mut(first) {
+                step.sums.splice(0..0, sums_at(0));
             }
         }
         let mut apart = Vec::new();
@@ -239,21 +276,20 @@ impl<'a> Line<'a> {
         while let Some(step) = steps.get(*at) {
             *at += 1;
             total += match step.key {
-                "" => self.run(step.words),
+                "" => self.run(step.words, step.input),
                 key if key == end => return total,
                 "for" => {
                     self.list(steps, at, "do");
                     let once = self.list(steps, at, "done");
-                    ends_after(once, self.items(step.words))
+                    ends_after(once, self.items(step))
                 }
                 "while" | "until" => {
                     let start = *at;
-                    let asked = self.list(steps, at, "do");
+                    let asking = self.list(steps, at, "do");
                     let middle = *at;
-                    let once = asked + self.list(steps, at, "done");
-                    let asks: Vec<&[Word]> =
-                        steps[start..middle].iter().map(|it| it.words).collect();
-                    let does: Vec<&[Word]> = steps[middle..*at].iter().map(|it| it.words).collect();
+                    let once = asking + self.list(steps, at, "done");
+                    let asks = asked(&steps[start - 1..middle]);
+                    let does = asked(&steps[middle..*at]);
                     ends_after(once, self.limit(&asks, &does))
                 }
                 _ => 0.0,
@@ -263,38 +299,40 @@ impl<'a> Line<'a> {
     }
 
     /// How often a `for` of Bash goes round. One whose list cannot be read counts as once.
-    fn items(&self, words: &[Word]) -> Option<Limit> {
-        let texts: Vec<&str> = words.iter().skip(1).map(|it| it.text.as_str()).collect();
-        if let Some(sum) = texts.first().filter(|it| it.starts_with("((")) {
+    fn items(&self, step: &Step) -> Option<Limit> {
+        if let Some(sum) = step.sums.last() {
             let endless = sum.replace(' ', "").contains(";;");
-            let limit = self.limit_in(&[words]).unwrap_or(Limit::Rounds(1.0));
-            return (!endless).then_some(limit);
+            let limit = compared(sum).and_then(|it| self.limit_in(&[it]));
+            return (!endless).then_some(limit.unwrap_or(Limit::Rounds(1.0)));
         }
-        let of = |text: &&str| range(text).or_else(|| self.sequence(text)).unwrap_or(1.0);
-        Some(Limit::Rounds(texts.iter().skip(2).map(of).sum()))
+        let texts = step.words.iter().skip(3).map(|it| it.text.as_str());
+        let of = |text: &str| range(text).or_else(|| self.sequence(text)).unwrap_or(1.0);
+        Some(Limit::Rounds(texts.map(of).sum()))
     }
 
     /// How many numbers `$(seq 1 30)` gives.
     fn sequence(&self, text: &str) -> Option<f64> {
         let given = text.strip_prefix("$(seq ")?.strip_suffix(')')?;
-        let given = given.split_whitespace().map(|it| self.number(it));
+        let is_option = |it: &&str| it.starts_with('-') && self.number(it).is_none();
+        let given = given.split_whitespace().filter(|it| !is_option(it));
+        let given = given.map(|it| self.number(it));
         match given.collect::<Option<Vec<f64>>>()?[..] {
             [to] => Some(to),
             [from, to] => Some(to - from + 1.0),
-            [from, step, to] if step > 0.0 => Some(((to - from) / step).floor() + 1.0),
+            [from, step, to] if step > 0.0 => Some(((to - from).abs() / step).floor() + 1.0),
             _ => None,
         }
     }
 
     /// When a loop ends that goes by what it asks, or by a `break` in what it does.
-    fn limit(&self, asks: &[&[Word]], does: &[&[Word]]) -> Option<Limit> {
-        let leaves = |words: &&[Word]| {
-            let name = words.first().map(|word| word.text.to_lowercase());
+    fn limit(&self, asks: &[Vec<String>], does: &[Vec<String>]) -> Option<Limit> {
+        let leaves = |texts: &Vec<String>| {
+            let name = texts.first().map(|text| text.to_lowercase());
             name.is_some_and(|name| ["break", "exit", "return"].contains(&name.as_str()))
         };
-        let reads = |words: &&[Word]| {
-            let mut words = words.iter().skip_while(|word| word.text.contains('='));
-            words.next().is_some_and(|word| word.text == "read")
+        let reads = |texts: &Vec<String>| {
+            let mut texts = texts.iter().skip_while(|text| text.contains('='));
+            texts.next().is_some_and(|text| text == "read")
         };
         // It ends with what it is given to read.
         if asks.iter().any(reads) {
@@ -306,16 +344,9 @@ impl<'a> Line<'a> {
     }
 
     /// The limit in a comparison with a clock or with something the loop counts.
-    fn limit_in(&self, commands: &[&[Word]]) -> Option<Limit> {
+    fn limit_in(&self, commands: &[Vec<String>]) -> Option<Limit> {
         let mut before = String::new();
-        for words in commands {
-            let mut texts: Vec<String> = Vec::new();
-            for word in *words {
-                match compared(&word.text).filter(|_| word.text.starts_with("((")) {
-                    Some(parts) => texts.extend(parts),
-                    None => texts.push(word.text.clone()),
-                }
-            }
+        for texts in commands {
             for (at, text) in texts.iter().enumerate() {
                 if !COMPARES.contains(&text.to_lowercase().as_str()) {
                     continue;
@@ -328,7 +359,8 @@ impl<'a> Line<'a> {
                     continue;
                 };
                 if self.is_clock(left) || self.is_clock(right) {
-                    return Some(Limit::Seconds(most));
+                    // `end - SECONDS > 0` says nothing of how long it is.
+                    return (most > 0.0).then_some(Limit::Seconds(most));
                 }
                 if self.counts(left) {
                     let start = self.number(left).unwrap_or(0.0);
@@ -341,22 +373,34 @@ impl<'a> Line<'a> {
     }
 
     fn is_clock(&self, text: &str) -> bool {
+        const CLOCKS: [&str; 7] = [
+            "seconds",
+            "totalseconds",
+            "date",
+            "elapsed",
+            "addseconds",
+            "addminutes",
+            "addhours",
+        ];
         let text = format!("{text} {}", self.value(text)).to_lowercase();
-        ["seconds", "date", "elapsed"]
-            .iter()
-            .any(|it| text.contains(it))
+        parts(&text).any(|part| CLOCKS.contains(&part))
     }
 
+    /// Whether the line changes this variable step by step.
     fn counts(&self, text: &str) -> bool {
         let name = name_in(text);
-        let changes = ["++", "--", "+=", "-=", "=$((", " += ", " -= "];
-        let counted = |change: &&str| self.text.contains(&format!("{name}{change}"));
-        let first = ["++", "--"].map(|sign| format!("{sign}{name}"));
-        let again = format!("${name} = ${name} ");
+        let again = format!(" = ${name} ");
+        let changes = ["++", "--", "+=", "-=", "=$((", " += ", " -= ", &again];
+        let in_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
         is_name(name)
-            && (changes.iter().any(counted)
-                || first.iter().any(|it| self.text.contains(it))
-                || self.text.contains(&again))
+            && self.text.match_indices(name).any(|(at, _)| {
+                let (before, after) = (&self.text[..at], &self.text[at + name.len()..]);
+                !before.ends_with(in_name)
+                    && !after.starts_with(in_name)
+                    && (before.ends_with("++")
+                        || before.ends_with("--")
+                        || changes.iter().any(|change| after.starts_with(change)))
+            })
     }
 
     fn powershell(&self, commands: &[Command]) -> f64 {
@@ -366,14 +410,14 @@ impl<'a> Line<'a> {
             let name = command.words[0].text.to_lowercase();
             let is_loop = !command.words[0].quoted && LOOPS.contains(&name.as_str());
             let Some((asks, does)) = is_loop.then(|| parts_of(commands, at)).flatten() else {
-                total += self.run(&command.words);
+                total += self.run(&command.words, &command.input);
                 at += 1;
                 continue;
             };
-            let words = |range: &std::ops::Range<usize>| -> Vec<&[Word]> {
+            let words = |range: &std::ops::Range<usize>| -> Vec<Vec<String>> {
                 commands[range.clone()]
                     .iter()
-                    .map(|it| &it.words[..])
+                    .map(|it| texts(&it.words))
                     .collect()
             };
             let (asked, done) = (words(&asks), words(&does));
@@ -387,9 +431,9 @@ impl<'a> Line<'a> {
                     let given = commands[..at]
                         .iter()
                         .filter(|it| it.pipeline == command.pipeline);
-                    let given = given.flat_map(|it| &it.words);
-                    let mut listed = asked.iter().copied().flatten().chain(given);
-                    let rounds = listed.find_map(|word| range(&word.text));
+                    let given = given.flat_map(|it| &it.words).map(|word| &word.text);
+                    let mut listed = asked.iter().flatten().chain(given);
+                    let rounds = listed.find_map(|text| range(text));
                     Some(Limit::Rounds(rounds.unwrap_or(1.0)))
                 }
             };
@@ -400,7 +444,7 @@ impl<'a> Line<'a> {
     }
 
     /// How long one program waits.
-    fn run(&self, mut words: &[Word]) -> f64 {
+    fn run(&self, mut words: &[Word], input: &str) -> f64 {
         let mut most = f64::INFINITY;
         let mut wrapped = false;
         while let Some(first) = words.first() {
@@ -417,6 +461,8 @@ impl<'a> Line<'a> {
                     rest = rest.get(own..).unwrap_or_default();
                 }
                 let limit = rest.first().and_then(|it| duration(self.value(&it.text)));
+                // 0 is no limit.
+                let limit = limit.filter(|limit| *limit > 0.0);
                 most = most.min(limit.unwrap_or(f64::INFINITY));
                 rest.get(1..).unwrap_or_default()
             } else if sets
@@ -429,10 +475,10 @@ impl<'a> Line<'a> {
             };
             wrapped |= !sets;
         }
-        self.waits(words).min(most)
+        self.waits(words, input).min(most)
     }
 
-    fn waits(&self, words: &[Word]) -> f64 {
+    fn waits(&self, words: &[Word], input: &str) -> f64 {
         let Some((first, rest)) = words.split_first() else {
             return 0.0;
         };
@@ -464,7 +510,13 @@ impl<'a> Line<'a> {
                     rest = rest.get(if alone { 1 } else { 2 }..).unwrap_or_default();
                 }
                 let line = rest.get(1..).unwrap_or_default().join(" ");
+                let given = line.is_empty() || line.split(' ').next().is_some_and(is_shell);
                 inner(&line, Shell::Bash)
+                    + if given {
+                        inner(input, Shell::Bash)
+                    } else {
+                        0.0
+                    }
             }
             // `feresa-core on <device> -- <line>`
             "feresa-core" => {
@@ -606,6 +658,14 @@ mod tests {
                 10.0,
             ),
             ("while read -r f; do sleep 2; done < list", 2.0),
+            ("until curl -s x || (( ++n > 20 )); do sleep 2; done", 40.0),
+            (
+                "while true; do a && break; ((n++ >= 20)) && break; sleep 1; done",
+                20.0,
+            ),
+            ("while ((k++ < 30)) do sleep 3; done", 90.0),
+            ("for ((i=0; i<30; i++)) do sleep 3; done", 90.0),
+            ("for i in $(seq -w 10 -1 1); do sleep 3; done", 30.0),
         ] {
             assert_eq!(bash(line), waits, "{line}");
         }
@@ -643,6 +703,9 @@ mod tests {
             "while true; do sleep 1; done | head",
             // What it compares is nothing it counts.
             "until [ $(grep -c x f) -ge 2 ]; do sleep 5; done",
+            "until [ $(grep -c updated f) -ge 2 ]; do sleep 5; done",
+            "while true; do c=$(gh run list --commit $S); [ $c -ge 3 ] && break; sleep 5; done",
+            "ssh mac 'bash -s' <<'EOF'\nuntil test -f a; do sleep 5; done\nEOF",
             "gh run watch 5 --exit-status",
             "cd a && gh pr checks 12 --watch",
         ] {
@@ -662,6 +725,11 @@ mod tests {
         for (line, waits) in [
             ("timeout 50 bash -c 'until a; do sleep 2; done'", 50.0),
             ("timeout -k 5 5m gh run watch 1", 300.0),
+            ("timeout 0 sleep 70", 70.0),
+            (
+                "T=50; end=$((SECONDS+T)); while [ $SECONDS -lt $end ]; do sleep 2; done",
+                50.0,
+            ),
             ("while [ $SECONDS -lt 40 ]; do sleep 2; done", 40.0),
             (
                 "end=$((SECONDS+540)); while [ $SECONDS -lt $end ]; do sleep 2; done",
