@@ -1620,6 +1620,7 @@ export function App(props: {
                           onStore={holdStore}
                           onFork={state.forkChat}
                           onOpenAgent={state.openAgent}
+                          onOpenChat={(id) => state.showChat(sessionOfThread(id)?.id ?? "", id)}
                           storeOf={state.standInStore}
                           workdir={sessionOfThread(threadId())?.workdir}
                           branch={sessionOfThread(threadId())?.branch}

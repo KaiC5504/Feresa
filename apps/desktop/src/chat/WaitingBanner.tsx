@@ -16,9 +16,10 @@ const FOLD_MS = 420;
 const OPENING_MS = 1000;
 
 function wordsFor(cards: WaitingCard[]): string {
-  const drafts = cards.filter((card) => card.kind === "draft").length;
-  const skills = cards.length - drafts;
+  const count = (kind: WaitingCard["kind"]) => cards.filter((card) => card.kind === kind).length;
+  const [approvals, drafts, skills] = [count("approval"), count("draft"), count("skill")];
   const parts: string[] = [];
+  if (approvals > 0) parts.push(`${approvals} ${approvals === 1 ? "step waits" : "steps wait"} for your OK`);
   if (drafts > 0) parts.push(`${drafts} drafted ${drafts === 1 ? "issue" : "issues"} not posted`);
   if (skills > 0) parts.push(`${skills} ${skills === 1 ? "skill" : "skills"} to approve`);
   return parts.join(" · ");
@@ -91,7 +92,7 @@ function Row(props: { card: WaitingCard; onGoTo(): void }) {
 
   return (
     <li class="waits-row">
-      <Show when={props.card.kind === "draft"} fallback={<ChatIcon name="skill" />}>
+      <Show when={props.card.kind === "draft"} fallback={<ChatIcon name={props.card.kind === "skill" ? "skill" : "shield"} />}>
         <DraftMark />
       </Show>
       <button type="button" class="waits-name one-line" title={props.card.title} onClick={() => props.onGoTo()}>

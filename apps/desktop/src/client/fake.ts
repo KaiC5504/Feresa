@@ -1065,6 +1065,7 @@ export function createFakeConnection(seed: {
     "thread.cards": ({ thread_id }) =>
       (snapshots[thread_id]?.items ?? []).filter(({ body }) => {
         if (body.type === "issue_draft") return drafts.some((d) => d.id === body.draft_id && d.state === "draft" && !elsewhere(d));
+        if (body.type === "approval") return body.state === "pending";
         if (body.type === "project_card") return proposals.some((p) => p.id === body.proposal_id && p.state === "open");
         return body.type === "skill_card" && skills.some((s) => s.id === body.skill_id && s.state === "open");
       }),

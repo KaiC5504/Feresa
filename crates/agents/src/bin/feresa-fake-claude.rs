@@ -20,7 +20,9 @@
 //! waits for the file as well. `ask me something` asks three questions, with
 //! previews in the first and several answers allowed in the second. `say` and a text is answered with that text.
 //! `start <command>` really runs the command in `cmd`, in the background, and leaves it to end by itself; its task ends
-//! with it, but not before `FAKE_CLAUDE_TASK_MS`, and a command the host holds asks for permission first. Any other message is answered
+//! with it, but not before `FAKE_CLAUDE_TASK_MS`, and a command the host holds asks for permission first.
+//! `let an agent run <command>` starts a background agent that asks to run it, is cut off by a message
+//! meanwhile and asks again. The turn ends with that asked, and the agent with the answer; the command never runs. Any other message is answered
 //! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
 //! `initialize`. Messages sent during a turn wait for it, and are lost when the process is killed.
 //!
@@ -69,6 +71,8 @@ const TASK: &str = "Nap then report";
 const LONG_COMMAND: &str = "Build everything";
 const START_PROMPT: &str = "start ";
 const STARTED: &str = "Start it";
+const AGENT_PROMPT: &str = "let an agent run ";
+const CUT_OFF: &str = "This call has not run, because a message for you came first.";
 /// How soon a command that still runs is looked at again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 const CONTEXT_WINDOW: u64 = 200_000;
@@ -609,6 +613,7 @@ struct Fake {
     long: Option<Long>,
     asking: Option<Asking>,
     starting: Option<Starting>,
+    agent_asks: Option<AgentAsks>,
     queued: VecDeque<Message>,
     /// Background tasks still running, with when each ends.
     tasks: Vec<Task>,
@@ -657,6 +662,18 @@ struct Long {
 /// A command that waits for the hook before it.
 struct Starting {
     turn: Turn,
+    request_id: String,
+    tool_use_id: String,
+    command: String,
+}
+
+/// A background agent whose command waits for the hook before it or for permission.
+struct AgentAsks {
+    /// The main agent's turn, which is over once the agent has asked again.
+    turn: Option<Turn>,
+    cut_off: bool,
+    agent: String,
+    task_id: String,
     request_id: String,
     tool_use_id: String,
     command: String,
@@ -736,6 +753,7 @@ impl Fake {
             long: None,
             asking: None,
             starting: None,
+            agent_asks: None,
             queued: VecDeque::new(),
             tasks: Vec::new(),
             mcp: feresa_server(args),
@@ -837,6 +855,7 @@ impl Fake {
             || self.long.is_some()
             || self.asking.is_some()
             || self.starting.is_some()
+            || self.agent_asks.as_ref().is_some_and(|it| it.turn.is_some())
     }
 
     /// Every request gets a success.
@@ -1077,6 +1096,10 @@ impl Fake {
                     None => self.start(&turn, tool_use_id, &command),
                 }
             }
+            None if message.text.starts_with(AGENT_PROMPT) => {
+                let command = message.text[AGENT_PROMPT.len()..].trim().to_string();
+                self.start_agent(turn, command);
+            }
             None if message.text.trim().eq_ignore_ascii_case(ASK_PROMPT) => {
                 let tool_use_id = self.id("toolu");
                 let request_id = self.id("req");
@@ -1185,6 +1208,11 @@ impl Fake {
     }
 
     fn calls(&mut self, tool_use_id: &str, name: &str, input: Value) {
+        self.calls_in(None, tool_use_id, name, input);
+    }
+
+    /// `agent` is the call that started the agent it is of, none for the main one.
+    fn calls_in(&mut self, agent: Option<&str>, tool_use_id: &str, name: &str, input: Value) {
         let message_id = self.id("msg");
         emit(&json!({
             "type": "assistant",
@@ -1195,7 +1223,7 @@ impl Fake {
                 "model": self.model,
                 "content": [{"type": "tool_use", "id": tool_use_id, "name": name, "input": input}],
             },
-            "parent_tool_use_id": null,
+            "parent_tool_use_id": agent,
             "session_id": self.session,
         }));
     }
@@ -1380,6 +1408,10 @@ impl Fake {
             }
             return;
         }
+        let of_agent = |it: &mut AgentAsks| response["request_id"] == it.request_id.as_str();
+        if let Some(asks) = self.agent_asks.take_if(of_agent) {
+            return self.agent_answered(asks, &response["response"]);
+        }
         let Some(ask) = self.count.as_ref().map(|c| &c.ask) else {
             return;
         };
@@ -1391,6 +1423,96 @@ impl Fake {
             self.permitted(tool_use_id.clone(), answer);
         } else {
             self.hook_answered(Some(answer));
+        }
+    }
+
+    fn start_agent(&mut self, turn: Turn, command: String) {
+        let agent = self.id("toolu");
+        let task_id = self.id("task");
+        let input = json!({"description": TASK, "prompt": command, "run_in_background": true});
+        self.calls(&agent, "Agent", input);
+        emit(&json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": task_id,
+            "tool_use_id": agent,
+            "description": TASK,
+            "task_type": "local_agent",
+            "subagent_type": "general-purpose",
+            "is_backgrounded": true,
+            "session_id": self.session,
+        }));
+        self.tasks.push(Task {
+            id: task_id.clone(),
+            // It ends with the answer.
+            ends: Instant::now() + Duration::from_secs(24 * 60 * 60),
+            process: None,
+            agent: true,
+            description: TASK,
+        });
+        self.tasks_changed();
+        self.command_result(&agent, Ok("Async agent launched successfully."));
+        self.agent_calls(AgentAsks {
+            turn: Some(turn),
+            cut_off: false,
+            agent,
+            task_id,
+            request_id: String::new(),
+            tool_use_id: String::new(),
+            command,
+        });
+    }
+
+    fn agent_calls(&mut self, mut asks: AgentAsks) {
+        asks.tool_use_id = self.id("toolu");
+        let input = json!({"command": asks.command, "description": STARTED});
+        self.calls_in(Some(&asks.agent), &asks.tool_use_id, "Bash", input.clone());
+        match self.run_hook("PreToolUse", &asks.tool_use_id, &input) {
+            Some((request_id, _)) => {
+                asks.request_id = request_id;
+                self.agent_asks = Some(asks);
+            }
+            None => self.agent_answered(asks, &json!({})),
+        }
+    }
+
+    /// The host's answer to the agent's hook request, or to its permission request.
+    fn agent_answered(&mut self, mut asks: AgentAsks, answer: &Value) {
+        let result = match answer["behavior"].as_str() {
+            Some("allow") => Ok("hi"),
+            Some(_) => Err(answer["message"].as_str().unwrap_or("Denied.")),
+            None => {
+                asks.request_id = self.id("req");
+                emit(&json!({
+                    "type": "control_request",
+                    "request_id": asks.request_id,
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "display_name": "Bash",
+                        "input": {"command": asks.command},
+                        "description": STARTED,
+                        "tool_use_id": asks.tool_use_id,
+                    },
+                }));
+                if !asks.cut_off {
+                    asks.cut_off = true;
+                    emit(&json!({"type": "control_cancel_request", "request_id": asks.request_id}));
+                    self.result_in(Some(&asks.agent), &asks.tool_use_id, Err(CUT_OFF));
+                    return self.agent_calls(asks);
+                }
+                let turn = asks.turn.take();
+                self.agent_asks = Some(asks);
+                if let Some(turn) = turn {
+                    self.delta("Left to the agent.");
+                    self.end_turn(&turn, "Left to the agent.", false);
+                }
+                return;
+            }
+        };
+        self.result_in(Some(&asks.agent), &asks.tool_use_id, result);
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.id == asks.task_id) {
+            task.ends = Instant::now();
         }
     }
 
@@ -1554,6 +1676,10 @@ impl Fake {
     }
 
     fn command_result(&self, tool_use_id: &str, result: Result<&str, &str>) {
+        self.result_in(None, tool_use_id, result);
+    }
+
+    fn result_in(&self, agent: Option<&str>, tool_use_id: &str, result: Result<&str, &str>) {
         let (content, structured) = match result {
             Ok(stdout) => {
                 let ran = json!({
@@ -1578,7 +1704,7 @@ impl Fake {
                     "is_error": result.is_err(),
                 }],
             },
-            "parent_tool_use_id": null,
+            "parent_tool_use_id": agent,
             "session_id": self.session,
             "tool_use_result": structured,
         }));

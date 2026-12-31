@@ -80,6 +80,7 @@ export function renderChat(
     fork?: ForkCheck;
     onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
     onOpenAgent?(threadId: string, itemId: string, name: string): void;
+    onOpenChat?(threadId: string): void;
     /** How far the owner has read the chat. */
     read?: ReadMark;
     status?: ThreadStatus;
@@ -122,7 +123,7 @@ export function renderChat(
       <MovesContext.Provider value={{ ...useMoves(), ...options.moves }}>
         <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
           <PresenceContext.Provider value={options.present ?? (() => true)}>
-            <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} onFork={options.onFork} onOpenAgent={options.onOpenAgent} />
+            <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} onFork={options.onFork} onOpenAgent={options.onOpenAgent} onOpenChat={options.onOpenChat} />
           </PresenceContext.Provider>
         </DraftsContext.Provider>
       </MovesContext.Provider>

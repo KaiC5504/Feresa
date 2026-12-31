@@ -1409,6 +1409,11 @@ async fn stop_and_answers_reach_the_driver_and_a_stale_answer_is_a_conflict() {
     a.thread_events_until(is_status(ThreadStatus::NeedsApproval))
         .await;
     let ap1 = ItemId("ap1".into());
+    let params = ThreadCardsParams {
+        thread_id: thread_id.clone(),
+    };
+    let waits = a.call::<ThreadCards>(params).await.unwrap();
+    assert_eq!(waits.iter().map(|it| &it.id).collect::<Vec<_>>(), [&ap1]);
     let answer = |item_id: &ItemId| ApprovalAnswerParams {
         thread_id: thread_id.clone(),
         item_id: item_id.clone(),

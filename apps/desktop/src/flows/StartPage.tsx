@@ -194,7 +194,7 @@ export function StartPage(props: {
     ids: () => [],
     thread: () => undefined,
     meta,
-    running: () => false,
+    inTurn: () => false,
     // Files are searched in a session's folder, and there is none yet.
     searchFiles: async () => [],
     workdir: () => props.project.path,

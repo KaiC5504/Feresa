@@ -86,6 +86,7 @@ export function createStandInStore(
     status: () => "starting",
     meta,
     running: () => true,
+    inTurn: () => true,
     making: () => options.making?.(),
     read: () => undefined,
     markRead: () => {},
