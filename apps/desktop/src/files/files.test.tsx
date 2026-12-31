@@ -658,7 +658,8 @@ describe("a Markdown file", () => {
     expect(await whole(long().replace("## Part 50", "New words.\n\n## Part 50"))).toHaveLength(1);
     expect(drawing.root.textContent!.split("New words.")).toHaveLength(2);
     expect(headings(drawing.root)).toHaveLength(101);
-    expect(await whole(long())).toHaveLength(1);
+    expect(await whole(long())).toHaveLength(0);
+    expect(drawing.root.textContent).not.toContain("New words.");
     expect(await whole("# Short\n")).toHaveLength(1);
     expect(drawing.root.textContent!.trim()).toBe("Short");
     // One blank line makes every item of a list a paragraph.
@@ -669,6 +670,53 @@ describe("a Markdown file", () => {
     expect(drawing.root.querySelectorAll("li > p")).toHaveLength(900);
     await whole("\n\n");
     expect(drawing.root.childNodes).toHaveLength(0);
+  });
+
+  it("makes_nothing_anew_that_a_change_only_moves", async () => {
+    const { previewPieces } = await import("./previewHtml");
+    const text = Array.from({ length: 200 }, (_, i) => `## Part ${i}\n\n${"word ".repeat(100 + (i % 7) * 40)}\n\n`).join("");
+    const { pieces } = previewPieces(text);
+    const anew = (changed: string) => {
+      const shown = pieces.map(({ key }) => key);
+      const now = previewPieces(changed, shown).pieces;
+      const page = (some: typeof pieces) => some.map(({ html }) => html()).join("");
+      expect(page(now)).toBe(page(previewPieces(changed).pieces));
+      return now.filter(({ key }) => !shown.includes(key)).length;
+    };
+    expect(anew(text.replace("## Part 3\n", `## Part 3\n\n${"New words. ".repeat(300)}\n`))).toBeLessThan(4);
+    expect(anew(text.replace(/## Part 3\n[^]*?(?=## Part 4\n)/, ""))).toBeLessThan(4);
+    expect(anew(text.replace("## Part 3\n", "<details>\n\n## Part 3\n").replace("## Part 190\n", "</details>\n\n## Part 190\n"))).toBeLessThan(4);
+  });
+
+  it("finds_what_was_read_in_a_piece_that_is_made_anew", async () => {
+    const { marksIn, sameMark } = await import("./previewPlace");
+    const was = ["One", "Same", "Two", "Same", "Three", "Same"];
+    expect(sameMark(was, ["New", ...was, "New"], [3])).toEqual([3, 4]);
+    expect(sameMark(was, ["New", "Same", "New", "Two", "Same", "Three"], [3])).toEqual([3, 4]);
+    expect(sameMark(was, ["New", "One", "Same", "Other", "Same", "Three", "Same"], [2, 3])).toEqual([3, 4]);
+    // Words that are there alone may be others that read the same.
+    expect(sameMark(was, ["New", "Same", "New", "Three", "Same"], [3, 4])).toEqual([4, 3]);
+    expect(sameMark(was, ["New", "New", "Two"], [4, 2])).toEqual([2, 2]);
+    expect(sameMark(was, ["New"], [2, 3])).toBeUndefined();
+
+    const piece = document.createElement("div");
+    piece.innerHTML =
+      "<pre>one <b>1</b>\n\n<i>two\nthr</i>ee</pre><blockquote><p>Quoted</p></blockquote><details><summary>Fold</summary><p>Hidden</p></details>";
+    const texts = marksIn([piece]).map(({ text }) => text);
+    expect(texts).toEqual(["one 1\n\ntwo\nthree", "one 1", "two", "three", "Quoted", "Quoted", "FoldHidden", "Fold"]);
+  });
+
+  it("leaves_open_what_was_unfolded_when_the_file_changes", async () => {
+    const { createDrawing } = await import("./previewDrawing");
+    const drawing = createDrawing();
+    const fold = (summary: string) => `<details>\n<summary>${summary}</summary>\n\nWords\n\n</details>\n\n`;
+    const text = fold("First") + fold("Second") + fold("Twice") + fold("Twice");
+    drawing.show(text, () => {});
+    const folds = () => [...drawing.root.querySelectorAll("details")];
+    folds()[1]!.open = folds()[2]!.open = true;
+    drawing.show(`New words.\n\n${text}`, () => {});
+    await waitFor(() => expect(drawing.growing()).toBe(false));
+    expect(folds().map(({ open }) => open)).toEqual([false, true, false, false]);
   });
 
   it("goes_to_a_heading_that_is_still_to_be_made", async () => {
