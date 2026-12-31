@@ -43,6 +43,14 @@ pub(crate) struct Listed {
     pub what: String,
     /// With the descriptions, and not only the titles.
     pub whole: bool,
+    /// The command itself can change what it lists, so a quick one is looked at again too.
+    pub again: bool,
+}
+
+impl Listed {
+    fn running_on(&self) -> String {
+        format!("{}, in a command that runs on", self.what)
+    }
 }
 
 /// The lists that commands still at work print, by the command's call.
@@ -56,10 +64,20 @@ impl Printing {
         printing.insert(call.to_owned(), (Instant::now(), listed));
     }
 
+    fn take(&self, call: &str) -> Vec<Listed> {
+        let ended = self.0.lock().unwrap().remove(call);
+        ended.map(|(_, listed)| listed).unwrap_or_default()
+    }
+
+    /// What to look at again.
     fn end(&self, call: &str) -> Vec<Listed> {
         let ended = self.0.lock().unwrap().remove(call);
-        let slow = ended.filter(|(since, _)| since.elapsed() >= QUICK);
-        slow.map(|(_, listed)| listed).unwrap_or_default()
+        let Some((since, mut listed)) = ended else {
+            return Vec::new();
+        };
+        let is_slow = since.elapsed() >= QUICK;
+        listed.retain(|it| is_slow || it.again);
+        listed
     }
 }
 
@@ -80,9 +98,7 @@ pub(crate) async fn prints(core: &Core, id: &SessionId, prints: Vec<Prints>, ask
     for it in prints {
         match it {
             Prints::Unknown(what) => read.push(what),
-            Prints::Listed(it) if runs_on => {
-                read.push(format!("{}, in a command that runs on", it.what));
-            }
+            Prints::Listed(it) if runs_on => read.push(it.running_on()),
             Prints::Listed(it) => listed.push(it),
         }
     }
@@ -95,10 +111,16 @@ pub(crate) async fn prints(core: &Core, id: &SessionId, prints: Vec<Prints>, ask
     }
 }
 
-/// Looks again at what a slow command listed, as somebody can have written meanwhile.
-pub(crate) async fn printed(core: &Core, id: &SessionId, ask: &HookAsk) {
-    let listed = core.outside_printing.end(call_of(ask));
-    let read = by_strangers(core, &listed).await;
+/// Looks again at what a slow command listed, as somebody can have written meanwhile. `goes_on`
+/// tells that Claude Code no longer waits for the command, whose end Feresa hears nothing of.
+pub(crate) async fn printed(core: &Core, id: &SessionId, ask: &HookAsk, goes_on: bool) {
+    let read = match goes_on {
+        true => {
+            let listed = core.outside_printing.take(call_of(ask));
+            listed.iter().map(Listed::running_on).collect()
+        }
+        false => by_strangers(core, &core.outside_printing.end(call_of(ask))).await,
+    };
     if !read.is_empty() {
         was_read(core, id, read).await;
     }

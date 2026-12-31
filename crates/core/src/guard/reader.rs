@@ -268,6 +268,11 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
+    /// What the command that is looked at reads.
+    pub(super) fn input(&self) -> &str {
+        &self.input
+    }
+
     pub(super) fn cwd(&self) -> &str {
         self.cwds.last().map_or("", String::as_str)
     }
@@ -290,6 +295,7 @@ impl<'a> Reader<'a> {
         let program = program(first);
         let program = program.as_str();
         self.looks_at(first, program, rest, fed);
+        self.script_prints(first, program, rest);
         let or_fed = |targets: Vec<String>| match targets.is_empty() {
             true => fed.to_vec(),
             false => targets,

@@ -74,17 +74,17 @@ pub fn keep_opinion(
     )
 }
 
-/// More of what one session read is not kept, as a card cannot name it all.
+/// Only the newest of what one session read are kept, as a card cannot name it all.
 const MOST_READ: usize = 20;
 
 /// The session's agents were given texts of somebody else's: `what` names each for the owner.
 pub fn has_read(db: &Connection, id: &SessionId, what: &[String]) -> anyhow::Result<()> {
     let mut all = was_read(db, id)?.unwrap_or_default();
     for one in what {
-        if !all.contains(one) && all.len() < MOST_READ {
-            all.push(one.clone());
-        }
+        all.retain(|it| it != one);
+        all.push(one.clone());
     }
+    all.drain(..all.len().saturating_sub(MOST_READ));
     let all = (!all.is_empty()).then(|| all.join("\n"));
     let sql = "INSERT INTO outside_readers (session_id, what)
                SELECT id, ?2 FROM sessions WHERE id = ?1
@@ -92,7 +92,7 @@ pub fn has_read(db: &Connection, id: &SessionId, what: &[String]) -> anyhow::Res
     exec(db, sql, params![id.0, all])
 }
 
-/// What the session's agents read of somebody else's: `None` for nothing, and an empty list when
+/// What the session's agents read of somebody else's, the newest last: `None` for nothing, and an empty list when
 /// it was not kept what.
 pub fn was_read(db: &Connection, id: &SessionId) -> anyhow::Result<Option<Vec<String>>> {
     let sql = "SELECT what FROM outside_readers WHERE session_id = ?1";

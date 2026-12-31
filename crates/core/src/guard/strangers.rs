@@ -2,16 +2,27 @@
 //! `read_issue` gives it without what the owner has not allowed; elsewhere the command runs, and the
 //! session's risky ones wait for the owner from then on, unless GitHub says it is all the owner's.
 
+use std::collections::HashMap;
+use std::path::Path;
+
+use super::code::repo_at;
 use super::instead::{field, full_name, given, method, subcommand};
 use super::reader::{Reader, UNKNOWN};
 use crate::commands::{Shell, Word};
+use crate::git;
 use crate::outside::{self, Listed, Page, Prints};
 
 /// What `--json` gives of an issue or a pull request that holds texts of others.
 const TEXTS: [&str; 4] = ["body", "comments", "reviews", "latestreviews"];
+/// What it gives of others than whoever wrote the item.
+const BESIDE: [&str; 5] = ["commits", "subissues", "parent", "blockedby", "blocking"];
 
 /// How often a loop may ask GitHub, each time with a look-up of its own.
 const MOST_TIMES: usize = 8;
+/// In how many folders one call has Git asked for their remotes.
+const MOST_FOLDERS: usize = 6;
+/// Parts of the API's paths of a repository that give texts.
+const GIVING: [&str; 4] = ["issues", "pulls", "events", "comments"];
 /// What GitHub CLI takes a value for, in a list or a search, that says which items it answers with.
 const PICKS: [&str; 41] = [
     "-R",
@@ -72,6 +83,13 @@ const PICKS_ALONE: [&str; 9] = [
 const SHOWS: [&str; 5] = ["--json", "-q", "--jq", "-t", "--template"];
 
 impl Reader<'_> {
+    /// The repository GitHub CLI takes from the folder, when that is another project's.
+    pub(super) fn repo_there(&self) -> Option<&str> {
+        let folder = self.path_of(self.cwd())?;
+        let found = self.protected.others.get(folder.trim_start_matches('/'))?;
+        (!self.protected.changes_gh).then_some(found)
+    }
+
     /// `named` is the repository the command tells, if any.
     fn is_own(&self, named: Option<&str>) -> bool {
         let own = self.protected.instead.repo.as_deref();
@@ -94,7 +112,7 @@ impl Reader<'_> {
         None
     }
 
-    fn prints(&self, it: Prints) {
+    pub(super) fn prints(&self, it: Prints) {
         let mut prints = self.protected.prints.borrow_mut();
         if !prints.contains(&it) {
             prints.push(it);
@@ -105,6 +123,7 @@ impl Reader<'_> {
     pub(super) fn gh_reads(&self, words: &[Word], texts: &[&str]) -> Option<String> {
         let (first, rest) = texts.split_first()?;
         let named = given(rest, "-R", "--repo").map(full_name);
+        let named = named.or_else(|| self.repo_there().map(str::to_owned));
         match *first {
             "issue" | "pr" => {
                 let subcommand = subcommand(rest)?;
@@ -118,7 +137,11 @@ impl Reader<'_> {
                 };
                 let is_view = subcommand == "view";
                 let comments = asks_for(&fields, &TEXTS[1..])
-                    || (is_view && rest.iter().any(|word| matches!(*word, "-c" | "--comments")));
+                    || (is_view
+                        && rest.iter().any(|word| {
+                            *word == "-c" || word.split('=').next() == Some("--comments")
+                        }));
+                let beside = asks_for(&fields, &BESIDE);
                 // An address names the repository too.
                 let page = rest.iter().find_map(|word| outside::github_page(word));
                 let named = page.map(|page| page.repo).or(named);
@@ -126,7 +149,8 @@ impl Reader<'_> {
                     return Some(outside::READ_ISSUE.into());
                 }
                 // A title alone is too useful to agents to refuse, but somebody wrote it too.
-                if whole || comments || fields.is_empty() || asks_for(&fields, &["title"]) {
+                if whole || comments || beside || fields.is_empty() || asks_for(&fields, &["title"])
+                {
                     let kind = if *first == "issue" {
                         "issue"
                     } else {
@@ -149,7 +173,7 @@ impl Reader<'_> {
                         true => outside::texts_in_repo(""),
                         false => what,
                     };
-                    self.prints_items(words, texts, what, whole, comments);
+                    self.prints_items(words, texts, what, whole, comments || beside);
                 }
                 None
             }
@@ -168,22 +192,24 @@ impl Reader<'_> {
         }
     }
 
-    /// Has whoever wrote the items looked up, where the text tells which they are. Who wrote the
-    /// comments is not looked up.
+    /// Has whoever wrote the items looked up, where the text tells which they are. `others` tells
+    /// that the command prints more than those wrote, such as comments, which is not looked up.
     fn prints_items(
         &self,
         words: &[Word],
         texts: &[&str],
         what: String,
         whole: bool,
-        comments: bool,
+        others: bool,
     ) {
-        let can_ask = !comments && !self.protected.changes_gh;
+        let can_ask = !others && !self.protected.changes_gh;
         let asked = can_ask.then(|| self.each_time(words, texts)).flatten();
         let listed = asked.and_then(|asked| {
             let each = asked.iter().map(|texts| {
                 let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
                 let (args, names_repo) = asking_ids(&texts, self.shell)?;
+                let of_branch = args.starts_with(&["pr".into(), "view".into()])
+                    && args.last().is_some_and(|word| word == "--");
                 let folder = match names_repo {
                     true => None,
                     false => Some(self.path_of(self.cwd())?),
@@ -194,6 +220,7 @@ impl Reader<'_> {
                     folder,
                     what,
                     whole,
+                    again: of_branch && self.protected.code.moves.get(),
                 }))
             });
             each.collect::<Option<Vec<Prints>>>()
@@ -207,6 +234,14 @@ impl Reader<'_> {
     fn each_time(&self, words: &[Word], texts: &[&str]) -> Option<Vec<Vec<String>>> {
         let values: Vec<_> = words.iter().map(|word| self.filled(word, &[])).collect();
         if values.iter().flatten().any(|value| value.contains(UNKNOWN)) {
+            return None;
+        }
+        // Bash makes several words of these.
+        let is_split = |(word, values): (&Word, &Vec<String>)| {
+            let apart = |c: char| c.is_whitespace() || "*?[".contains(c);
+            !word.quoted && word.text.contains('$') && values.iter().any(|it| it.contains(apart))
+        };
+        if self.shell == Shell::Bash && words.iter().zip(&values).any(is_split) {
             return None;
         }
         let mut varying = values.iter().filter(|values| values.len() != 1);
@@ -243,8 +278,10 @@ impl Reader<'_> {
             if !asks || query.contains("mutation") {
                 return None;
             }
-            let own = self.protected.instead.repo.as_deref()?;
-            let (_, name) = own.split_once('/')?;
+            let own = self.protected.instead.repo.as_deref();
+            let Some((_, name)) = own.and_then(|own| own.split_once('/')) else {
+                return self.strangers(Some(""));
+            };
             let mut names = query.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)));
             let about_own = names.any(|it| it.eq_ignore_ascii_case(name))
                 || ["{owner}", "{repo}", "=:owner", "=:repo"]
@@ -337,6 +374,10 @@ fn asking_ids(texts: &[&str], shell: Shell) -> Option<(Vec<String>, bool)> {
             continue;
         }
         let shows = SHOWS.contains(&name);
+        // A number of them picks what a search finds.
+        if name == "--comments" && *first != "search" {
+            return None;
+        }
         if !shows && !PICKS.contains(&name) {
             return None;
         }
@@ -437,6 +478,54 @@ fn names_fields(filter: &str) -> bool {
             && last_name != "items")
 }
 
+/// The repositories of those folders whose remotes are all on GitHub and none the project's own.
+/// Any other folder counts as the project's, which refuses more.
+pub(super) async fn repos_elsewhere(own: &str, folders: Vec<String>) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    for folder in folders.into_iter().take(MOST_FOLDERS) {
+        let at = match folder.contains(':') {
+            true => folder.clone(),
+            false => format!("/{}", folder.trim_start_matches('/')),
+        };
+        let at = Path::new(&at);
+        // Of the two only this one gives the addresses as Git changes them.
+        let Ok(remotes) = git::text(at, &["remote", "-v"]).await else {
+            continue;
+        };
+        let chosen = ["config", "--get-regexp", r"^remote\..*\.gh-resolved$"];
+        let chosen = git::text(at, &chosen).await.unwrap_or_default();
+        if let Some(repo) = repo_of_remotes(&remotes, &chosen, own) {
+            found.insert(folder.trim_start_matches('/').to_owned(), repo);
+        }
+    }
+    found
+}
+
+/// `chosen` has the remotes GitHub CLI was told to use, as Git's settings give them.
+fn repo_of_remotes(remotes: &str, chosen: &str, own: &str) -> Option<String> {
+    let mut named = Vec::new();
+    for line in remotes.lines() {
+        let (name, rest) = line.split_once('\t')?;
+        let address = rest.split_whitespace().next()?;
+        named.push((name, repo_at(address)?));
+    }
+    let told = chosen.lines().filter_map(|line| line.split_once(' '));
+    let told = told.map(|(_, value)| value.trim());
+    let told: Vec<String> = told
+        .filter(|value| *value != "base")
+        .map(full_name)
+        .collect();
+    let mut all = named.iter().map(|(_, repo)| repo).chain(&told);
+    if all.any(|repo| repo.eq_ignore_ascii_case(own)) {
+        return None;
+    }
+    let first = ["upstream", "github", "origin"]
+        .iter()
+        .find_map(|it| named.iter().find(|(name, _)| name == it));
+    let found = first.or(named.first()).map(|(_, repo)| repo.clone());
+    told.into_iter().next().or(found)
+}
+
 /// Whether the command may have GitHub CLI answer for another account or repository than Feresa's
 /// own look does.
 pub(super) fn changes_gh(command: &str) -> bool {
@@ -469,8 +558,12 @@ fn api_path(word: &str) -> Option<String> {
     let path = field(word).trim_start_matches('/').to_lowercase();
     let path = path.split('?').next().unwrap_or_default();
     let mut parts = path.strip_prefix("repos/")?.split('/');
-    let repo = format!("{}/{}", parts.next()?, parts.next()?);
-    let part = parts.next()?;
+    let (owner, name) = (parts.next()?, parts.next()?);
+    // One variable can hold both.
+    let (repo, part) = match owner.contains([UNKNOWN, '$']) && GIVING.contains(&name) {
+        true => (owner.to_owned(), name),
+        false => (format!("{owner}/{name}"), parts.next()?),
+    };
     let ends = path.rsplit('/').next().unwrap_or_default();
     let gives = match part {
         "issues" => !matches!(ends, "labels" | "assignees" | "lock" | "reactions"),
@@ -530,6 +623,7 @@ mod tests {
             "gh api graphql -F owner='{owner}' -F name='{repo}' -f query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issue(number:5){body}}}'",
             "curl 'https://api.github.com/search/issues?q=repo%3Aowner%2Fapp'",
             "R=owner/app; gh api repos/$R/issues/5",
+            "gh api \"repos/$FERESA_NOT_SET/issues/5/comments\"",
             "curl -s https://api.github.com/repos/owner/app/issues/5",
             "curl https://github.com/owner/app/pull/5 | head",
             "bash -c 'gh issue view 5'",
@@ -617,6 +711,12 @@ mod tests {
                 Some("q:/repos/other"),
             ),
             (
+                "Q='crash window'; gh search issues \"$Q\" --json title",
+                Shell::Bash,
+                "search issues --json id -- crash window",
+                None,
+            ),
+            (
                 "gh pr view 7 --json title",
                 Shell::Bash,
                 "pr view --json id -- 7",
@@ -646,6 +746,21 @@ mod tests {
     }
 
     #[test]
+    fn the_pull_request_of_a_branch_the_command_goes_to_is_looked_up_at_its_end_too() {
+        for (command, again) in [
+            ("git switch theirs && gh pr view --json title", true),
+            ("gh pr view --json title", false),
+            ("git switch theirs && gh pr view 7 --json title", false),
+        ] {
+            let prints = asked(command, Shell::Bash);
+            let [Prints::Listed(it)] = &prints[..] else {
+                panic!("{command}: {prints:?}");
+            };
+            assert_eq!(it.again, again, "{command}");
+        }
+    }
+
+    #[test]
     fn a_short_loop_is_looked_up_each_time() {
         let prints = asked(
             "for n in 5 7; do gh pr view $n --json title; done",
@@ -660,11 +775,77 @@ mod tests {
     }
 
     #[test]
+    fn a_command_in_another_projects_folder_is_about_that_one() {
+        let protected = || Protected {
+            instead: Instead {
+                browser: false,
+                repo: Some("Owner/App".into()),
+            },
+            others: [("q:/repos/other".into(), "other/thing".into())].into(),
+            ..Protected::default()
+        };
+        let judged = |command| {
+            let protected = protected();
+            let said = judge(command, Shell::Bash, r"Q:\Repos\app", &protected);
+            (said, protected.prints.into_inner())
+        };
+        for command in [
+            "cd ../other && gh issue view 5 --comments",
+            "cd ../other && gh api repos/{owner}/{repo}/issues/5",
+            "(cd /q/repos/other; gh api repos/:owner/:repo/issues/5)",
+        ] {
+            let (said, prints) = judged(command);
+            assert_eq!(said, None, "{command}");
+            let [Prints::Unknown(what)] = &prints[..] else {
+                panic!("{command}: {prints:?}");
+            };
+            assert!(what.ends_with(" in other/thing"), "{what}");
+        }
+        for command in [
+            "cd ../other && gh issue create -t x -b y",
+            "cd ../other && gh issue edit 5 --title x",
+        ] {
+            assert_eq!(judged(command), (None, Vec::new()), "{command}");
+        }
+        for command in [
+            "cd ../other && gh issue view 5 -R owner/app",
+            "(cd ../other); gh issue view 5",
+            "cd ../unknown && gh issue view 5",
+            "cd ../other && gh issue create -R owner/app -t x -b y",
+        ] {
+            assert!(judged(command).0.is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_folder_with_a_remote_of_the_project_is_the_projects() {
+        let repo =
+            |remotes: &str, chosen: &str| super::repo_of_remotes(remotes, chosen, "owner/app");
+        let of =
+            |name: &str, repo: &str| format!("{name}\thttps://github.com/{repo}.git (fetch)\n");
+        let both = of("origin", "me/thing") + &of("upstream", "other/thing");
+        assert_eq!(repo(&both, "").as_deref(), Some("other/thing"));
+        let ssh = "origin\tgit@github.com:Other/Thing.git (push)";
+        assert_eq!(repo(ssh, "").as_deref(), Some("other/thing"));
+        assert_eq!(repo("", ""), None);
+        assert_eq!(repo(&(both.clone() + &of("mine", "Owner/App")), ""), None);
+        assert_eq!(repo("origin\tgit@work:owner/app.git (fetch)", ""), None);
+        let chosen = "remote.origin.gh-resolved Owner/App";
+        assert_eq!(repo(&both, chosen), None);
+    }
+
+    #[test]
     fn what_cannot_be_looked_up_counts_as_a_strangers() {
         for command in [
             "gh issue view 5 -R other/thing --comments",
             "gh pr view 5 -R other/thing --json title,reviews",
             "gh pr status",
+            "gh pr view 5 --json title,commits",
+            "gh issue view 5 --json title,subIssues",
+            "gh issue view 5 --json parent",
+            "cd ../other && gh pr view -R other/thing --comments=true",
+            "for q in 'crash window' 'black screen'; do gh search issues $q --json title; done",
+            "O='-l bug -s all'; gh issue list $O",
             "gh issue list --search \"$(cat q.txt)\"",
             "gh issue list $OPTIONS",
             "for q in a b c d e f g h i; do gh search issues $q; done",

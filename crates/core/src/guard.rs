@@ -1,5 +1,5 @@
 //! Refuses a chat's command that would delete what is not its session's, do what Feresa has a
-//! tool for, or do on the Mac what the owner never allows. It reads the command's text, so one inside a script goes unseen; what Feresa itself
+//! tool for, or do on the Mac what the owner never allows. It reads the command's text, so a deletion inside a script goes unseen; what Feresa itself
 //! removes is checked in `made::remove`.
 
 mod app;
@@ -9,15 +9,18 @@ mod instead;
 mod merge;
 mod on_mac;
 mod reader;
+mod scripts;
 mod servers;
 mod strangers;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
 use feresa_agents::driver::HookAsk;
 use feresa_protocol::SessionId;
+use tokio::time::Instant;
 
 use crate::Core;
 use crate::commands::{Shell, split};
@@ -119,6 +122,10 @@ struct Protected {
     prints: RefCell<Vec<Prints>>,
     /// Feresa cannot ask GitHub CLI the same.
     changes_gh: bool,
+    /// The scripts it runs are looked into for what they print.
+    reads_scripts: bool,
+    /// The repositories of folders of other projects, by the folder without a slash before it.
+    others: HashMap<String, String>,
     code: Code,
 }
 
@@ -222,61 +229,106 @@ impl Protected {
     }
 }
 
-/// Why the session's chat must not run the command it is about to. The folders it would have
-/// deleted are kept, so that finishing the session can name those still there.
-pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Option<String> {
-    let command = ask.input.get("command")?.as_str()?.to_owned();
-    let shell = Shell::of(&ask.tool);
-    let cwd = ask.cwd.to_string_lossy().into_owned();
+/// Why the session's chat must not run the commands of one call, which are all judged by what is
+/// protected now. The folders they would have deleted are kept, so that finishing the session can
+/// name those still there.
+pub(crate) async fn refuses(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Option<String> {
+    let commands: Vec<Asked> = asks.iter().filter_map(Asked::of).collect();
+    let first = asks.first().filter(|_| !commands.is_empty())?;
+    let until = Instant::now() + outside::LOOK_UP;
     let judged = async {
-        let protected = Protected {
-            changes_gh: strangers::changes_gh(&command),
+        let mut protected = Protected {
+            reads_scripts: true,
             ..Protected::read(core, id).await?
         };
+        if let Some(own) = protected.instead.repo.clone() {
+            let folders = folders_of_gh(&commands, &protected);
+            protected.others = strangers::repos_elsewhere(&own, folders).await;
+        }
         let judged = tokio::task::spawn_blocking(move || {
-            let refusal = judge(&command, shell, &cwd, &protected);
-            let prints = protected.prints.into_inner();
-            let takes = (protected.instead.repo, protected.code);
-            (
-                refusal,
-                protected.wanted.into_inner(),
-                protected.merges,
-                prints,
-                takes,
-            )
+            let mut codes = Vec::new();
+            let mut refusal = None;
+            for one in commands {
+                protected.changes_gh |= strangers::changes_gh(&one.command);
+                refusal = judge(&one.command, one.shell, &one.cwd, &protected);
+                if refusal.is_some() {
+                    break;
+                }
+                codes.push((std::mem::take(&mut protected.code), one.ask));
+            }
+            (refusal, protected, codes)
         });
         anyhow::Ok(judged.await?)
     };
-    match judged.await {
-        Ok((None, _, merges, prints, (repo, code))) => {
-            // Side by side, as Claude Code does not wait long.
-            let (_, taken) = tokio::join!(
-                outside::prints(core, id, prints, ask),
-                outside::takes(core, id, repo.as_deref(), code, ask)
-            );
-            match taken {
-                Ok(None) => merge::held(core, id, merges).await,
-                Ok(refusal) => refusal,
-                Err(err) => {
-                    tracing::error!(session = %id.0, "whose code a command brings is not kept: {err:#}");
-                    Some(NOT_KEPT.into())
-                }
-            }
-        }
-        Ok((refusal, wanted, ..)) => {
-            if !wanted.is_empty() {
-                keep(core, id, wanted).await;
-            }
-            refusal
-        }
+    let (refusal, protected, codes) = match judged.await {
+        Ok(judged) => judged,
         Err(err) => {
             tracing::error!(session = %id.0, "judging a command failed: {err:#}");
-            Some(
+            return Some(
                 "Feresa could not tell what this command deletes, so it did not run. Try again."
                     .into(),
-            )
+            );
+        }
+    };
+    if refusal.is_some() {
+        let wanted = protected.wanted.into_inner();
+        if !wanted.is_empty() {
+            keep(core, id, wanted).await;
+        }
+        return refusal;
+    }
+    let (prints, merges) = (protected.prints.into_inner(), protected.merges);
+    let repo = protected.instead.repo;
+    let takes = async {
+        for (code, ask) in codes {
+            let refusal = outside::takes(core, id, repo.as_deref(), code, &ask, until).await?;
+            if refusal.is_some() {
+                return Ok(refusal);
+            }
+        }
+        anyhow::Ok(None)
+    };
+    // Side by side, as Claude Code does not wait long.
+    match tokio::join!(outside::prints(core, id, prints, first), takes).1 {
+        Ok(None) => merge::held(core, id, merges).await,
+        Ok(refusal) => refusal,
+        Err(err) => {
+            tracing::error!(session = %id.0, "whose code a command brings is not kept: {err:#}");
+            Some(NOT_KEPT.into())
         }
     }
+}
+
+/// One command a call runs.
+struct Asked {
+    ask: HookAsk,
+    command: String,
+    shell: Shell,
+    cwd: String,
+}
+
+impl Asked {
+    fn of(ask: &HookAsk) -> Option<Asked> {
+        Some(Asked {
+            command: ask.input.get("command")?.as_str()?.to_owned(),
+            shell: Shell::of(&ask.tool),
+            cwd: ask.cwd.to_string_lossy().into_owned(),
+            ask: ask.clone(),
+        })
+    }
+}
+
+/// The folders in which the commands may start GitHub CLI, but for the session's own.
+fn folders_of_gh(commands: &[Asked], protected: &Protected) -> Vec<String> {
+    let mut folders = Vec::new();
+    for one in commands.iter().filter(|one| one.command.contains("gh")) {
+        let temp = protected.temp.clone().unwrap_or_else(std::env::temp_dir);
+        folders.extend(folders_run_in(&one.command, one.shell, &one.cwd, temp));
+    }
+    folders.sort();
+    folders.dedup();
+    folders.retain(|folder| !protected.own.contains(folder));
+    folders
 }
 
 const NOT_KEPT: &str =

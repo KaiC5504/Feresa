@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 pub use self::advisor::{Advice, ClaudeOutsideAdvisor, NoOutsideAdvisor, OutsideAdvisor, Passage};
-pub(crate) use self::code::{Held, holds, takes};
+pub(crate) use self::code::{Held, LOOK_UP, holds, takes};
 pub(crate) use self::listed::{Listed, Printing, Prints, prints};
 pub(crate) use self::merged::Merges;
 pub(crate) use self::read::read;

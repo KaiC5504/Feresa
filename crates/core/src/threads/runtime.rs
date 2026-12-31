@@ -112,8 +112,8 @@ async fn judged_elsewhere(
     ask: &HookAsk,
 ) -> Result<Option<Held>, String> {
     let commands = guard::commands_in(ask);
-    for command in &commands {
-        if let Some(reason) = guard::refuses(core, id, command).await {
+    let judged = async {
+        if let Some(reason) = guard::refuses(core, id, &commands).await {
             tracing::info!(
                 tool = ask.tool,
                 reason,
@@ -121,20 +121,15 @@ async fn judged_elsewhere(
             );
             return Err(reason);
         }
-    }
-    let (mut why, mut code): (Vec<String>, Vec<_>) = Default::default();
-    for command in &commands {
-        let Some(held) = outside::holds(core, id, command).await else {
-            continue;
-        };
-        if !why.contains(&held.why) {
-            why.push(held.why);
-        }
-        code.extend(held.code);
-    }
-    let why = why.join("\n\n");
-    Ok((!why.is_empty()).then_some(Held { why, code }))
+        Ok(outside::holds(core, id, &commands).await)
+    };
+    let judged = tokio::time::timeout(JUDGED, judged).await;
+    judged.unwrap_or_else(|_| Err(TOO_LONG.to_owned()))
 }
+
+/// Claude Code waits 30 s for a word on a call, and blocks it without saying why.
+const JUDGED: Duration = Duration::from_secs(26);
+const TOO_LONG: &str = "Feresa could not look at all commands of this call in time, so none ran. Give it fewer commands at once.";
 
 const NO_NAME: &str = "Feresa held this command; nothing is wrong with it. The owner sees what runs in the background by its description, and it has none. Make this call again with one: what the command is for, in a few plain words without command or file names, such as \"Waiting for the checks on GitHub\".";
 
@@ -1082,7 +1077,9 @@ impl ThreadTask {
                 }
             }
             HookPoint::BeforeShell => {
-                if let Some(reason) = guard::refuses(&core, &self.session_id, &ask).await {
+                if let Some(reason) =
+                    guard::refuses(&core, &self.session_id, std::slice::from_ref(&ask)).await
+                {
                     tracing::info!(thread = %self.id.0, reason, "a command was refused");
                     HookAnswer::Refuse(reason)
                 } else if let Some(reason) = unnamed(&ask).or_else(|| waits::too_long(&ask)) {
@@ -1100,7 +1097,8 @@ impl ThreadTask {
                     );
                     HookAnswer::Refuse(reason)
                 } else {
-                    let held = outside::holds(&core, &self.session_id, &ask).await;
+                    let held =
+                        outside::holds(&core, &self.session_id, std::slice::from_ref(&ask)).await;
                     // Claude Code tells of no end of a Monitor.
                     if ask.tool != "Monitor" {
                         core.commands
