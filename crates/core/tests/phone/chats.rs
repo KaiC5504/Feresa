@@ -20,7 +20,9 @@ use tokio::sync::Semaphore;
 
 use super::common::fake_claude;
 use super::keys::{NAMED, new_key, set};
-use super::lab::{Agent, Lab, Link, Phone, Window, item, permission, read_code, start_core, text};
+use super::lab::{
+    Agent, Lab, Link, Phone, Window, item, permission, read_code, start_core, text, within,
+};
 use super::pushes::{DEVICE, FakeApple, notes_only, tell_pc};
 
 fn waiting(home: &[HomeSession]) -> Vec<&str> {
@@ -527,6 +529,39 @@ async fn an_ask_is_found_however_much_came_after_it() {
     lab.stop().await;
 }
 
+fn is_not_taken(reply: &Reply) -> bool {
+    let code = Failure::Unavailable;
+    matches!(reply, Reply::Failed { code: got, .. } if *got == code)
+}
+
+/// What the agent is given, while the phone hears each time that it has not taken it. The phone's
+/// wait can run out before the answer is even passed on, so it asks until it was.
+async fn given_not_taken(link: &mut Link, agent: &mut Agent, ask: impl Fn() -> Request) -> Input {
+    let given = async {
+        loop {
+            let reply = link.ask(ask()).await;
+            assert!(is_not_taken(&reply), "{reply:?}");
+            if let Some(input) = agent.has_answer() {
+                break input;
+            }
+        }
+    };
+    within("the agent was not answered", given).await
+}
+
+/// What the answer came to, asked for until the phone's wait is long enough to hear it.
+async fn came_to(link: &mut Link, ask: impl Fn() -> Request) -> Reply {
+    let over = async {
+        loop {
+            let reply = link.ask(ask()).await;
+            if !is_not_taken(&reply) {
+                break reply;
+            }
+        }
+    };
+    within("the answer came to nothing", over).await
+}
+
 #[tokio::test]
 async fn an_answer_the_agent_does_not_take_is_given_once() {
     let mut lab = Lab::with(|config| {
@@ -537,26 +572,25 @@ async fn an_answer_the_agent_does_not_take_is_given_once() {
     asks(&agent, "one").await;
     asks(&agent, "two").await;
     let (_phone, mut link) = lab.phone().await;
-    let not_taken = |reply: Reply| {
-        let code = Failure::Unavailable;
-        assert!(
-            matches!(&reply, Reply::Failed { code: got, .. } if *got == code),
-            "{reply:?}"
-        );
-    };
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| waiting(home).len() == 2)
+        .await;
     let one = || give("a", &thread, "one", Answer::Allow);
-    not_taken(link.ask(one()).await);
-    assert!(is_decision(&agent.answer().await, "one", Decision::Allowed));
+    let given = given_not_taken(&mut link, &mut agent, one).await;
+    assert!(is_decision(&given, "one", Decision::Allowed));
     for _ in 0..2 {
-        not_taken(link.ask(one()).await);
+        let reply = link.ask(one()).await;
+        assert!(is_not_taken(&reply), "{reply:?}");
     }
     agent.has_no_answer();
     agent.put(permission("one", Decision::Allowed)).await;
-    assert_eq!(link.ask(one()).await, answered(AskState::Allowed, true));
+    let taken = came_to(&mut link, one).await;
+    assert_eq!(taken, answered(AskState::Allowed, true));
 
     // It ends with the chat, too.
     let two = || give("b", &thread, "two", Answer::Allow);
-    not_taken(link.ask(two()).await);
+    let given = given_not_taken(&mut link, &mut agent, two).await;
+    assert!(is_decision(&given, "two", Decision::Allowed));
     tokio::spawn(agent.leaves_when_let_go());
     let deleted = SessionDeleteParams {
         session_id: thread.session_id.clone(),
@@ -565,15 +599,7 @@ async fn an_answer_the_agent_does_not_take_is_given_once() {
         agreed: None,
     };
     lab.window.call::<SessionDelete>(deleted).await.unwrap();
-    let gone = loop {
-        match link.ask(two()).await {
-            Reply::Failed {
-                code: Failure::Unavailable,
-                ..
-            } => {}
-            other => break other,
-        }
-    };
+    let gone = came_to(&mut link, two).await;
     // Asked while the chat is being deleted, what it waited for is over but still there.
     let not_found = matches!(
         gone,
