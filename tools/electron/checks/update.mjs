@@ -64,13 +64,13 @@ export default async function update(says) {
     placeWindow(builds.before.folder, "before", dataDir);
 
     const env = { FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off", FERESA_TAKE_PLACE: "1" };
-    // A build staged before the start is judged as soon as the page has its core, not at the next minute.
-    stage(layout, builds.first, exes.first, true);
     let since = Date.now();
     start(layout, env);
     let page;
     ({ browser, page } = await electronPage(layout, since));
+    // Held before it is staged: a build that is there at the start can go in before the check has the page.
     await holdUpdate(page);
+    stage(layout, builds.first, exes.first, true);
     await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
     const before = windowOf(layout, "before") ?? fail("the installed window does not run from its folder");
     started.add(before.pid);
@@ -143,7 +143,7 @@ export default async function update(says) {
     says("a core that does not start gives its place back to the one before, and the window reaches it");
   } catch (error) {
     const log = join(layout.scratch, "window.log");
-    throw new Error(`${error.message}\n${existsSync(log) ? readFileSync(log, "utf8").slice(-2000) : ""}`);
+    throw new Error(`${error.stack}\n${existsSync(log) ? readFileSync(log, "utf8").slice(-2000) : ""}`);
   } finally {
     leave(browser);
     await cleanUp(layout);
