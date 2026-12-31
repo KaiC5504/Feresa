@@ -1489,6 +1489,7 @@ impl ThreadTask {
     /// on go to the next one.
     async fn agent_ended(&mut self, cut: Cut<'_>, conversation_gone: bool) {
         let was_busy = self.busy();
+        // Claude Code itself tells a turn that is carried on, but starts none for it.
         let lost = if was_busy {
             Vec::new()
         } else {
