@@ -619,7 +619,7 @@ fn api_item(word: &str) -> Option<(&'static str, &str, bool)> {
         !part.is_empty() && part.chars().all(plain)
     };
     let is_number = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
-    (is_number && parts.iter().all(|part| is_plain(part))).then_some((kind, number, comments))
+    (is_number && parts.iter().all(is_plain)).then_some((kind, number, comments))
 }
 
 /// The repository of a path of the API that gives texts of others.

@@ -557,7 +557,7 @@ fn github_lists(items: &[(u32, &str, &str)]) {
             "title": title,
             "author": {"__typename": kind, "login": by},
             "viewerDidAuthor": *by == "owner",
-            "repository": {"nameWithOwner": "o/app"},
+            "repository": {"nameWithOwner": "o/app", "viewerCanAdminister": true},
         })
     });
     let nodes: Vec<Value> = nodes.collect();

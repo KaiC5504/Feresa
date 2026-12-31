@@ -292,8 +292,11 @@ impl<'a> Reader<'a> {
         }
         let all = words;
         let mut words = self.without_prefix(all);
-        let before = &all[..all.len() - words.len()];
-        if before.iter().any(|word| program(word) == "xargs") {
+        let (before, after) = all.split_at(all.len() - words.len());
+        // What `xargs` adds can be the item that GitHub CLI is asked for.
+        if after.first().is_some_and(|word| program(word) == "gh")
+            && before.iter().any(|word| program(word) == "xargs")
+        {
             words.push(Word {
                 text: UNKNOWN.into(),
                 ..Word::default()
