@@ -62,30 +62,23 @@ const ICONS = {
   web: "chat.globe",
 };
 
-/** Those the PC has no path for in its sets, in the same style. */
+/** Those the PC draws in the middle of a component: its file, and the text they come after. */
+const MARKS = {
+  batch: ["apps/desktop/src/drafts/BatchCard.tsx", "function BatchMark() {"],
+  draft: ["apps/desktop/src/drafts/icons.tsx", "function DraftMark() {"],
+  pullFailed: ["apps/desktop/src/drafts/icons.tsx", 'props.checks === "failure" ? ('],
+};
+
+/** Those only the phone has, some of them drawn over one of the PC's. */
 const OWN = {
-  // BatchMark in drafts/BatchCard.tsx.
-  batch: "M9 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM14.5 6.6a6 6 0 0 1 0 10.8",
-  choose: "M8 9.5l4-4 4 4M8 14.5l4 4 4-4",
-  // DraftMark in drafts/icons.tsx, whose dashes are arcs here.
-  draft: dashes(8, 3.2 / 8),
-  phoneOff: "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM2.5 5.5l19 13",
-  // PullMark in drafts/icons.tsx, with failed checks.
-  pullFailed:
-    "M6 8.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8zM6 20.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8zM6 8.4v7.2M18 10.4V10a3 3 0 0 0-3-3h-4M13 4.5l-2.5 2.5L13 9.5M15 15l6 6M21 15l-6 6",
-  question: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM9.7 9.9a2.3 2.3 0 1 1 3.5 2c-.8.5-1.2.9-1.2 1.6M12 16.3v.01",
+  choose: { path: "M8 9.5l4-4 4 4M8 14.5l4 4 4-4" },
+  // The phone without its button, crossed out.
+  phoneOff: { on: "ui.phone", firstLine: true, path: "M2.5 5.5l19 13" },
+  question: { on: "chat.circle", path: "M9.7 9.9a2.3 2.3 0 1 1 3.5 2c-.8.5-1.2.9-1.2 1.6M12 16.3v.01" },
 };
 
 /** Filled as well as stroked on the PC (`.composer-stop`). */
 const FILLED = ["stop"];
-
-function dashes(count, sweep) {
-  const at = (angle) => `${12 + 8 * Math.cos(angle)} ${12 + 8 * Math.sin(angle)}`;
-  return Array.from({ length: count }, (_, i) => {
-    const from = (i * 2 * Math.PI) / count;
-    return `M${at(from)}A8 8 0 0 1 ${at(from + sweep)}`;
-  }).join("");
-}
 
 const root = new URL("..", import.meta.url);
 const read = (file) => readFileSync(new URL(file, root), "utf8").replaceAll("\r\n", "\n");
@@ -94,6 +87,34 @@ function pathsIn(file) {
   const table = read(file).match(/^const paths = (\{\n.*?\n\})/ms)?.[1];
   if (table === undefined) throw new Error(`${file} has no "const paths" table any more`);
   return new Function(`return ${table}`)();
+}
+
+/** The circles and paths between the first tag after `start` and the one that closes it, each as a path. */
+function drawnIn(file, start) {
+  const inside = read(file).split(start)[1]?.match(/<(?:svg|Mark)?(?:\s[^>]*)?>(.*?)<\/(?:svg|Mark)?>/s)?.[1];
+  if (inside === undefined) throw new Error(`${file} has no drawing after "${start}" any more, which the iPhone app uses`);
+  const shape = /<(circle|path)((?:\s+[\w-]+="[^"]*")*)\s*\/>/g;
+  const unread = inside.replace(shape, "").trim();
+  if (unread !== "") throw new Error(`cannot read "${unread}" after "${start}" in ${file}`);
+  return [...inside.matchAll(shape)].map(([text, tag, attributes]) => {
+    const given = Object.fromEntries([...attributes.matchAll(/([\w-]+)="([^"]*)"/g)].map((found) => found.slice(1)));
+    const { class: _, d, cx, cy, r, "stroke-dasharray": dash, ...others } = given;
+    if (Object.keys(others).length > 0 || (tag === "path" && dash !== undefined)) throw new Error(`cannot read ${text} in ${file}`);
+    if (tag === "path") return d;
+    return dash === undefined ? circle(+cx, +cy, +r) : dashes(+cx, +cy, +r, ...dash.split(/[\s,]+/).map(Number));
+  });
+}
+
+const circle = (x, y, r) => `M${x} ${y + r}a${r} ${r} 0 1 0 0 ${-2 * r} ${r} ${r} 0 0 0 0 ${2 * r}z`;
+
+/** A dashed circle as arcs: as many dashes as fit whole, evenly apart. */
+function dashes(x, y, r, dash, gap = dash) {
+  const at = (angle) => `${x + r * Math.cos(angle)} ${y + r * Math.sin(angle)}`;
+  const count = Math.floor((2 * Math.PI * r) / (dash + gap));
+  return Array.from({ length: count }, (_, i) => {
+    const from = (i * 2 * Math.PI) / count;
+    return `M${at(from)}A${r} ${r} 0 0 1 ${at(from + dash / r)}`;
+  }).join("");
 }
 
 /** An arc as curves, each of a quarter turn at most (SVG 1.1, F.6.5). */
@@ -189,19 +210,31 @@ function plain(path) {
     }
     bend = bent;
   }
+  if (out.length === 0) throw new Error(`nothing is drawn by the path "${path}"`);
   return out.join(" ");
 }
 
 function swift() {
   const sets = Object.fromEntries(Object.entries(SOURCES).map(([set, file]) => [set, pathsIn(file)]));
-  const all = Object.entries(ICONS).map(([name, source]) => {
+  const inSet = (source) => {
     const [set, theirs] = source.split(/\.(.*)/s);
     const path = sets[set][theirs];
     if (path === undefined) throw new Error(`${SOURCES[set]} has no "${theirs}" any more, which the iPhone app uses`);
-    return { name, path, from: `${theirs} in ${SOURCES[set]}` };
+    return { path, from: `${theirs} in ${SOURCES[set]}` };
+  };
+  const fromSets = Object.entries(ICONS).map(([name, source]) => {
+    const { path, from } = inSet(source);
+    return { name, paths: [path], from };
   });
-  for (const [name, path] of Object.entries(OWN)) all.push({ name, path, from: "own drawing in tools/phone-icons.mjs" });
-  all.sort((a, b) => (a.name < b.name ? -1 : 1));
+  const marks = Object.entries(MARKS).map(([name, [file, start]]) => ({ name, paths: drawnIn(file, start), from: `drawn in ${file}` }));
+  const own = Object.entries(OWN).map(([name, { on, firstLine, path }]) => {
+    const from = "own drawing in tools/phone-icons.mjs";
+    if (on === undefined) return { name, paths: [path], from };
+    const under = inSet(on);
+    const theirs = firstLine ? under.path.split(/(?=M)/)[0] : under.path;
+    return { name, paths: [theirs, path], from: `${from}, on ${under.from}` };
+  });
+  const all = [...fromSets, ...marks, ...own].sort((a, b) => (a.name < b.name ? -1 : 1));
   return `// Written by tools/phone-icons.mjs from the PC's icons. Change those, or that script, and run it again.
 
 /// The PC's icons, each on its 24 point grid.
@@ -213,7 +246,7 @@ ${all.map(({ name, from }) => `    /// ${from}\n    case ${name}`).join("\n")}
 
     var outline: String {
         switch self {
-${all.map(({ name, path }) => `        case .${name}: "${plain(path)}"`).join("\n")}
+${all.map(({ name, paths }) => `        case .${name}: "${paths.map(plain).join(" ")}"`).join("\n")}
         }
     }
 }
