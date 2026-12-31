@@ -59,6 +59,7 @@ import { createPillPlace } from "./flows/pillPlace";
 import { createRestoredNotice } from "./flows/restored";
 import { UpdatePill, waitsUntil } from "./flows/UpdatePill";
 import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
+import type { TripPlace } from "./flows/TripList";
 import { StartSettingsDialog } from "./flows/StartSettings";
 import { type FolderHere, LoadRings } from "./panel/LoadRings";
 import { PanelCards } from "./panel/PanelCards";
@@ -1242,6 +1243,13 @@ export function App(props: {
   }
 
   const othersAfar = () => (devices.devices()?.devices ?? []).flatMap((it) => hub.device(it.id) ?? []);
+  const tripPlaces = (): TripPlace[] => [
+    { id: "here", conn: local },
+    ...othersAfar().flatMap(({ id, name, away }) => {
+      const conn = hub.connectionTo(id);
+      return conn === undefined || away !== undefined ? [] : [{ id, name, conn }];
+    }),
+  ];
 
   function deviceMenu(deviceId: string, at: Point) {
     const there = realProjects().filter((p) => hub.projectOn(deviceId, p.id) !== undefined);
@@ -1546,6 +1554,7 @@ export function App(props: {
                               look: (deviceId) => lookAtBoth(hub, local, project, deviceId),
                             }
                       }
+                      trips={tripPlaces()}
                       onStart={(picked) => start(project.id, picked)}
                       onLeave={() => leavePage()}
                     />

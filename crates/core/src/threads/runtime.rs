@@ -60,7 +60,7 @@ use crate::store::threads::{self, ThreadChange};
 use crate::store::{new_id, now_ms, sessions};
 use crate::titles;
 use crate::works_in::{self, Step};
-use crate::{Core, areas, guard, made, moves, outside, runs};
+use crate::{Core, areas, guard, made, moves, outside, runs, trips};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -1064,6 +1064,8 @@ impl ThreadTask {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
                 core.programs.answered(&self.id, &ask);
                 outside::code::ended(&core, &self.session_id, &ask).await;
+                let (project, session) = (&self.project_id, &self.session_id);
+                trips::count(&core, project, session, &self.id, workdir, &ask).await;
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 let closed = core.browser.take_closed(&self.id);
                 let reminder = ask.agent_id.is_none().then(|| {

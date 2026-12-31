@@ -1,0 +1,80 @@
+/* Takes no room of its own: the list comes a moment after the page, and must not push the message box up. */
+.trips-place {
+  align-self: center;
+  width: 100%;
+  max-width: var(--column-w);
+  height: 0;
+}
+
+.trips {
+  animation: trips-in 200ms ease-out;
+}
+
+@keyframes trips-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.trips-title {
+  padding: 12px 16px 2px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.trip {
+  gap: 10px;
+  padding: 10px 10px 10px 16px;
+}
+
+.trip + .trip,
+.trips ul + .trips-note {
+  border-top: 1px solid var(--line);
+}
+
+.trip-name {
+  font-weight: 600;
+}
+
+.trip-about {
+  color: var(--text-3);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trip-problem {
+  color: var(--del);
+  font-size: 13px;
+}
+
+.trip-clear {
+  width: var(--chip-h);
+  height: var(--chip-h);
+  color: var(--text-3);
+}
+
+.trips-note {
+  padding: 10px 16px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+/* The room under the message box ends before the third, and then before the second. */
+@media (max-height: 720px) {
+  .trip:nth-child(n + 3) {
+    display: none;
+  }
+}
+
+@media (max-height: 620px) {
+  .trip:nth-child(n + 2) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trips {
+    animation: none;
+  }
+}

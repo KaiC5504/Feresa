@@ -376,12 +376,32 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE thread_state ADD COLUMN in_background INTEGER NOT NULL DEFAULT 0;
     ",
-    // 28: what a session read of others' texts, a line for each. A mark from before has none, and
+    // 28: what commands failed on, `project_id` being empty for what is missing on the whole
+    // device, and the chats each happened in, which it goes on counting once they are deleted
+    "
+    CREATE TABLE trips (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        times INTEGER NOT NULL,
+        since_ms INTEGER NOT NULL,
+        last_ms INTEGER NOT NULL,
+        was_listed INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (kind, name, project_id)
+    );
+    CREATE TABLE trip_chats (
+        trip_id INTEGER NOT NULL REFERENCES trips (id) ON DELETE CASCADE,
+        thread_id TEXT NOT NULL,
+        PRIMARY KEY (trip_id, thread_id)
+    ) WITHOUT ROWID;
+    ",
+    // 29: what a session read of others' texts, a line for each. A mark from before has none, and
     // counts for nothing.
     "
     ALTER TABLE outside_readers ADD COLUMN what TEXT;
     ",
-    // 29: the commits kept as a stranger's only while GitHub cannot say that they are the owner's,
+    // 30: the commits kept as a stranger's only while GitHub cannot say that they are the owner's,
     // with each pull request that can be in one
     "
     CREATE TABLE outside_undecided (
@@ -477,7 +497,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28] {
+        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28, 29] {
             moves_up_from(schema).await;
         }
     }
