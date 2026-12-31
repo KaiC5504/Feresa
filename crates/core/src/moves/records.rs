@@ -257,14 +257,15 @@ pub fn write(
         branch_reused && !in_project,
         epoch,
     )?;
-    if records.read_outside {
-        outside::has_read(tx, &sent.id, &records.outside_read)?;
-    }
     for pull in &records.outside_code {
         outside::take_code(tx, &sent.id, pull)?;
     }
     for printed in &records.outside_printed {
         outside::print_code(tx, &sent.id, printed)?;
+    }
+    // Last, as keeping the code names that as the newest read.
+    if records.read_outside {
+        outside::has_read(tx, &sent.id, &records.outside_read)?;
     }
     outside::keep_commits(tx, &records.outside_commits)?;
     for commit in &records.outside_undecided {
