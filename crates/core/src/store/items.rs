@@ -15,6 +15,8 @@ pub struct Stored {
     pub items: Vec<Item>,
     /// The key of the agent's child and how far into its records the saved chat reaches.
     pub agent: Option<(String, Position)>,
+    /// Work ran in the background when it was saved.
+    pub in_background: bool,
 }
 
 /// One item as stored: its id, its index in the thread, and its JSON.
@@ -26,20 +28,22 @@ pub struct Row {
 
 /// A thread that has never been saved has seq 0 and no items.
 pub fn load(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<Stored> {
-    type StateRow = (i64, String, Option<String>, [i64; 3]);
-    let sql = "SELECT seq, meta_json, agent_key, tape_seq, tape_out, tape_writes
+    type StateRow = (i64, String, Option<String>, [i64; 3], bool);
+    let sql = "SELECT seq, meta_json, agent_key, tape_seq, tape_out, tape_writes, in_background
          FROM thread_state WHERE thread_id = ?1";
     let state: Option<StateRow> = row(db, sql, [&thread_id.0], |row| {
         let tape = [row.get(3)?, row.get(4)?, row.get(5)?];
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?, tape))
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, tape, row.get(6)?))
     })?;
     let mut stored = Stored {
         seq: 0,
         meta: ThreadMeta::default(),
         items: Vec::new(),
         agent: None,
+        in_background: false,
     };
-    if let Some((seq, meta, key, [tape_seq, tape_out, tape_writes])) = state {
+    if let Some((seq, meta, key, [tape_seq, tape_out, tape_writes], in_background)) = state {
+        stored.in_background = in_background;
         if let Some(key) = key {
             let position = Position {
                 seq: u64::try_from(tape_seq).context("a stored tape seq is negative")?,
@@ -196,12 +200,15 @@ pub fn save_in(
     let position = position.unwrap_or_default();
     db.execute(
         "INSERT INTO thread_state
-            (thread_id, seq, meta_json, agent_key, tape_seq, tape_out, tape_writes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            (thread_id, seq, meta_json, agent_key, tape_seq, tape_out, tape_writes,
+             in_background)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+             EXISTS (SELECT 1 FROM json_each(?3, '$.background_tasks')
+                     WHERE json_extract(value, '$.ended') IS NULL))
          ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq,
             meta_json = excluded.meta_json, agent_key = excluded.agent_key,
             tape_seq = excluded.tape_seq, tape_out = excluded.tape_out,
-            tape_writes = excluded.tape_writes",
+            tape_writes = excluded.tape_writes, in_background = excluded.in_background",
         params![
             thread_id.0,
             i64::try_from(seq)?,

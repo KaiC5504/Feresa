@@ -330,6 +330,10 @@ struct Entry {
     commands: mpsc::UnboundedSender<Command>,
 }
 
+/// Starts the id of a message in which Feresa tells the agent what was cut off, which the owner
+/// did not write.
+pub(crate) const CUT_OFF_ID: &str = "cut-off-";
+
 impl Threads {
     /// Unsubscribes dropped connections everywhere and starts letting idle agents go.
     pub(crate) fn start(self: &Arc<Self>, core: &Core) {

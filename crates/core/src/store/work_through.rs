@@ -7,6 +7,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{exec, json, jsons, row};
+use crate::threads::CUT_OFF_ID;
 
 /// A project's run through its issues, with what only the core needs of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,14 +134,16 @@ pub fn is_by_itself(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
     Ok(row(db, sql, [&id.0], |row| row.get(0))?.unwrap_or(false))
 }
 
-/// How many messages were sent in the chat, the owner's and Feresa's.
+/// How many messages were sent in the chat, the owner's and Feresa's, without those that only tell
+/// the agent what was cut off.
 pub fn messages(db: &Connection, chat: &ThreadId) -> anyhow::Result<u32> {
     Ok(db
         .prepare_cached(
             "SELECT count(*) FROM items
-             WHERE thread_id = ?1 AND json_extract(json, '$.body.type') = 'user_message'",
+             WHERE thread_id = ?1 AND json_extract(json, '$.body.type') = 'user_message'
+               AND substr(item_id, 1, length(?2)) != ?2",
         )?
-        .query_row([&chat.0], |row| row.get(0))?)
+        .query_row([&chat.0, CUT_OFF_ID], |row| row.get(0))?)
 }
 
 /// Whether the chat's last turn ended on an error, which is said last in it.

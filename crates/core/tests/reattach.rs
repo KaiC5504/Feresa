@@ -1053,6 +1053,46 @@ async fn migration_8_adds_the_save_point() {
     assert_eq!(schema, MIGRATIONS.len() as i64);
 }
 
+/// Quits with a command running in the background, and starts a core again once `then` is done.
+async fn quit_with_a_command_running(then: impl FnOnce(&Connection)) -> Vec<String> {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "start ping -n 600 127.0.0.1").await;
+    let running_task = |s: &ThreadState| s.meta.background_tasks.iter().any(|t| t.ended.is_none());
+    a.until(&mut chat, |s| idle(s) && running_task(s)).await;
+    first.stop(Stop::Quit).await;
+    then(&lab.db());
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let mut chat = b.open(&lab.thread).await;
+    b.until(&mut chat, |s| idle(s) && !running_task(s)).await;
+    let told = chat.items.iter().filter_map(|item| match &item.body {
+        ItemBody::UserMessage { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    let told = told.skip(1).collect();
+    lab.finish(second).await;
+    told
+}
+
+#[tokio::test]
+async fn a_chat_is_told_of_a_command_that_a_quit_cut_off() {
+    let told = quit_with_a_command_running(|_| {}).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Feresa was closed"), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_chat_saved_before_that_was_known_is_not_started() {
+    let told = quit_with_a_command_running(|db| {
+        let sql = "UPDATE thread_state SET in_background = 0";
+        assert_eq!(db.execute(sql, []).unwrap(), 1);
+    })
+    .await;
+    assert_eq!(told, [""; 0]);
+}
+
 #[tokio::test]
 async fn a_tape_past_the_limit_lets_the_agent_go_when_quiet() {
     let policy = Policy {

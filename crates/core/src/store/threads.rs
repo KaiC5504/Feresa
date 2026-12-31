@@ -57,8 +57,8 @@ pub fn in_project(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec
     )
 }
 
-/// Threads whose status is one of [`UNDER_WAY`], in sessions that run on this device, longest
-/// untouched first.
+/// Threads whose status is one of [`UNDER_WAY`], or that were saved with work running in the
+/// background, in sessions that run on this device, longest untouched first.
 pub fn under_way(db: &Connection) -> anyhow::Result<Vec<ThreadId>> {
     let names = UNDER_WAY
         .iter()
@@ -67,7 +67,8 @@ pub fn under_way(db: &Connection) -> anyhow::Result<Vec<ThreadId>> {
     rows(
         db,
         "SELECT t.id FROM threads t JOIN sessions s ON s.id = t.session_id
-         WHERE t.status IN (?1, ?2, ?3, ?4, ?5) AND s.place_json IS NULL
+         LEFT JOIN thread_state k ON k.thread_id = t.id
+         WHERE (t.status IN (?1, ?2, ?3, ?4, ?5) OR k.in_background) AND s.place_json IS NULL
          ORDER BY t.updated_ms, t.id",
         rusqlite::params_from_iter(names),
         id_from_row,

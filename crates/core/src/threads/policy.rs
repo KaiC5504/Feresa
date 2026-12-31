@@ -17,6 +17,9 @@ pub(crate) const MAX_PAGE: u32 = 1000;
 #[derive(Debug, Clone)]
 pub struct Policy {
     pub idle_timeout: Duration,
+    /// The same for an agent with a command still running in the background, which would end with
+    /// it. Not without end, since a dev server or a watcher never ends by itself.
+    pub background_timeout: Duration,
     pub max_idle_agents: usize,
     /// How long `thread.context` waits for the agent's report before answering with the last
     /// one kept.
@@ -41,6 +44,7 @@ impl Default for Policy {
     fn default() -> Self {
         Policy {
             idle_timeout: Duration::from_secs(30 * 60),
+            background_timeout: Duration::from_secs(12 * 60 * 60),
             max_idle_agents: 5,
             context_timeout: Duration::from_secs(5),
             max_tape_bytes: 1 << 30,
@@ -53,17 +57,24 @@ impl Default for Policy {
 }
 
 /// An agent with nothing to do. One under Remote Control never times out, since the phone may
-/// drive it at any time, but it still counts toward the limit.
+/// drive it at any time, but it still counts toward the limit. One with work in the background
+/// does not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Idle {
     pub since: Instant,
     pub remote: bool,
+    pub in_background: bool,
 }
 
 impl Idle {
     /// When it times out, if it does.
     pub fn due(&self, policy: &Policy) -> Option<Instant> {
-        (!self.remote).then(|| self.since + policy.idle_timeout)
+        let timeout = if self.in_background {
+            policy.background_timeout
+        } else {
+            policy.idle_timeout
+        };
+        (!self.remote).then(|| self.since + timeout)
     }
 }
 
@@ -76,14 +87,18 @@ pub(crate) fn to_drop(
     let mut by_age: Vec<(ThreadId, Idle)> =
         idle.iter().map(|(id, idle)| (id.clone(), *idle)).collect();
     by_age.sort_by_key(|(_, idle)| idle.since);
-    let excess = by_age.len().saturating_sub(policy.max_idle_agents);
+    let counted = by_age.iter().filter(|(_, idle)| !idle.in_background);
+    let mut excess = counted.count().saturating_sub(policy.max_idle_agents);
+    by_age.retain(|(_, idle)| {
+        let is_excess = !idle.in_background && excess > 0;
+        if is_excess {
+            excess -= 1;
+        }
+        is_excess || idle.due(policy).is_some_and(|at| now >= at)
+    });
     by_age
         .into_iter()
-        .enumerate()
-        .filter(|(index, (_, idle))| {
-            *index < excess || idle.due(policy).is_some_and(|at| now >= at)
-        })
-        .map(|(_, (id, idle))| (id, idle.since))
+        .map(|(id, idle)| (id, idle.since))
         .collect()
 }
 
@@ -102,6 +117,7 @@ mod tests {
         let idle_for = |secs| Idle {
             since: now - Duration::from_secs(secs),
             remote: false,
+            in_background: false,
         };
         let id = |name: &str| ThreadId(name.into());
         let ids = |dropped: Vec<(ThreadId, Instant)>| {
@@ -126,12 +142,35 @@ mod tests {
     }
 
     #[test]
+    fn work_in_the_background_goes_only_by_its_own_much_later_limit() {
+        let now = Instant::now();
+        let policy = Policy {
+            max_idle_agents: 1,
+            ..Policy::default()
+        };
+        let idle_for = |hours: u64, in_background| Idle {
+            since: now - Duration::from_secs(hours * 3600),
+            remote: false,
+            in_background,
+        };
+        let id = |name: &str| ThreadId(name.into());
+        let idle = HashMap::from([
+            (id("builds"), idle_for(11, true)),
+            (id("serves"), idle_for(12, true)),
+            (id("rests"), idle_for(0, false)),
+        ]);
+        let dropped = to_drop(&idle, now, &policy);
+        assert_eq!(dropped, [(id("serves"), idle[&id("serves")].since)]);
+    }
+
+    #[test]
     fn only_the_five_latest_remote_chats_stay_warm() {
         let now = Instant::now();
         let policy = Policy::default();
         let remote = |hours: u64| Idle {
             since: now - Duration::from_secs(hours * 3600),
             remote: true,
+            in_background: false,
         };
         let idle: HashMap<ThreadId, Idle> = (1..=7)
             .map(|n| (ThreadId(format!("r{n}")), remote(n)))
