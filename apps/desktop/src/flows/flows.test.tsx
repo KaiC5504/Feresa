@@ -14,6 +14,9 @@ import type { Notification, ToastAction } from "../shell/host";
 
 const chat = vi.hoisted(() => ({ connection: undefined as Connection | undefined }));
 
+// It needs a canvas, which jsdom lacks, and its code can arrive while a test still runs.
+vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => null }));
+
 // The chat has its own tests; here it only has to show which chat is in front and what it was given.
 vi.mock("../chat/ChatView", async () => {
   const { useConnection } = await import("../client/connection");
