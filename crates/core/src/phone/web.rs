@@ -265,7 +265,7 @@ pub(super) fn ask(
             thread_id,
             page_id,
             act,
-        } => match deed_of(core, phone, act) {
+        } => match deed_of(core, phone, *act) {
             Ok(deed) => (thread_id, Some(page_id), deed),
             Err(err) => return Ok(ready(refused(err)).boxed()),
         },

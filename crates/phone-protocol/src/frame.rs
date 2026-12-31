@@ -257,7 +257,7 @@ pub enum Request {
     UsePage {
         thread_id: String,
         page_id: String,
-        act: PageAct,
+        act: Box<PageAct>,
     },
     /// A part of a file for a page that asked for one, from byte `at` on; 0 starts it over. Its
     /// `file_id`, a UUID, goes into the answer once all parts are there. Answers `Done`.

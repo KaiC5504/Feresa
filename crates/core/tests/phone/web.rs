@@ -26,7 +26,7 @@ fn act(thread: &Thread, page: &str, act: PageAct) -> Request {
     Request::UsePage {
         thread_id: thread.id.0.clone(),
         page_id: page.into(),
-        act,
+        act: Box::new(act),
     }
 }
 

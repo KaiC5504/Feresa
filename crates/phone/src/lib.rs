@@ -367,7 +367,7 @@ impl Phone {
         let request = Request::UsePage {
             thread_id,
             page_id,
-            act,
+            act: Box::new(act),
         };
         device.act(request).await
     }
