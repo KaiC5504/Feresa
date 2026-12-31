@@ -73,6 +73,10 @@ impl GhRunner for Has {
             stderr: says.into(),
         })))
     }
+
+    fn run_in(&self, _: &Path, args: Vec<String>) -> BoxFuture<'static, Result<GhOutput, GhError>> {
+        self.run(args, None)
+    }
 }
 
 impl Machine for Has {

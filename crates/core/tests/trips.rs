@@ -178,11 +178,10 @@ async fn failures_of_the_work_and_refusals_are_not_counted() {
 async fn nothing_is_counted_where_a_strangers_text_was_read() {
     let mut chats = chats().await;
     let session = chats.session.id.clone();
-    let read = chats
-        .lab
-        .core()
-        .store
-        .call(move |db| outside::has_read(db, &session));
+    let read =
+        chats.lab.core().store.call(move |db| {
+            outside::has_read(db, &session, &["issue #5 in o/app, by Mika".into()])
+        });
     read.await.unwrap();
     chats.first.failed("a", "python shot.py", NO_PILLOW).await;
     chats.second.failed("b", "python shot.py", NO_PILLOW).await;

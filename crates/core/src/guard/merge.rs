@@ -91,10 +91,14 @@ impl Reader<'_> {
                 if texts.iter().any(|word| otherwise.contains(word)) {
                     return Some(BY_MERGE.into());
                 }
-                merges.asked.borrow_mut().push(Asked {
+                let one = Asked {
                     named: named.first().map(|name| (*name).to_owned()),
-                    repo: repo.map(str::to_owned),
-                });
+                    repo: repo.or(self.repo_there()).map(str::to_owned),
+                };
+                let mut asked = merges.asked.borrow_mut();
+                if !asked.contains(&one) {
+                    asked.push(one);
+                }
                 None
             }
             ["api", ..] => texts

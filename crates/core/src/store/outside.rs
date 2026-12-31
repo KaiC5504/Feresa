@@ -74,16 +74,36 @@ pub fn keep_opinion(
     )
 }
 
-/// The session's agents were given a text of somebody else's.
-pub fn has_read(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
-    let sql = "INSERT OR IGNORE INTO outside_readers (session_id)
-               SELECT id FROM sessions WHERE id = ?1";
-    exec(db, sql, [&id.0])
+/// Only the newest of what one session read are kept, as a card cannot name it all.
+const MOST_READ: usize = 20;
+
+/// The session's agents were given texts of somebody else's: `what` names each for the owner.
+pub fn has_read(db: &Connection, id: &SessionId, what: &[String]) -> anyhow::Result<()> {
+    if what.is_empty() {
+        return Ok(());
+    }
+    let mut all = was_read(db, id)?;
+    for one in what {
+        all.retain(|it| it != one);
+        all.push(one.clone());
+    }
+    all.drain(..all.len().saturating_sub(MOST_READ));
+    let sql = "INSERT INTO outside_readers (session_id, what)
+               SELECT id, ?2 FROM sessions WHERE id = ?1
+               ON CONFLICT (session_id) DO UPDATE SET what = excluded.what";
+    exec(db, sql, params![id.0, all.join("\n")])
 }
 
-pub fn is_reader(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
-    let sql = "SELECT 1 FROM outside_readers WHERE session_id = ?1";
-    Ok(!rows(db, sql, [&id.0], |_| Ok(()))?.is_empty())
+/// What the session's agents read of somebody else's, the newest last. A mark that names nothing is
+/// none: the owner's own texts made those too.
+pub fn was_read(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<String>> {
+    let sql = "SELECT what FROM outside_readers WHERE session_id = ?1 AND what IS NOT NULL";
+    let found = rows(db, sql, [&id.0], |row| row.get::<_, String>(0))?;
+    Ok(found
+        .iter()
+        .flat_map(|what| what.lines())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The code of somebody else's pull request, or of a fork by its address, in a session.
@@ -99,15 +119,35 @@ pub struct Pull {
     pub head: String,
     /// What it changes of the files that run by themselves; `None` when that is not known.
     pub files: Option<Vec<String>>,
+    /// Every path it changes, and the ids of what it puts there. Kept only of a printed diff, whose
+    /// commits need not be in the repository; `None` when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Vec<String>>,
     /// It is in the repository, and is not only about to come.
     pub here: bool,
     /// The owner lets it run.
     pub allowed: bool,
 }
 
+impl Pull {
+    /// In words for the owner.
+    pub fn code_named(&self) -> String {
+        let by = match self.author.as_str() {
+            "" => "somebody Feresa could not look up",
+            author => author,
+        };
+        match (self.number, self.repo.as_str()) {
+            (0, "") => format!("code by {by}"),
+            (0, repo) => format!("code in {repo}, by {by}"),
+            (number, "") => format!("the code of pull request #{number}, by {by}"),
+            (number, repo) => format!("the code of pull request #{number} in {repo}, by {by}"),
+        }
+    }
+}
+
 /// Keeps that the session has the code, which counts as a text read too.
 pub fn take_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
-    has_read(db, id)?;
+    has_read(db, id, &[pull.code_named()])?;
     let files = pull.files.as_ref().map(serde_json::to_string).transpose()?;
     let sql = "INSERT INTO outside_code
                    (session_id, repo, number, author, head, files, here, allowed, came_at)
@@ -148,6 +188,7 @@ fn code_rows(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<(Pull, i64)>
             author: row.get(2)?,
             head: row.get(3)?,
             files: files.and_then(|files| serde_json::from_str(&files).ok()),
+            changes: None,
             here: row.get(5)?,
             allowed: row.get(6)?,
         };
@@ -189,7 +230,7 @@ pub struct Printed {
 
 /// Keeps what was printed, which counts as a text read too.
 pub fn print_code(db: &Connection, id: &SessionId, printed: &Printed) -> anyhow::Result<()> {
-    has_read(db, id)?;
+    has_read(db, id, &[printed.pull.code_named()])?;
     let sql = "INSERT OR REPLACE INTO outside_printed (session_id, repo, number, json)
                SELECT id, ?2, ?3, ?4 FROM sessions WHERE id = ?1";
     let Pull { repo, number, .. } = &printed.pull;
@@ -203,7 +244,26 @@ pub fn forget_printed(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::R
     exec(db, sql, params![id.0, pull.repo, pull.number])?;
     let sql = "DELETE FROM outside_code
                WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND NOT here";
-    exec(db, sql, params![id.0, pull.repo, pull.number])
+    exec(db, sql, params![id.0, pull.repo, pull.number])?;
+    forget_unknown(db, id, pull)
+}
+
+/// Takes back that the session read code by somebody Feresa could not look up, once it has none of
+/// that pull request.
+fn forget_unknown(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
+    let is_its = |it: &Pull| (&it.repo, it.number) == (&pull.repo, pull.number);
+    if code_of(db, id)?.iter().any(is_its) || printed(db, id)?.iter().any(|it| is_its(&it.pull)) {
+        return Ok(());
+    }
+    let unknown = Pull {
+        author: String::new(),
+        ..pull.clone()
+    };
+    let mut read = was_read(db, id)?;
+    read.retain(|it| *it != unknown.code_named());
+    let sql = "DELETE FROM outside_readers WHERE session_id = ?1";
+    exec(db, sql, [&id.0])?;
+    has_read(db, id, &read)
 }
 
 pub fn printed(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Printed>> {
@@ -231,7 +291,8 @@ pub fn waiting_code(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>
 /// It turned out to be the owner's.
 pub fn forget_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
     let sql = "DELETE FROM outside_code WHERE session_id = ?1 AND repo = ?2 AND number = ?3";
-    exec(db, sql, params![id.0, pull.repo, pull.number])
+    exec(db, sql, params![id.0, pull.repo, pull.number])?;
+    forget_unknown(db, id, pull)
 }
 
 /// Who brought a commit that the project's default branch does not have.
@@ -288,11 +349,23 @@ fn known(row: &rusqlite::Row) -> rusqlite::Result<Known> {
     })
 }
 
-/// The session made this commit of the code. An OK it has covers that too.
-pub fn made_of(db: &Connection, id: &SessionId, pull: &Pull, commit: &Known) -> anyhow::Result<()> {
+/// The session made this commit of the code, or may have. An OK it has covers that too.
+pub fn made_of(
+    db: &Connection,
+    id: &SessionId,
+    pull: &Pull,
+    commit: &Known,
+    undecided: Option<&Undecided>,
+) -> anyhow::Result<()> {
     keep_commits(db, std::slice::from_ref(commit))?;
+    match (undecided, &commit.whose) {
+        (Some(undecided), _) => keep_undecided(db, undecided)?,
+        (None, Some(whose)) => is_theirs(db, &commit.id, whose)?,
+        (None, None) => {}
+    }
+    // Beside a commit, code at none that is known would look as if all of it were.
     let sql = "UPDATE outside_code SET head = head || ' ' || ?4
-               WHERE session_id = ?1 AND repo = ?2 AND number = ?3";
+               WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND head <> ''";
     exec(db, sql, params![id.0, pull.repo, pull.number, commit.id])
 }
 
@@ -302,6 +375,180 @@ pub fn commits_in(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Known>>
                JOIN outside_code USING (repo, number)
                WHERE session_id = ?1 AND its.author IS NOT NULL ORDER BY id";
     rows(db, sql, [&id.0], known)
+}
+
+/// A pull request that a commit can have code of, which GitHub could not say as the commit was made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undecided {
+    pub id: String,
+    pub repo: String,
+    pub number: u32,
+    /// Empty when GitHub could not say.
+    pub author: String,
+    /// The commits the stranger's code was at, as `Pull` has them.
+    pub head: String,
+    /// What it has of each of the stranger's commits: paths, and ids of what is there.
+    pub shared: Vec<(String, Vec<String>)>,
+    /// It can have more, of a printed diff of which it was not known what that changes.
+    pub is_unknown: bool,
+    /// The ones in `shared` that were undecided themselves.
+    pub open: Vec<String>,
+}
+
+pub fn keep_undecided(db: &Connection, one: &Undecided) -> anyhow::Result<()> {
+    let sql = "INSERT OR REPLACE INTO outside_undecided (id, repo, number, json)
+               VALUES (?1, ?2, ?3, ?4)";
+    let json = serde_json::to_string(one)?;
+    exec(db, sql, params![one.id, one.repo, one.number, json])
+}
+
+fn undecided(
+    db: &Connection,
+    which: &str,
+    of: impl rusqlite::Params,
+) -> anyhow::Result<Vec<Undecided>> {
+    let sql = format!(
+        "SELECT json FROM outside_undecided WHERE id IN ({which}) ORDER BY id, repo, number"
+    );
+    let found = rows(db, &sql, of, |row| row.get::<_, String>(0))?;
+    found
+        .iter()
+        .map(|json| Ok(serde_json::from_str(json)?))
+        .collect()
+}
+
+/// Of the commits kept as the code of this pull request, or of others in the repository without one.
+pub fn undecided_of(db: &Connection, repo: &str, number: u32) -> anyhow::Result<Vec<Undecided>> {
+    let which = "SELECT id FROM outside_commits
+                 WHERE repo = ?1 AND number = ?2 AND author IS NOT NULL";
+    undecided(db, which, params![repo, number])
+}
+
+pub fn undecided_among(db: &Connection, ids: &[String]) -> anyhow::Result<Vec<Undecided>> {
+    let ids = serde_json::to_string(ids)?;
+    undecided(db, "SELECT value FROM json_each(?1)", [ids])
+}
+
+/// The ones of these that are a stranger's only by what is in them.
+pub fn put_together(db: &Connection, ids: &[String]) -> anyhow::Result<HashSet<String>> {
+    let sql = "SELECT id FROM outside_commits
+               WHERE written = '' AND id IN (SELECT value FROM json_each(?1))";
+    let found = rows(db, sql, [serde_json::to_string(ids)?], |row| row.get(0))?;
+    Ok(found.into_iter().collect())
+}
+
+/// The ones of these that are kept as a stranger's.
+pub fn kept_among(db: &Connection, ids: &[String]) -> anyhow::Result<HashSet<String>> {
+    let sql = "SELECT id FROM outside_commits
+               WHERE author IS NOT NULL AND id IN (SELECT value FROM json_each(?1))";
+    let found = rows(db, sql, [serde_json::to_string(ids)?], |row| row.get(0))?;
+    Ok(found.into_iter().collect())
+}
+
+/// Of the commits in the code the session has.
+pub fn undecided_in(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Undecided>> {
+    let which = "SELECT id FROM outside_commits JOIN outside_code USING (repo, number)
+                 WHERE session_id = ?1";
+    undecided(db, which, [&id.0])
+}
+
+/// The commit has a stranger's code, whatever else it can have.
+pub fn is_theirs(db: &Connection, id: &str, whose: &Whose) -> anyhow::Result<()> {
+    let sql = "UPDATE outside_commits SET repo = ?2, number = ?3, author = ?4
+               WHERE id = ?1 AND id IN (SELECT id FROM outside_undecided)";
+    let Whose {
+        repo,
+        number,
+        author,
+    } = whose;
+    exec(db, sql, params![id, repo, number, author])?;
+    exec(db, "DELETE FROM outside_undecided WHERE id = ?1", [id])
+}
+
+/// The commit has nothing of that pull request. Without another that it can have code of, it is as
+/// any commit that nobody asked about.
+pub fn rule_out(db: &Connection, one: &Undecided) -> anyhow::Result<()> {
+    let sql = "DELETE FROM outside_undecided WHERE id = ?1 AND repo = ?2 AND number = ?3";
+    exec(db, sql, params![one.id, one.repo, one.number])?;
+    let left = undecided_among(db, std::slice::from_ref(&one.id))?;
+    let Some(next) = left.first() else {
+        return exec(db, "DELETE FROM outside_commits WHERE id = ?1", [&one.id]);
+    };
+    let sql = "UPDATE outside_commits SET repo = ?2, number = ?3, author = ?4 WHERE id = ?1";
+    exec(
+        db,
+        sql,
+        params![next.id, next.repo, next.number, next.author],
+    )
+}
+
+/// Puts the commits of the pull request that one stands on in its place in every session, now that
+/// it has nothing of that pull request itself.
+pub fn stand_in(db: &Connection, one: &Undecided, below: &str) -> anyhow::Result<()> {
+    let sql = "SELECT session_id, head FROM outside_code WHERE repo = ?1 AND number = ?2";
+    let found = rows(db, sql, params![one.repo, one.number], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for (session, head) in found {
+        if !head.split(' ').any(|it| it == one.id) {
+            continue;
+        }
+        let mut heads: Vec<&str> = head.split(' ').filter(|it| *it != one.id).collect();
+        for it in below.split(' ').filter(|it| !it.is_empty()) {
+            if !heads.contains(&it) {
+                heads.push(it);
+            }
+        }
+        let sql = match heads.is_empty() {
+            true => {
+                "DELETE FROM outside_code
+                     WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND head <> ?4"
+            }
+            false => {
+                "UPDATE outside_code SET head = ?4
+                      WHERE session_id = ?1 AND repo = ?2 AND number = ?3"
+            }
+        };
+        exec(
+            db,
+            sql,
+            params![session, one.repo, one.number, heads.join(" ")],
+        )?;
+    }
+    Ok(())
+}
+
+/// Takes in what another device knows of commits. What is settled on one of the two stays so.
+pub fn take_commits(
+    db: &Connection,
+    commits: &[Known],
+    undecided: Option<&[Undecided]>,
+) -> anyhow::Result<()> {
+    let Some(undecided) = undecided else {
+        return keep_commits(db, commits);
+    };
+    let ids: Vec<String> = commits.iter().map(|it| it.id.clone()).collect();
+    let open: HashSet<String> = undecided_among(db, &ids)?
+        .into_iter()
+        .map(|it| it.id)
+        .collect();
+    let sql = "SELECT id FROM outside_commits WHERE id IN (SELECT value FROM json_each(?1))";
+    let known = rows(db, sql, [serde_json::to_string(&ids)?], |row| row.get(0))?;
+    let known: HashSet<String> = known.into_iter().collect();
+    keep_commits(db, commits)?;
+    for one in undecided {
+        if open.contains(&one.id) || !known.contains(&one.id) {
+            keep_undecided(db, one)?;
+        }
+    }
+    for Known { id, whose, .. } in commits {
+        if let Some(whose) = whose
+            && !undecided.iter().any(|it| it.id == *id)
+        {
+            is_theirs(db, id, whose)?;
+        }
+    }
+    Ok(())
 }
 
 /// The ones that are known of these commits. One that was rebased or picked has another id by now,
@@ -424,4 +671,42 @@ pub fn allow_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mark_that_names_nothing_or_the_owners_code_is_none() {
+        let mut db = Connection::open_in_memory().unwrap();
+        super::super::migrations::migrate(&mut db).unwrap();
+        db.execute_batch(
+            r"INSERT INTO projects (id, name, path, path_key, is_git, created_ms)
+                VALUES ('p', 'app', 'C:\app', 'c:\app', 1, 0);
+              INSERT INTO sessions (id, project_id, title, workdir, created_ms, updated_ms)
+                VALUES ('a', 'p', 'First', 'C:\app', 0, 0);
+              INSERT INTO outside_readers (session_id) VALUES ('a');",
+        )
+        .unwrap();
+        let id = SessionId("a".into());
+        assert_eq!(was_read(&db, &id).unwrap(), [] as [&str; 0]);
+        has_read(&db, &id, &["issue #5 in o/app, by Mika".into()]).unwrap();
+        assert_eq!(was_read(&db, &id).unwrap(), ["issue #5 in o/app, by Mika"]);
+
+        let pull = Pull {
+            repo: "o/app".into(),
+            number: 7,
+            author: String::new(),
+            head: String::new(),
+            files: None,
+            changes: None,
+            here: true,
+            allowed: false,
+        };
+        take_code(&db, &id, &pull).unwrap();
+        assert_eq!(was_read(&db, &id).unwrap().len(), 2);
+        forget_code(&db, &id, &pull).unwrap();
+        assert_eq!(was_read(&db, &id).unwrap(), ["issue #5 in o/app, by Mika"]);
+    }
 }

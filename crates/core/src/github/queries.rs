@@ -73,7 +73,32 @@ pub(super) const PULL_SIZE: &str = include_str!("queries/pull_size.graphql");
 
 pub(super) const HEAD: &str = include_str!("queries/head.graphql");
 
+/// Who wrote the items with these ids, of any repository, and with `comments` those beside them.
+pub(super) fn written(ids: &[String], whole: bool, comments: bool) -> String {
+    let ids: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+    let body = if whole { "body" } else { "" };
+    let fields = format!(
+        "number title {body} author {{ login __typename }} editor {{ login }} viewerDidAuthor repository {{ nameWithOwner viewerCanAdminister }}"
+    );
+    let said =
+        "totalCount nodes { author { login __typename } editor { login } viewerDidAuthor body";
+    let (comments, reviews) = match comments {
+        true => (
+            format!("comments(first: 100) {{ {said} }} }}"),
+            format!("reviews(first: 50) {{ {said} comments(first: 20) {{ {said} }} }} }} }}"),
+        ),
+        false => Default::default(),
+    };
+    format!(
+        "query Written {{ nodes(ids: [{}]) {{ __typename ... on Issue {{ {fields} {comments} }} ... on PullRequest {{ {fields} {comments} {reviews} }} }} }}",
+        ids.join(", ")
+    )
+}
+
 pub(super) const MERGED: &str = include_str!("queries/merged.graphql");
+
+/// The pull requests that have a commit.
+pub(super) const ASSOCIATED: &str = include_str!("queries/associated.graphql");
 
 pub(super) const PREVIEW: &str = include_str!("queries/preview.graphql");
 

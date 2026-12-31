@@ -40,14 +40,21 @@ pub struct Records {
     pub threads: Vec<ThreadRecord>,
     pub terminals: Vec<TerminalRecord>,
     pub drafts: Vec<IssueDraft>,
-    /// Its agents have read what a stranger wrote on GitHub.
+    /// Its agents have read what a stranger wrote on GitHub, for a Feresa that does not know
+    /// `outside_read`.
     #[serde(default)]
     pub read_outside: bool,
+    /// What they read.
+    #[serde(default)]
+    pub outside_read: Vec<String>,
     /// The code of others' pull requests in it.
     #[serde(default)]
     pub outside_code: Vec<outside::Pull>,
     #[serde(default)]
     pub outside_commits: Vec<outside::Known>,
+    /// `None` from a Feresa that keeps none.
+    #[serde(default)]
+    pub outside_undecided: Option<Vec<outside::Undecided>>,
     #[serde(default)]
     pub outside_printed: Vec<outside::Printed>,
 }
@@ -124,15 +131,18 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
             host: terminal.host,
         })
         .collect();
+    let read = outside::was_read(db, id)?;
     Ok(Records {
         branch_reused: sessions::reuses_branch(db, id)?,
         base: None,
         threads,
         terminals,
         drafts,
-        read_outside: outside::is_reader(db, id)?,
+        read_outside: !read.is_empty(),
+        outside_read: read,
         outside_code: outside::code_of(db, id)?,
         outside_commits: outside::commits_in(db, id)?,
+        outside_undecided: Some(outside::undecided_in(db, id)?),
         outside_printed: outside::printed(db, id)?,
         session,
     })
@@ -249,16 +259,19 @@ pub fn write(
         branch_reused && !in_project,
         epoch,
     )?;
-    if records.read_outside {
-        outside::has_read(tx, &sent.id)?;
-    }
     for pull in &records.outside_code {
         outside::take_code(tx, &sent.id, pull)?;
     }
     for printed in &records.outside_printed {
         outside::print_code(tx, &sent.id, printed)?;
     }
-    outside::keep_commits(tx, &records.outside_commits)?;
+    // Last, as keeping the code names that as the newest read.
+    outside::has_read(tx, &sent.id, &records.outside_read)?;
+    outside::take_commits(
+        tx,
+        &records.outside_commits,
+        records.outside_undecided.as_deref(),
+    )?;
     for record in &records.threads {
         write_thread(tx, record)?;
     }

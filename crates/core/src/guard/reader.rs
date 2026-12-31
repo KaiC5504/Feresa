@@ -268,6 +268,11 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
+    /// What the command that is looked at reads.
+    pub(super) fn input(&self) -> &str {
+        &self.input
+    }
+
     pub(super) fn cwd(&self) -> &str {
         self.cwds.last().map_or("", String::as_str)
     }
@@ -285,11 +290,23 @@ impl<'a> Reader<'a> {
         if self.sets_variable(words) {
             return None;
         }
-        let words = self.without_prefix(words);
+        let all = words;
+        let mut words = self.without_prefix(all);
+        let (before, after) = all.split_at(all.len() - words.len());
+        // What `xargs` adds can be the item that GitHub CLI is asked for.
+        if after.first().is_some_and(|word| program(word) == "gh")
+            && before.iter().any(|word| program(word) == "xargs")
+        {
+            words.push(Word {
+                text: UNKNOWN.into(),
+                ..Word::default()
+            });
+        }
         let (first, rest) = words.split_first()?;
         let program = program(first);
         let program = program.as_str();
         self.looks_at(first, program, rest, fed);
+        self.script_prints(first, program, rest);
         let or_fed = |targets: Vec<String>| match targets.is_empty() {
             true => fed.to_vec(),
             false => targets,

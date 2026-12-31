@@ -346,13 +346,19 @@ div.fold-line {
 }
 
 .ask-detail {
+  max-height: 320px;
   padding: 8px 12px;
-  overflow-x: auto;
+  overflow: auto;
   border-radius: var(--r-row);
   background: var(--page);
   color: var(--text-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Always there, so that nobody allows a command without seeing that it goes on. */
+.ask-detail::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb);
 }
 
 .ask-option {

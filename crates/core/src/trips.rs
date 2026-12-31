@@ -59,7 +59,9 @@ pub(crate) async fn count(
     let (project, session, thread) = (project.clone(), session.clone(), thread.clone());
     let counted = core.store.call(move |db| {
         // What fails there can be a name that a stranger chose.
-        if outside::is_reader(db, &session)? || !outside::code_of(db, &session)?.is_empty() {
+        if !outside::was_read(db, &session)?.is_empty()
+            || !outside::code_of(db, &session)?.is_empty()
+        {
             return Ok(());
         }
         let tx = db.transaction()?;

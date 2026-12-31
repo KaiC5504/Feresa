@@ -5,6 +5,7 @@
 mod advisor;
 pub(crate) mod code;
 mod commits;
+mod listed;
 mod merged;
 mod read;
 mod risky;
@@ -20,7 +21,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 pub use self::advisor::{Advice, ClaudeOutsideAdvisor, NoOutsideAdvisor, OutsideAdvisor, Passage};
-pub(crate) use self::code::{Held, holds, takes};
+pub(crate) use self::code::{Held, LOOK_UP, holds, takes};
+pub(crate) use self::listed::{Listed, Printing, Prints, prints};
 pub(crate) use self::merged::Merges;
 pub(crate) use self::read::read;
 use crate::Core;
@@ -506,12 +508,31 @@ pub(crate) async fn may_start(
     Ok(())
 }
 
-/// The session's agents have a text of somebody else's from now on.
-pub(crate) async fn was_read(core: &Core, id: &SessionId) {
+/// An issue or a pull request, in words for the owner.
+fn item(kind: GithubKind, number: u32, repo: &str) -> String {
+    let kind = match kind {
+        GithubKind::Issue => "issue",
+        GithubKind::Pull => "pull request",
+    };
+    format!("{kind} #{number} in {repo}")
+}
+
+/// The session's agents have texts of somebody else's from now on, each named for the owner.
+pub(crate) async fn was_read(core: &Core, id: &SessionId, what: Vec<String>) {
     let own = id.clone();
-    let kept = core.store.call(move |db| store::has_read(db, &own)).await;
+    let kept = core.store.call(move |db| store::has_read(db, &own, &what));
+    let kept = kept.await;
     if let Err(err) = kept {
         tracing::error!(session = %id.0, "what a session read is not kept: {err:#}");
+    }
+}
+
+/// What people wrote in a repository, in words for the owner.
+pub(crate) fn texts_in_repo(repo: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    match repo.contains('/') && repo.chars().all(plain) {
+        true => format!("what people wrote in {repo}"),
+        false => "what people wrote on GitHub".into(),
     }
 }
 
@@ -566,7 +587,7 @@ pub(crate) async fn page_held(core: &Core, id: &SessionId, url: &str) -> Option<
     if own.is_some_and(|own| repo_key(&own) == page.repo) {
         return Some(READ_ISSUE.into());
     }
-    was_read(core, id).await;
+    was_read(core, id, vec![texts_in_repo(&page.repo)]).await;
     None
 }
 

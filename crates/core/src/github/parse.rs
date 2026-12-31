@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{KeptPage, Merge};
+use super::{Changed, KeptPage, Merge};
 use crate::backup::days_from_civil;
 use crate::changes;
 use crate::outside::{self, RowTexts, Text};
@@ -374,6 +374,87 @@ fn by_others(node: Node) -> Option<OutsideState> {
         false if by_workflow => Some(OutsideState::Allowed),
         false => Some(OutsideState::Waiting),
     }
+}
+
+/// The same for a text of any repository. Another repository's workflows are strangers, and so is
+/// whoever changed the text of somebody else.
+fn by_others_in(node: Node, is_admin: bool) -> Option<OutsideState> {
+    let (author, editor) = (&node.0["author"]["login"], &node.0["editor"]["login"]);
+    let is_changed = editor.is_string() && editor != author;
+    match by_others(node) {
+        None if is_changed => Some(OutsideState::Waiting),
+        Some(OutsideState::Allowed) if !is_admin => Some(OutsideState::Waiting),
+        by => by,
+    }
+}
+
+/// The title of an item, with its description where that was asked for, or a comment on it.
+#[derive(Debug, Clone)]
+pub(crate) struct Written {
+    pub is_comment: bool,
+    pub kind: GithubKind,
+    pub number: u32,
+    /// `owner/repo`.
+    pub repo: String,
+    pub author: String,
+    pub text: String,
+    /// `None` for the signed-in account.
+    pub by: Option<OutsideState>,
+}
+
+/// Each item with its comments, where those were asked for.
+pub(super) fn written(data: Value, comments: bool) -> Result<Vec<Vec<Written>>> {
+    let nodes = data["nodes"].as_array().context(ODD)?;
+    let read = nodes.iter().map(Node).map(|node| {
+        let kind = match node.get("__typename")? {
+            "Issue" => GithubKind::Issue,
+            "PullRequest" => GithubKind::Pull,
+            _ => anyhow::bail!("{ODD}, in `nodes`"),
+        };
+        let (title, body): (&str, String) = (node.get("title")?, node.asked("body")?);
+        let repo = node.needed("repository")?;
+        let is_admin = repo.asked("viewerCanAdminister")?;
+        let item = Written {
+            is_comment: false,
+            kind,
+            number: node.get("number")?,
+            repo: repo.get("nameWithOwner")?,
+            author: person(node.get("author")?).0,
+            text: format!("{title}\n\n{body}"),
+            by: by_others_in(node, is_admin),
+        };
+        let mut said = Vec::new();
+        if comments {
+            said = all_of(node, "comments")?;
+            if kind == GithubKind::Pull {
+                for review in all_of(node, "reviews")? {
+                    said.push(review);
+                    said.extend(all_of(review, "comments")?);
+                }
+            }
+        }
+        let said = said.into_iter().map(|comment| {
+            Ok(Written {
+                is_comment: true,
+                author: person(comment.get("author")?).0,
+                text: comment.get("body")?,
+                by: by_others_in(comment, is_admin),
+                ..item.clone()
+            })
+        });
+        let said: Vec<Written> = said.collect::<Result<_>>()?;
+        Ok(std::iter::once(item.clone()).chain(said).collect())
+    });
+    read.collect()
+}
+
+/// What `page` lists, which has to be all there is.
+fn all_of<'a>(node: Node<'a>, page: &str) -> Result<Vec<Node<'a>>> {
+    let nodes = node.nodes(page)?;
+    let is_all = node.count(page)? as usize == nodes.len();
+    is_all
+        .then_some(nodes)
+        .context("There are too many to look at.")
 }
 
 /// What others wrote of an item in a list.
@@ -828,26 +909,45 @@ struct RestFile {
     deletions: u32,
     patch: Option<String>,
     previous_filename: Option<String>,
+    sha: Option<String>,
 }
 
 /// Reads what `gh api --paginate` printed for a pull request's files: one array per page.
-pub(super) fn files(stdout: &[u8]) -> Result<Vec<FileDiff>> {
+fn rest_files(stdout: &[u8]) -> Result<Vec<RestFile>> {
     let mut files = Vec::new();
     for page in serde_json::Deserializer::from_slice(stdout).into_iter::<Vec<RestFile>>() {
         files.extend(page.context("GitHub's list of changed files could not be read")?);
     }
-    Ok(files.into_iter().map(file_diff).collect())
+    Ok(files)
+}
+
+pub(super) fn files(stdout: &[u8]) -> Result<Vec<FileDiff>> {
+    Ok(rest_files(stdout)?.into_iter().map(file_diff).collect())
+}
+
+pub(super) fn changed(stdout: &[u8]) -> Result<Vec<Changed>> {
+    let read = |file: RestFile| Changed {
+        change: change_of(&file.status),
+        path: file.filename,
+        was: file.previous_filename,
+        blob: file.sha,
+    };
+    Ok(rest_files(stdout)?.into_iter().map(read).collect())
+}
+
+fn change_of(status: &str) -> FileChange {
+    match status {
+        "added" | "copied" => FileChange::Added,
+        "removed" => FileChange::Deleted,
+        "renamed" => FileChange::Renamed,
+        _ => FileChange::Modified,
+    }
 }
 
 /// GitHub leaves the patch out of a binary file, whose counts are zero, and of one too large
 /// to send, which keeps its counts and is marked cut.
 fn file_diff(file: RestFile) -> FileDiff {
-    let change = match file.status.as_str() {
-        "added" | "copied" => FileChange::Added,
-        "removed" => FileChange::Deleted,
-        "renamed" => FileChange::Renamed,
-        _ => FileChange::Modified,
-    };
+    let change = change_of(&file.status);
     let (hunks, truncated) = match &file.patch {
         Some(patch) => changes::patch_hunks(patch),
         None => (Vec::new(), file.additions + file.deletions > 0),
@@ -939,21 +1039,30 @@ pub(super) fn head(data: Value) -> Result<Option<PullHead>> {
 }
 
 /// `None` for a pull request that is not merged, or whose merge GitHub has no commit of.
+fn merge(node: Node<'_>) -> Result<Option<Merge>> {
+    let commit = node.0["mergeCommit"]["oid"].as_str();
+    let Some(commit) = commit.filter(|_| node.0["merged"] == true) else {
+        return Ok(None);
+    };
+    let commits = node.nodes("commits")?.into_iter();
+    let commits = commits.filter_map(|it| it.0["commit"]["oid"].as_str().map(str::to_owned));
+    Ok(Some(Merge {
+        commit: commit.to_owned(),
+        head: node.get("headRefOid")?,
+        commits: commits.collect(),
+    }))
+}
+
 pub(super) fn merged(data: Value) -> Result<Option<Merge>> {
-    let merge = repository(&data)?.one("pullRequest", |node| {
-        let commit = node.0["mergeCommit"]["oid"].as_str();
-        let Some(commit) = commit.filter(|_| node.0["merged"] == true) else {
-            return Ok(None);
-        };
-        let commits = node.nodes("commits")?.into_iter();
-        let commits = commits.filter_map(|it| it.0["commit"]["oid"].as_str().map(str::to_owned));
-        Ok(Some(Merge {
-            commit: commit.to_owned(),
-            head: node.get("headRefOid")?,
-            commits: commits.collect(),
-        }))
+    Ok(repository(&data)?.one("pullRequest", merge)?.flatten())
+}
+
+/// None for a commit that GitHub does not have.
+pub(super) fn merged_with(data: Value) -> Result<Vec<Merge>> {
+    let found = repository(&data)?.one("object", |commit| {
+        commit.all("associatedPullRequests", merge)
     })?;
-    Ok(merge.flatten())
+    Ok(found.unwrap_or_default().into_iter().flatten().collect())
 }
 
 /// The pull requests from this repository's own branch; one from a fork's branch of the same name

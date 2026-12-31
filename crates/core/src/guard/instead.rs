@@ -98,7 +98,12 @@ impl Reader<'_> {
     }
 
     pub(super) fn gh(&self, words: &[Word]) -> Option<String> {
+        let there = self.repo_there();
         let texts = self.values(words, &[]);
+        let texts: Vec<String> = match there.and_then(|repo| repo.split_once('/')) {
+            Some(it) => texts.iter().map(|text| in_repo(text, it)).collect(),
+            None => texts,
+        };
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
         let (first, rest) = texts.split_first()?;
         let has = |names: &[&str]| rest.iter().any(|word| names.contains(word));
@@ -114,13 +119,14 @@ impl Reader<'_> {
         if opens {
             return self.protected.instead.browser.then(|| GH_PAGE.into());
         }
-        if let Some(refusal) = self.gh_reads(&texts) {
+        if let Some(refusal) = self.gh_reads(words, &texts) {
             return Some(refusal);
         }
         let repo = self.protected.instead.repo.as_deref()?.to_lowercase();
         match *first {
             "issue" => {
                 let own = given(rest, "-R", "--repo")
+                    .or(there)
                     .is_none_or(|named| named.contains(UNKNOWN) || full_name(named) == repo);
                 match subcommand(rest) {
                     Some("create" | "new") if own => Some(ISSUE.into()),
@@ -133,6 +139,13 @@ impl Reader<'_> {
             _ => None,
         }
     }
+}
+
+/// The text with what GitHub CLI fills in for the folder's repository.
+fn in_repo(text: &str, (owner, repo): (&str, &str)) -> String {
+    let text = text.replace("{owner}", owner).replace("{repo}", repo);
+    text.replace(":owner/", &format!("{owner}/"))
+        .replace("/:repo", &format!("/{repo}"))
 }
 
 /// Whether Feresa gives the label itself. One the text does not tell could be.

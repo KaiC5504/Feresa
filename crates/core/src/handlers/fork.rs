@@ -191,15 +191,14 @@ async fn make(
                 let id = SessionId(new_id());
                 let made = sessions::create_as(db, id, &project, Some(title.clone()), place)?;
                 let made = made.ok_or_else(|| refuse(no_such_project()))?;
-                if outside::is_reader(db, &beside)? {
-                    outside::has_read(db, &made.id)?;
-                }
                 for pull in outside::code_of(db, &beside)? {
                     outside::take_code(db, &made.id, &pull)?;
                 }
                 for printed in outside::printed(db, &beside)? {
                     outside::print_code(db, &made.id, &printed)?;
                 }
+                // Last, as keeping the code names that as the newest read.
+                outside::has_read(db, &made.id, &outside::was_read(db, &beside)?)?;
                 out.broadcast::<OnSessionChanged>(&made);
                 made.id
             }

@@ -409,6 +409,35 @@ describe.each(SCALES)("the chat at display scale %s", (scale) => {
   // the 24 px can come out a fraction of a pixel short.
   const GAP_MIN = 23.5;
 
+  it("scrolls a long command inside its card, with the buttons still in sight", async () => {
+    const code = page.locator(".ask:has(.ask-buttons) .ask-detail code").last();
+    const short = (await code.textContent())!;
+    const heights = () =>
+      code.evaluate((el) => {
+        const block = el.parentElement!;
+        return [block.clientHeight, block.scrollHeight];
+      });
+    const [before, all] = await heights();
+    expect(before).toBe(all);
+
+    await code.evaluate((el) => {
+      el.textContent = Array.from({ length: 200 }, (_, line) => `echo "line ${line}"`).join("\n");
+    });
+    await frames(page, 6);
+    await page.screenshot({ path: join(shots, `long-command@${scale}x.png`) });
+    const [shown, whole] = await heights();
+    expect(shown).toBeLessThanOrEqual(320);
+    expect(whole).toBeGreaterThan(2000);
+    await code.hover();
+    await page.mouse.wheel(0, 400);
+    await expect.poll(() => code.evaluate((el) => el.parentElement!.scrollTop)).toBeGreaterThan(0);
+
+    await code.evaluate((el, text) => {
+      el.textContent = text;
+    }, short);
+    await frames(page, 6);
+  });
+
   it("ends the last message at least 24 px above the composer", async () => {
     const gap = await gapAboveComposer();
     expect(gap).toBeGreaterThanOrEqual(GAP_MIN);

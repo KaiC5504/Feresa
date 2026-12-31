@@ -12,6 +12,7 @@ mod remembered;
 mod timeline;
 mod writes;
 
+use std::path::Path;
 use std::time::Duration;
 
 use feresa_protocol::FileChange;
@@ -31,6 +32,7 @@ pub use self::links::link_session_pull;
 pub(crate) use self::links::{
     PullLookups, link_listed_pulls, link_session_pull_or_log, session_pull_now,
 };
+pub(crate) use self::parse::Written;
 pub(crate) use self::parse::closed_words;
 use self::remembered::Key;
 use self::timeline::with_newest;
@@ -556,6 +558,8 @@ fn with_commits(mut data: Value, mut commits: Value) -> Value {
 const FILES_PER_PAGE: usize = 100;
 /// GitHub lists at most 3000 files of a pull request.
 const MAX_FILE_PAGES: usize = 30;
+/// And this many between two commits.
+const MOST_COMPARED: usize = 300;
 
 pub async fn pull_files(core: &Core, params: &GithubItemParams) -> Result<Vec<FileDiff>, RpcError> {
     let (project_id, number) = (&params.project_id, params.number);
@@ -597,6 +601,62 @@ pub(crate) async fn pull_of_branch(core: &Core, repo: &GithubRepo, branch: &str)
         .ok()?;
     let said: Value = serde_json::from_slice(&said).ok()?;
     u32::try_from(said["number"].as_u64()?).ok()
+}
+
+/// As many as GitHub looks up at once.
+pub(crate) const IDS_AT_ONCE: usize = 100;
+
+/// The ids of the issues and pull requests that these arguments have GitHub CLI answer with.
+pub(crate) async fn listed_ids(
+    core: &Core,
+    folder: Option<&Path>,
+    args: Vec<String>,
+) -> Result<Vec<String>, RpcError> {
+    let is_unnamed = args.last().is_some_and(|last| last == "--");
+    let output = match folder {
+        Some(folder) => core.config.gh.run_in(folder, args).await,
+        None => core.config.gh.run(args, None).await,
+    };
+    let output = output.map_err(|err| github_unavailable(err.to_string()))?;
+    if output.status != 0 {
+        // A command that names no pull request says so too, and prints nothing else.
+        let is_none = is_unnamed
+            && output
+                .stderr
+                .starts_with(b"no pull requests found for branch");
+        return match is_none {
+            true => Ok(Vec::new()),
+            false => Err(failed(&output)),
+        };
+    }
+    let said: Value =
+        serde_json::from_slice(&output.stdout).map_err(|err| unreadable(err.into()))?;
+    let items = match &said {
+        Value::Array(items) => items.as_slice(),
+        one => std::slice::from_ref(one),
+    };
+    let is_id = |id: &&str| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-_=+/".contains(c);
+        !id.is_empty() && id.chars().all(plain)
+    };
+    let ids = items.iter().map(|it| it["id"].as_str().filter(is_id));
+    let ids: Option<Vec<String>> = ids.map(|id| id.map(str::to_owned)).collect();
+    ids.ok_or_else(|| unavailable("GitHub gave an item without its id."))
+}
+
+/// Who wrote each item. One that GitHub does not tell of fails them all.
+pub(crate) async fn written(
+    core: &Core,
+    ids: &[String],
+    whole: bool,
+    comments: bool,
+) -> Result<Vec<Written>, RpcError> {
+    let data = gql(core, &queries::written(ids, whole, comments), json!({})).await?;
+    let found = parse::written(data, comments).map_err(unreadable)?;
+    match found.len() == ids.len() {
+        true => Ok(found.concat()),
+        false => Err(unavailable("GitHub left out some of the items.")),
+    }
 }
 
 /// A push to a branch, or another way it got to a commit.
@@ -653,6 +713,17 @@ pub(crate) async fn merged(
     parse::merged(data).map_err(unreadable)
 }
 
+/// The same of every merged pull request that has this commit.
+pub(crate) async fn merged_with(
+    core: &Core,
+    repo: &GithubRepo,
+    commit: &str,
+) -> Result<Vec<Merge>, RpcError> {
+    let vars = json!({ "owner": repo.owner, "name": repo.repo, "commit": commit });
+    let data = gql(core, queries::ASSOCIATED, vars).await?;
+    parse::merged_with(data).map_err(unreadable)
+}
+
 /// The repository this one is a fork of, and its default branch.
 pub(crate) async fn parent(
     core: &Core,
@@ -669,19 +740,30 @@ pub(crate) async fn parent(
     Ok(named.zip(branch))
 }
 
-/// The paths a pull request of any repository changes, and how.
-pub(crate) async fn changed_paths(
+/// A file as a pull request leaves it.
+pub(crate) struct Changed {
+    pub path: String,
+    /// The path it had before it was renamed.
+    pub was: Option<String>,
+    pub change: FileChange,
+    /// Git's id of what is in it, or of what was in a deleted one.
+    pub blob: Option<String>,
+}
+
+/// The files a pull request of any repository changes.
+pub(crate) async fn changed(
     core: &Core,
     repo: &GithubRepo,
     number: u32,
-) -> Result<Vec<(String, FileChange)>, RpcError> {
-    let mut paths = Vec::new();
+) -> Result<Vec<Changed>, RpcError> {
+    let mut found = Vec::new();
     for page in 1..=MAX_FILE_PAGES {
-        let files = file_page(core, repo, number, page).await?;
+        let said = file_page_of(core, repo, number, page).await?;
+        let files = parse::changed(&said).map_err(unreadable)?;
         let is_last = files.len() < FILES_PER_PAGE;
-        paths.extend(files.into_iter().map(|file| (file.path, file.change)));
+        found.extend(files);
         if is_last {
-            return Ok(paths);
+            return Ok(found);
         }
     }
     // GitHub lists no more than these, so one of the rest can run by itself too.
@@ -690,18 +772,47 @@ pub(crate) async fn changed_paths(
     ))
 }
 
+/// The files that a commit changes, beside the branch a pull request is for.
+pub(crate) async fn changed_at(
+    core: &Core,
+    repo: &GithubRepo,
+    onto: &str,
+    commit: &str,
+) -> Result<Vec<Changed>, RpcError> {
+    let GithubRepo { owner, repo } = repo;
+    let path = format!("repos/{owner}/{repo}/compare/{onto}...{commit}");
+    let said = run(core, vec!["api".to_owned(), path], None).await?;
+    let said: Value = serde_json::from_slice(&said).map_err(|err| unreadable(err.into()))?;
+    let files = said["files"].to_string();
+    let found = parse::changed(files.as_bytes()).map_err(unreadable)?;
+    // GitHub lists no more than these, and none once the branch has the commit.
+    match found.len() {
+        1..MOST_COMPARED => Ok(found),
+        _ => Err(github_unavailable("GitHub does not tell what it changed.")),
+    }
+}
+
 async fn file_page(
     core: &Core,
     repo: &GithubRepo,
     number: u32,
     page: usize,
 ) -> Result<Vec<FileDiff>, RpcError> {
+    let said = file_page_of(core, repo, number, page).await?;
+    parse::files(&said).map_err(unreadable)
+}
+
+async fn file_page_of(
+    core: &Core,
+    repo: &GithubRepo,
+    number: u32,
+    page: usize,
+) -> Result<Vec<u8>, RpcError> {
     let path = format!(
         "repos/{}/{}/pulls/{number}/files?per_page={FILES_PER_PAGE}&page={page}",
         repo.owner, repo.repo
     );
-    let stdout = run(core, vec!["api".to_owned(), path], None).await?;
-    parse::files(&stdout).map_err(unreadable)
+    run(core, vec!["api".to_owned(), path], None).await
 }
 
 /// How many files the pull request changes: from its kept copy when there is one, else asked.
