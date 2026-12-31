@@ -378,6 +378,7 @@ export default async function check(says) {
       const hostile = `${web.address.replace("127.0.0.1", "localhost")}/hostile`;
       await go(`${web.address}/cookies`);
       await loaded("/cookies");
+      await painted("/cookies");
       const opens = async (part, selector, modifiers) => {
         web.told.length = 0;
         await press(main, part, selector, { modifiers });
@@ -391,6 +392,7 @@ export default async function check(says) {
       await page.getByRole("tab", { name: "Cookies" }).click();
       await go(hostile);
       await loaded("/hostile");
+      await painted("/hostile");
       for (const [selector, modifiers, wanted] of [["#a", [], "GET lax"], ["#a", ["control"], "GET lax"], ["#w", [], "GET lax"], ["#p", [], "POST"], ["#p", ["control"], "POST"], ["#p", ["shift"], "POST"]]) {
         is(`what goes along from another site with ${selector} ${modifiers}`, await opens("/hostile", selector, modifiers), wanted);
         await tab("Hostile").click();
