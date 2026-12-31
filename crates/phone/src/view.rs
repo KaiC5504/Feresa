@@ -94,6 +94,10 @@ pub struct Transfer {
     pub notes: Vec<String>,
     /// It has come and `took_in` was not called for it yet.
     pub fresh: bool,
+    /// The chat of the message these are the videos of, whose `send_id` is the `id`. It counts as
+    /// moving until the message is through too.
+    #[uniffi(default = None)]
+    pub chat: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -115,6 +119,14 @@ pub struct NewPicture {
     pub data: Vec<u8>,
 }
 
+/// The videos that go with a message.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct NewVideos {
+    /// The message's, a UUID the app makes, so that it can keep something of them by it.
+    pub send_id: String,
+    pub files: Vec<NewFile>,
+}
+
 /// A message the chat's page does not show yet.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct WaitingMessage {
@@ -127,6 +139,8 @@ pub struct WaitingMessage {
     pub project: String,
     pub text: String,
     pub pictures: u32,
+    /// How far they are is told by the transfer with this `send_id`.
+    pub videos: u32,
     pub at_ms: i64,
     /// It makes the session it goes to.
     pub starts: bool,
@@ -156,6 +170,8 @@ pub struct SessionPicks {
 pub struct TakenBack {
     pub text: String,
     pub pictures: Vec<NewPicture>,
+    /// Now the app's own, in the system's folder for temporary files.
+    pub videos: Vec<NewFile>,
     /// Of one that was to start a session.
     pub picks: Option<SessionPicks>,
 }

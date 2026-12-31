@@ -1,4 +1,5 @@
 use feresa_phone_protocol::{AppleService, Reply, Request};
+use futures_util::FutureExt;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -233,5 +234,66 @@ async fn a_new_batch_leaves_the_one_going_into_place_alone() {
     for folder in [&there, &other] {
         assert_eq!(std::fs::read(folder.path().join("a.txt")).unwrap(), b"one");
     }
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn videos_called_off_while_they_go_into_place_do_not_stay() {
+    const BATCH: &str = "0193a7f0-aaaa-7bbb-8ccc-0123456789ab";
+    let dir = tempfile::tempdir().unwrap();
+    let running = core(dir.path()).await;
+    let core = &running.core;
+    let ask = |core: &Arc<Core>, request| {
+        let doing = files::ask(core, ID, request, &mut None);
+        doing.expect("not about files")
+    };
+    let bring = Request::BringVideos {
+        send_id: BATCH.into(),
+        thread_id: BATCH.into(),
+        files: vec![feresa_phone_protocol::FileInfo {
+            name: "a.mov".into(),
+            bytes: 3,
+            modified_ms: None,
+        }],
+    };
+    assert!(matches!(ask(core, bring).await, Reply::Held { .. }));
+    let part = Request::FilePart {
+        batch_id: BATCH.into(),
+        file: 0,
+        at: 0,
+        data: "b25l".into(),
+    };
+    assert_eq!(ask(core, part).await, Reply::Done {});
+
+    let (over, is_over) = oneshot::channel::<()>();
+    let placing = is_over.map(|_| Reply::Done {}).boxed().shared();
+    let key = files::placing_key(ID, BATCH);
+    lock(&core.phones.doing).insert(key, placing);
+    let (calls, called) = std::sync::mpsc::channel();
+    let (asked, mut moments) = (core.clone(), 0);
+    let act = move |moment| {
+        moments += usize::from(moment == Moment::Placing);
+        if moments == 2 {
+            let batch_id = BATCH.into();
+            let mut off = ask(&asked, Request::DropFiles { batch_id });
+            assert_eq!((&mut off).now_or_never(), None, "it did not wait");
+            calls.send(off).unwrap();
+        }
+    };
+    let reply = meanwhile(act, files::place(core, ID, BATCH.into())).await;
+    assert!(
+        matches!(reply, Reply::Placed { placed: 1, .. }),
+        "{reply:?}"
+    );
+    let video = dir
+        .path()
+        .join("videos")
+        .join(BATCH)
+        .join(BATCH)
+        .join("a.mov");
+    assert!(video.exists());
+    over.send(()).unwrap();
+    assert_eq!(called.recv().unwrap().await, Reply::Done {});
+    assert!(!video.exists());
     running.stop(Stop::Quit).await;
 }

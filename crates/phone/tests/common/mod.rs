@@ -490,6 +490,7 @@ impl Pc {
             },
             Request::Folders { .. }
             | Request::BringFiles { .. }
+            | Request::BringVideos { .. }
             | Request::FilePart { .. }
             | Request::PlaceFiles { .. }
             | Request::DropFiles { .. }

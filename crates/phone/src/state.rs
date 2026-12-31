@@ -318,6 +318,7 @@ impl State {
                 .into_iter()
                 .map(|(message, pictures)| Outgoing::new(message, pictures))
                 .collect();
+            state.match_videos();
         }
         state
     }

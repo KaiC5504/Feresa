@@ -495,6 +495,8 @@ import UserNotifications
         return nil
     }
 
+    func add(_ row: Row, to thread: String) { chats[thread]?.rows.append(row) }
+
     func show(_ demo: Demo, cards shown: Bool) {
         self.demo = demo
         inFront = true

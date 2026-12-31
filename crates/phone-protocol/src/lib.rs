@@ -50,3 +50,4 @@ pub const PICTURE_PART: usize = 192 << 10;
 /// What one message may bring along.
 pub const MOST_PICTURES: usize = 10;
 pub const MOST_PICTURE_BYTES: usize = 10 << 20;
+pub const MOST_VIDEOS: usize = 10;

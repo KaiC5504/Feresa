@@ -6,8 +6,8 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    Answer, Answered, ChatPage, MOST_PICTURE_BYTES, MOST_PICTURES, NewSession, Reply, Request,
-    SentPicture, StartOptions,
+    Answer, Answered, ChatPage, MOST_PICTURE_BYTES, MOST_PICTURES, MOST_VIDEOS, NewSession, Reply,
+    Request, SentPicture, StartOptions,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -15,7 +15,10 @@ use uuid::Uuid;
 use crate::device::{PATIENCE, call, within};
 use crate::messages::{NEW_SESSION, SavedMessage};
 use crate::state::Shared;
-use crate::{NewPicture, Phone, PhoneError, SessionPicks, broken, failed, lock, safely, saved};
+use crate::{
+    NewPicture, NewVideos, Phone, PhoneError, SessionPicks, broken, failed, files, lock, safely,
+    saved,
+};
 
 /// A longer one would not fit one frame.
 const MOST_TEXT: usize = 1 << 20;
@@ -80,13 +83,14 @@ impl Phone {
         thread_id: String,
         text: String,
         pictures: Vec<NewPicture>,
+        videos: Option<NewVideos>,
         within_ms: u64,
     ) -> Result<(), PhoneError> {
         let device = self.all.with_chat(&thread_id);
         let sent = device.attempt(|shared| async move {
-            fits(&text, &pictures)?;
+            fits(&text, &pictures, videos.as_ref())?;
             let _need = shared.need();
-            let sent = keep_message(&shared, thread_id, None, text, pictures)?;
+            let sent = keep_message(&shared, thread_id, None, text, pictures, videos)?;
             within(&shared, Duration::from_millis(within_ms), sent).await
         });
         sent.await
@@ -99,12 +103,14 @@ impl Phone {
         picks: SessionPicks,
         text: String,
         pictures: Vec<NewPicture>,
+        videos: Option<NewVideos>,
     ) -> Result<String, PhoneError> {
         let device = self.all.one(picks.device.as_deref())?;
         let thread_id = device.attempt(|shared| async move {
-            fits(&text, &pictures)?;
+            fits(&text, &pictures, videos.as_ref())?;
             let thread_id = Uuid::now_v7().to_string();
-            let kept = keep_message(&shared, thread_id.clone(), Some(picks), text, pictures)?;
+            let chat = thread_id.clone();
+            let kept = keep_message(&shared, chat, Some(picks), text, pictures, videos)?;
             // It is told of like any message nobody waits for.
             drop(kept);
             Ok(thread_id)
@@ -174,10 +180,12 @@ impl Phone {
 }
 
 /// Whether one message can carry it all.
-fn fits(text: &str, pictures: &[NewPicture]) -> Result<(), PhoneError> {
+fn fits(text: &str, pictures: &[NewPicture], videos: Option<&NewVideos>) -> Result<(), PhoneError> {
     let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
     let why = if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
         "Those pictures are too big to send at once."
+    } else if videos.is_some_and(|videos| videos.files.len() > MOST_VIDEOS) {
+        "Those are too many videos for one message."
     } else if text.len() > MOST_TEXT {
         "That message is too long to send."
     } else {
@@ -194,6 +202,7 @@ fn keep_message(
     picks: Option<SessionPicks>,
     text: String,
     pictures: Vec<NewPicture>,
+    videos: Option<NewVideos>,
 ) -> Result<oneshot::Receiver<Result<(), PhoneError>>, PhoneError> {
     let (title, project) = match &picks {
         Some(picks) => (NEW_SESSION.into(), picks.project.clone()),
@@ -227,11 +236,21 @@ fn keep_message(
         });
         bytes.push(picture.data);
     }
+    let (send_id, videos) = match videos {
+        // Last, as what fails after it would lose them.
+        Some(NewVideos { send_id, files }) => {
+            let send_id = Uuid::parse_str(&send_id).map_err(failed)?.to_string();
+            let names = files::take_videos(shared, &send_id, &thread_id, files)?;
+            (send_id, names)
+        }
+        None => (Uuid::now_v7().to_string(), Vec::new()),
+    };
     let message = SavedMessage {
-        send_id: Uuid::now_v7().to_string(),
+        send_id,
         thread_id,
         text,
         pictures: sent,
+        videos,
         at_ms: shared.lock().now_ms(),
         title,
         project,
