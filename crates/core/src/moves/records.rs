@@ -52,6 +52,8 @@ pub struct Records {
     #[serde(default)]
     pub outside_commits: Vec<outside::Known>,
     #[serde(default)]
+    pub outside_undecided: Vec<outside::Undecided>,
+    #[serde(default)]
     pub outside_printed: Vec<outside::Printed>,
 }
 
@@ -138,6 +140,7 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
         outside_read: read.unwrap_or_default(),
         outside_code: outside::code_of(db, id)?,
         outside_commits: outside::commits_in(db, id)?,
+        outside_undecided: outside::undecided_in(db, id)?,
         outside_printed: outside::printed(db, id)?,
         session,
     })
@@ -264,6 +267,9 @@ pub fn write(
         outside::print_code(tx, &sent.id, printed)?;
     }
     outside::keep_commits(tx, &records.outside_commits)?;
+    for commit in &records.outside_undecided {
+        outside::keep_undecided(tx, commit)?;
+    }
     for record in &records.threads {
         write_thread(tx, record)?;
     }

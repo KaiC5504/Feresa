@@ -1003,6 +1003,7 @@ async fn records_round_trip() {
         author: "Mika".into(),
         head: "abc".into(),
         files: Some(vec!["package.json".into()]),
+        changes: None,
         here: true,
         allowed: false,
     };
@@ -1020,14 +1021,21 @@ async fn records_round_trip() {
     let printed = outside::Printed {
         pull: outside::Pull {
             number: 8,
+            changes: Some(vec!["package.json".into(), "a.js".into()]),
             here: false,
             ..code.clone()
         },
         by: Some("call-1".into()),
     };
-    let (its, prints) = (commits.clone(), printed.clone());
+    let undecided = outside::Undecided {
+        id: "abc".into(),
+        head: "abd".into(),
+        shared: Some(vec![("abd".into(), vec!["package.json".into()])]),
+    };
+    let (its, prints, open) = (commits.clone(), printed.clone(), undecided.clone());
     let mark = move |db: &mut rusqlite::Connection| {
         outside::keep_commits(db, &its)?;
+        outside::keep_undecided(db, &open)?;
         outside::print_code(db, &reader, &prints)?;
         outside::take_code(db, &reader, &taken)
     };
@@ -1039,6 +1047,7 @@ async fn records_round_trip() {
     assert!(!marked.outside_read.is_empty());
     sent.outside_read = marked.outside_read;
     sent.outside_commits = marked.outside_commits;
+    sent.outside_undecided = marked.outside_undecided;
     sent.outside_printed = marked.outside_printed;
     assert_eq!(sent.threads.len(), 2);
     assert!(sent.threads.iter().all(|thread| thread.cut_off));
@@ -1090,6 +1099,7 @@ async fn records_round_trip() {
     assert_eq!(there.outside_read, sent.outside_read);
     assert_eq!(there.outside_code, sent.outside_code);
     assert_eq!(there.outside_commits, commits);
+    assert_eq!(there.outside_undecided, [undecided]);
     assert_eq!(there.outside_printed, [printed]);
     for draft in &mut there.drafts {
         assert_eq!(draft.project_id, project);

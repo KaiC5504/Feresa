@@ -10,6 +10,7 @@ use feresa_protocol::{FileChange, GithubRepo, SessionId};
 
 use tokio::time::{Instant, timeout_at};
 
+use super::commits::Brought;
 use super::risky::is_invisible;
 use super::{commits, listed, merged, repo_key, risky};
 use crate::commands::Shell;
@@ -182,20 +183,22 @@ pub(crate) async fn of(
     if head.by_workflow && is_own {
         return None;
     }
-    let files = match github::changed_paths(core, repo, number).await {
+    let (files, changes) = match github::changed(core, repo, number).await {
         Ok(files) => {
-            let runs = |path: &String| runs_by_itself(path);
+            let changes = commits::changes_in(&files);
             let there = files
                 .into_iter()
-                .filter(|(_, change)| *change != FileChange::Deleted);
-            Some(there.map(|(path, _)| path).filter(runs).collect())
+                .filter(|it| it.change != FileChange::Deleted);
+            let runs = |path: &String| runs_by_itself(path);
+            let runs = there.map(|it| it.path).filter(runs).collect();
+            (Some(runs), Some(changes))
         }
         Err(err) => {
             tracing::warn!(
                 "the files of pull request #{number} are not known: {}",
                 err.message
             );
-            None
+            (None, None)
         }
     };
     Some(Pull {
@@ -204,6 +207,7 @@ pub(crate) async fn of(
         author,
         head: head.commit.clone(),
         files,
+        changes,
         here: false,
         allowed: false,
     })
@@ -216,6 +220,7 @@ fn unknown(repo: &str, number: u32) -> Pull {
         author: String::new(),
         head: String::new(),
         files: None,
+        changes: None,
         here: false,
         allowed: false,
     }
@@ -310,18 +315,38 @@ async fn read_again(core: &Core, mut it: Printed, until: Instant) -> Option<Prin
     let Ok(Ok(head)) = timeout_at(until, head).await else {
         return Some(it);
     };
-    if !has_head(&it.pull, &head.commit) {
+    let is_same = it.pull.head == head.commit;
+    if !has_head(&it.pull, &head.commit) || (is_same && it.pull.changes.is_none()) {
         let now = of(core, &repo, it.pull.number, &head, false);
         let Ok(now) = timeout_at(until, now).await else {
             return Some(it);
         };
-        match it.pull.head.is_empty() {
+        match is_same || it.pull.head.is_empty() {
             true => it.pull = now?,
             false => join(&mut it.pull, now?),
         }
     }
     it.by = None;
     Some(it)
+}
+
+/// What is known by now of a diff that was printed, `None` when it is the owner's. GitHub is asked
+/// only for what it did not tell before.
+pub(super) async fn printed_now(
+    core: &Core,
+    id: &SessionId,
+    it: &Printed,
+    until: Instant,
+) -> anyhow::Result<Option<Printed>> {
+    if it.by.is_none() && it.pull.changes.is_some() {
+        return Ok(Some(it.clone()));
+    }
+    let now = read_again(core, it.clone(), until).await;
+    keep_printed(core, id, it.pull.clone(), now.clone()).await?;
+    if now.is_none() {
+        forget(core, id, &it.pull).await?;
+    }
+    Ok(now)
 }
 
 async fn keep_printed(
@@ -445,6 +470,7 @@ pub(crate) async fn takes(
         if let Some(had) = all.find(|had| is_same(pull, had)) {
             pull.author.clone_from(&had.author);
             pull.files.clone_from(&had.files);
+            pull.changes.clone_from(&had.changes);
         }
     }
     let call = call_of(ask).to_owned();
@@ -489,7 +515,8 @@ pub(crate) async fn takes(
         }));
     }
     for it in named.iter().take(MOST_NAMES) {
-        let named = by_name(core, &had, it, folder_of(it.folder.as_ref(), ask), until).await?;
+        let folder = folder_of(it.folder.as_ref(), ask);
+        let named = by_name(core, id, &had, it, folder, until).await?;
         for (pull, how, folder) in named {
             let one = Coming {
                 pull,
@@ -559,6 +586,7 @@ async fn brings_news(
 /// The code of others in what the command names and the session does not have yet.
 async fn by_name(
     core: &Core,
+    id: &SessionId,
     had: &[Pull],
     it: &Named,
     folder: String,
@@ -572,7 +600,7 @@ async fn by_name(
     // Git takes the name of a remote's branch for a new one of the same name.
     for name in [it.name.clone(), format!("origin/{}", it.name)] {
         if commits::commit(at, &name).await?.is_some() {
-            pulls = commits::whose(core, at, &name, Some(until)).await?;
+            pulls = whose_now(core, id, had, at, &name, until).await?;
             break;
         }
     }
@@ -588,6 +616,35 @@ async fn by_name(
         }
     }
     Ok(coming)
+}
+
+/// The code of others in what `rev` stands for. What was kept as theirs while GitHub gave no answer
+/// is looked at again, unless the owner lets it run in the session anyway.
+async fn whose_now(
+    core: &Core,
+    id: &SessionId,
+    had: &[Pull],
+    folder: &Path,
+    rev: &str,
+    until: Instant,
+) -> anyhow::Result<Vec<Pull>> {
+    let pulls = commits::whose(core, folder, rev, Some(until)).await?;
+    let mut is_changed = false;
+    for pull in &pulls {
+        let its = had.iter().find(|it| it.allowed && is_same(it, pull));
+        let is_allowed = match its {
+            Some(its) => is_covered(folder, std::slice::from_ref(its), pull).await,
+            None => false,
+        };
+        if !is_allowed {
+            let home = home(core, id).await?;
+            is_changed |= merged::decide(core, &home, folder, pull, until).await?;
+        }
+    }
+    match is_changed {
+        true => commits::whose(core, folder, rev, Some(until)).await,
+        false => Ok(pulls),
+    }
 }
 
 fn has_head(pull: &Pull, head: &str) -> bool {
@@ -638,6 +695,15 @@ fn join(pull: &mut Pull, more: Pull) {
             files.sort();
             files.dedup();
             Some(files)
+        }
+        _ => None,
+    };
+    pull.changes = match (pull.changes.take(), more.changes) {
+        (Some(mut changes), Some(more)) => {
+            changes.extend(more);
+            changes.sort();
+            changes.dedup();
+            Some(changes)
         }
         _ => None,
     };
@@ -893,21 +959,36 @@ async fn has_made(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result<
         return Ok(());
     }
     let session = id.clone();
-    let came = core.store.call(move |db| store::came(db, &session));
-    let mut came = came.await?;
-    // GitHub may tell later that it is the owner's.
-    came.retain(|(pull, _)| !pull.author.is_empty());
+    let kept = core
+        .store
+        .call(move |db| Ok((store::came(db, &session)?, store::printed(db, &session)?)));
+    let (came, printed) = kept.await?;
+    let came = came.into_iter().map(|(pull, at)| {
+        let its = printed.iter().find(|it| is_same(&it.pull, &pull));
+        Brought {
+            printed: its.cloned(),
+            pull,
+            at,
+        }
+    });
+    let mut came: Vec<Brought> = came.collect();
+    // GitHub may tell later that it is the owner's, which only a diff is asked about here.
+    came.retain(|it| !it.pull.author.is_empty() || it.printed.is_some());
     if came.is_empty() {
         return Ok(());
     }
     let home = home(core, id).await?;
     let until = Instant::now() + LOOK_AROUND;
     for folder in folders_in(ask, command) {
-        for (pull, commit) in commits::made_of(core, &home, &folder, &came, until).await? {
-            let (session, pull) = (id.clone(), pull.clone());
+        for made in commits::made_of(core, id, &home, &folder, &came, until).await? {
+            let (session, pull) = (id.clone(), made.of.clone());
+            let (commit, undecided) = (made.commit, made.undecided);
             let keep = move |db: &mut rusqlite::Connection| {
                 let tx = db.transaction()?;
                 store::made_of(&tx, &session, &pull, &commit)?;
+                if let Some(undecided) = &undecided {
+                    store::keep_undecided(&tx, undecided)?;
+                }
                 Ok(tx.commit()?)
             };
             core.store.call(keep).await?;
@@ -1009,7 +1090,7 @@ async fn waiting_in(
     }
     let mut unsure = Vec::new();
     for (at, folder) in folders.iter().enumerate() {
-        for pull in commits::whose(core, folder, "HEAD", Some(until)).await? {
+        for pull in whose_now(core, id, &had, folder, "HEAD", until).await? {
             if is_covered(folder, &had, &pull).await {
                 continue;
             }

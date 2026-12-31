@@ -1,0 +1,16 @@
+query Associated($owner: String!, $name: String!, $commit: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $commit) {
+      ... on Commit {
+        associatedPullRequests(first: 10) {
+          nodes {
+            merged
+            mergeCommit { oid }
+            headRefOid
+            commits(last: 100) { nodes { commit { oid } } }
+          }
+        }
+      }
+    }
+  }
+}

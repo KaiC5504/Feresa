@@ -380,6 +380,13 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE outside_readers ADD COLUMN what TEXT;
     ",
+    // 29: the commits kept as a stranger's only while GitHub cannot say that they are the owner's
+    "
+    CREATE TABLE outside_undecided (
+        id TEXT PRIMARY KEY,
+        json TEXT NOT NULL
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -465,7 +472,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27] {
+        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28] {
             moves_up_from(schema).await;
         }
     }
