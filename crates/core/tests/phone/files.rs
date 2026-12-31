@@ -187,7 +187,7 @@ async fn files_go_from_the_phone_into_a_folder_and_replace_nothing() {
     let sent = app.over().await;
     assert_eq!(sent.state, TransferState::Done, "{sent:?}");
     assert_eq!((sent.count, sent.moved), (3, sent.bytes));
-    assert_eq!(sent.names, ["IMG_1.HEIC", "empty.txt", "12:30.txt"]);
+    assert_eq!(sent.names, ["IMG_1.HEIC", "empty.txt", "12-30.txt"]);
     assert!(sent.notes[0].contains("IMG_1 (2).HEIC"), "{:?}", sent.notes);
     assert_eq!(
         names(&folder),
