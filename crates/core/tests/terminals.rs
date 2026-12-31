@@ -181,8 +181,8 @@ impl Client {
                 Some(ServerFrame::Event { event, data }) => self.record(&event, data),
                 Some(other) => panic!("unexpected frame {other:?}"),
                 None => panic!(
-                    "timed out waiting for {what}; the output so far: {:#?}",
-                    self.output
+                    "timed out waiting for {what}; the output so far: {:#?}; what changed: {:#?}",
+                    self.output, self.changed
                 ),
             }
         }
@@ -1037,6 +1037,7 @@ async fn a_terminal_survives_the_core_with_continuous_output() {
     interrupt(&mut client, &terminal.id).await;
     client.type_line(&terminal.id, "'after' + '-swap'").await;
     client.wait_for_text(&terminal.id, "after-swap").await;
+    let before = client.raw(&terminal.id).len();
     client
         .call::<TerminalResize>(TerminalResizeParams {
             terminal_id: terminal.id.clone(),
@@ -1045,6 +1046,14 @@ async fn a_terminal_survives_the_core_with_continuous_output() {
         })
         .await
         .unwrap();
+    // The console paints its screen again from the top, down to the empty prompt. Typing goes in
+    // after that, not while the console and the shell still take the new size.
+    client
+        .wait_until("the screen at the new size", |client| {
+            let painted = client.raw(&terminal.id)[before..].rsplit_once("\x1b[H");
+            painted.is_some_and(|(_, screen)| plain(screen).trim_end().ends_with('>'))
+        })
+        .await;
     client
         .type_line(&terminal.id, "'cols=' + [Console]::WindowWidth")
         .await;
