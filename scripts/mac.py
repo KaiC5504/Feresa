@@ -12,6 +12,7 @@
     mac.py sim --live [TEST]  types, taps, drags and swipes in a session's terminal and browser
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos;
                               favourite folders stay, and the list is searched and cleared
+    mac.py sim --video        a video from Photos is picked for a message
     mac.py sim --pc-files CODE FOLDER
                               the debug app against a PC: a picture comes from it and goes back into its folder
     mac.py phone              the development app, installed on the iPhone
@@ -47,7 +48,7 @@ CHECK_FAILED = 9
 LOCKED = 75
 SCREENS = ["home", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
-           "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind",
+           "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "videos",
            "files", "send", "sendgone", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",
            "new", "issues", "pair", "joined", "share", "sharecopying", "shareunpaired"]
 
@@ -233,6 +234,21 @@ FILES = CHECK + r"""
 check FilesCheck "the picture went and came, and the favourites and the list held"
 """
 
+VIDEO = CHECK + r"""
+xcrun simctl io "$udid" recordVideo --codec h264 --force "$HERE/shots/picked.mov" > /dev/null 2>&1 &
+film=$!
+sleep 1
+# The film holds only what changes on the screen.
+open_app -Screen home
+sleep 3
+open_app -Screen files
+sleep 2
+kill -INT $film
+wait $film || true
+xcrun simctl addmedia "$udid" "$HERE/shots/picked.mov"
+check VideoCheck "a video was picked for a message"
+"""
+
 PC_FILES = CHECK + r"""
 export TEST_RUNNER_PAIR_CODE=__CODE__
 export TEST_RUNNER_PC_FOLDER=__FOLDER__
@@ -309,6 +325,7 @@ def main() -> None:
     sim.add_argument("--home", metavar="TEST", nargs="?", const="", help="only this one of HomeCheck's tests")
     sim.add_argument("--live", metavar="TEST", nargs="?", const="", help="only this one of LiveCheck's tests")
     sim.add_argument("--files", action="store_true")
+    sim.add_argument("--video", action="store_true")
     sim.add_argument("--pc-files", metavar=("CODE", "FOLDER"), nargs=2)
     commands.add_parser("phone")
     commands.add_parser("build")
@@ -346,6 +363,8 @@ def run(args: argparse.Namespace) -> None:
         steps = PC_FILES.replace("__CODE__", code).replace("__FOLDER__", folder)
     elif args.files:
         steps = FILES
+    elif args.video:
+        steps = VIDEO
     else:
         steps = PICTURES + "".join(f"picture {name}\n" for name in args.screens or SCREENS)
         steps += "[ $never = 0 ] || exit __CHECK_FAILED__\n"

@@ -214,6 +214,7 @@ fn transfers(now: i64) -> Vec<Transfer> {
         files: Vec::new(),
         notes: Vec::new(),
         fresh: false,
+        chat: None,
     };
     vec![
         Transfer {
@@ -788,6 +789,7 @@ fn waiting_message(id: &str, text: &str, at_ms: i64) -> WaitingMessage {
         project: QUEUE.1.into(),
         text: text.into(),
         pictures: 0,
+        videos: 0,
         at_ms,
         starts: false,
         can_change: true,

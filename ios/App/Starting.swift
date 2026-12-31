@@ -145,7 +145,7 @@ extension Model {
         guard let phone, let picks = startPicks?.session, let mine = written[Self.newSession], !mine.isEmpty else { return }
         chatTrouble[Self.newSession] = nil
         do {
-            let thread = try await phone.start(picks: picks, text: mine.text, pictures: mine.photos.map(\.picture))
+            let thread = try await phone.start(picks: picks, text: mine.text, pictures: mine.photos.map(\.picture), videos: videos(of: mine))
             written[Self.newSession] = nil
             startDraft = StartDraft(device: picks.device, project: picks.projectId, worktree: startDraft.worktree)
             path = [.chat(thread: thread)]

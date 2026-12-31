@@ -41,12 +41,12 @@ struct FilesPage: View {
     private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if !files.transfers.isEmpty { search }
+                if !files.listed.isEmpty { search }
                 if !files.notices.isEmpty { notices.transition(.scale(scale: 0.9).combined(with: .opacity)) }
-                if files.transfers.isEmpty, files.gathering.isEmpty {
+                if files.listed.isEmpty, files.gathering.isEmpty {
                     nothing
                 } else {
-                    let found = files.transfers.filter(matches)
+                    let found = files.listed.filter(matches)
                     let open = found.filter { $0.state != .done }
                     if !open.isEmpty || !files.gathering.isEmpty { onTheWay(open) }
                     // By the clock, as the page can stand open over midnight.

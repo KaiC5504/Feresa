@@ -15,7 +15,7 @@ use feresa_phone_protocol::{
     FILE_PART, FileInfo, MOST_FILES, OfferedFiles, PcFolders, PcPlace, Reply, Request,
 };
 use feresa_protocol::{
-    DeviceId, DevicePlaceKind, FilesSent, FilesSentState, PhoneStatus, RpcError,
+    DeviceId, DevicePlaceKind, FilesSent, FilesSentState, PhoneStatus, RpcError, ThreadId,
 };
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -26,7 +26,7 @@ use tokio::time::Instant;
 use super::acts::replied;
 use super::answers::refused;
 use super::once::once;
-use super::{lock, tell};
+use super::{lock, tell, videos};
 use crate::Core;
 use crate::devices::files::{self as batches, Batch, Coming, Goal, Landing, Staging};
 use crate::meanwhile::{Moment, reached};
@@ -195,6 +195,10 @@ impl Files {
             }
         }
     }
+}
+
+pub(super) fn placing_key(phone: &str, batch_id: &str) -> String {
+    format!("{phone}/files/{batch_id}")
 }
 
 fn arriving_from(core: &Core, phone: &str) -> PathBuf {
@@ -385,7 +389,15 @@ pub(super) fn ask(
             batch_id,
             folder,
             files,
-        } => replied(async move { bring(&core, phone, batch_id, folder, files).await }),
+        } => replied(async move { bring(&core, phone, batch_id, To::Folder(folder), files).await }),
+        Request::BringVideos {
+            send_id,
+            thread_id,
+            files,
+        } => replied(async move {
+            let own = videos::folder(&core.config.data_dir, &ThreadId(thread_id), &send_id)?;
+            bring(&core, phone, send_id, To::Own(own), files).await
+        }),
         Request::FilePart {
             batch_id,
             file,
@@ -405,16 +417,26 @@ pub(super) fn ask(
             .boxed()
         }
         Request::PlaceFiles { batch_id } => {
-            let key = format!("{phone}/files/{batch_id}");
+            let key = placing_key(&phone, &batch_id);
             let working = core.clone();
             let placing = async move { place(&working, &phone, batch_id).await };
             once(&core, key, placing).boxed()
         }
         Request::DropFiles { batch_id } => async move {
             let files = &core.phones.files;
-            if is_id(&batch_id) && files.let_go(&phone, &batch_id) {
-                let staging = arriving_from(&core, &phone).join(&batch_id);
-                let _ = tokio::fs::remove_dir_all(staging).await;
+            if is_id(&batch_id) {
+                if files.let_go(&phone, &batch_id) {
+                    let staging = arriving_from(&core, &phone).join(&batch_id);
+                    let _ = tokio::fs::remove_dir_all(staging).await;
+                } else {
+                    // Videos going into place can be deleted only once they are there.
+                    let key = placing_key(&phone, &batch_id);
+                    let placing = lock(&core.phones.doing).get(&key).cloned();
+                    if let Some(placing) = placing {
+                        placing.await;
+                    }
+                }
+                videos::let_go(&core, &batch_id).await;
             }
             let why = "It was stopped on the iPhone.".into();
             if files.end(&phone, Some(&batch_id), FilesSentState::Failed { why }) {
@@ -464,11 +486,27 @@ async fn folders(path: Option<String>) -> Reply {
     }
 }
 
+/// Where a batch goes.
+enum To {
+    /// One of the owner's, or Downloads.
+    Folder(Option<String>),
+    /// One of Feresa's own, which nothing else is put into.
+    Own(PathBuf),
+}
+
+/// Whether an earlier core has put all of them there.
+fn are_there(folder: &Path, files: &[Coming]) -> bool {
+    files.iter().all(|file| {
+        let about = folder.join(&file.path).symlink_metadata();
+        about.is_ok_and(|about| about.is_file() && about.len() == file.bytes)
+    })
+}
+
 async fn bring(
     core: &Arc<Core>,
     phone: String,
     batch_id: String,
-    folder: Option<String>,
+    into: To,
     files: Vec<FileInfo>,
 ) -> Result<Reply, RpcError> {
     if !is_id(&batch_id) {
@@ -498,19 +536,58 @@ async fn bring(
     if let Some(batch) = known.filter(|known| known.batch.files == coming) {
         return Ok(held(&batch));
     }
-    let downloads = || paths::place(DevicePlaceKind::Downloads);
-    let Some(folder) = folder.or_else(|| downloads()?.to_str().map(Into::into)) else {
+    let downloads = || {
+        Some(
+            paths::place(DevicePlaceKind::Downloads)?
+                .to_str()?
+                .to_owned(),
+        )
+    };
+    let (folder, into_own) = match into {
+        To::Folder(folder) => (folder.or_else(downloads), None),
+        To::Own(own) => (Some(own.display().to_string()), Some(own)),
+    };
+    let Some(folder) = folder else {
         return Err(bad_request("Pick a folder for them."));
     };
     let batch = Batch {
         called: core.devices.own_name(),
-        to: Goal::Folder(folder),
+        to: Goal::Folder(folder.clone()),
         files: coming,
     };
+    if let Some(own) = into_own.clone() {
+        // Before a name is looked up: one from outside could lead anywhere.
+        if let Some(why) = batches::refused(&batch, &own) {
+            return Err(bad_request(why));
+        }
+        let files = batch.files.clone();
+        if blocking(move || are_there(&own, &files)).await? {
+            let bytes = batch.files.iter().map(|file| file.bytes).collect();
+            let reply = Reply::Placed {
+                placed: batch.files.len() as u32,
+                notes: Vec::new(),
+            };
+            let ended = Ended {
+                batch_id,
+                folder: folder.clone(),
+                reply,
+            };
+            lock(&core.phones.files.placed).insert(phone, ended);
+            return Ok(Reply::Held { folder, bytes });
+        }
+    }
     let from = arriving_from(core, &phone);
     let (own, files) = (from.join(&batch_id), batch.files.clone());
     let has = blocking(move || held_in(&own, &files)).await?;
-    let landing = batches::landing(core, &batch, has.iter().sum()).await;
+    let here = has.iter().sum();
+    let landing = match into_own {
+        Some(own) => {
+            let folder = own.clone();
+            on_disk(move || fs::create_dir_all(folder)).await?;
+            batches::landing_in(core, &batch, own, here).await
+        }
+        None => batches::landing(core, &batch, here).await,
+    };
     let landing = landing.map_err(bad_request)?;
     let before = lock(&core.phones.files.arriving).get(&phone).cloned();
     let placing = before.filter(|before| before.placing.load(Ordering::Relaxed));

@@ -13,7 +13,7 @@ use feresa_protocol::{
 use super::acts::put_message;
 use super::answers::failed;
 use super::once::once;
-use super::{about, store};
+use super::{about, store, videos as sent_videos};
 use crate::events::Conn;
 use crate::handlers::{sessions as make_session, threads as make_chat};
 use crate::local_issues::HOW_TO_READ;
@@ -95,6 +95,7 @@ pub(super) struct Starting {
     pub session: NewSession,
     pub text: String,
     pub images: Vec<ImageInput>,
+    pub videos: Vec<String>,
 }
 
 /// Makes the session with its first message, or finds out that it did so before.
@@ -186,6 +187,7 @@ async fn fill(
         session,
         text,
         images,
+        videos,
     } = starting;
     let id = ThreadId(session.thread_id);
     let (wanted, message) = (id.clone(), ItemId(send_id.clone()));
@@ -218,7 +220,8 @@ async fn fill(
             .ask(core, &id, |reply| Command::Act { act, reply });
         let Empty {} = set.await?;
     }
-    put_message(core, id, send_id, text, images).await
+    let files = sent_videos::of_message(core, &id, &send_id, videos).await?;
+    put_message(core, id, send_id, text, images, files).await
 }
 
 /// Nothing of the owner's is in it yet: its agent never got the message.

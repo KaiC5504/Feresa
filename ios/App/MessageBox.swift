@@ -69,7 +69,7 @@ struct WriteBox<Chips: View, Main: View>: View {
     let key: String
     let prompt: String
     @Binding var picking: Bool
-    /// Photos still being read.
+    /// Photos and videos still being read.
     let loading: Int
     var lines = 8
     @ViewBuilder let chips: Chips
@@ -84,7 +84,7 @@ struct WriteBox<Chips: View, Main: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !written.photos.isEmpty || loading > 0 { PhotoStrip(key: key, loading: loading) }
+            if !written.photos.isEmpty || !written.videos.isEmpty || loading > 0 { PhotoStrip(key: key, loading: loading) }
             // The same field in both shapes: a new one would lose the keyboard.
             TextField("Message", text: text, prompt: Text(prompt).foregroundStyle(Color.text3), axis: .vertical)
                 .type(18)
@@ -107,7 +107,7 @@ struct WriteBox<Chips: View, Main: View>: View {
                 }
                 .buttonStyle(RoundPress())
                 .disabled(!Photo.fit(written, loading: loading))
-                .accessibilityLabel("Add photos")
+                .accessibilityLabel("Add photos or videos")
                 if tall {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 0) { chips }.fixedSize()
@@ -137,7 +137,7 @@ struct WriteBox<Chips: View, Main: View>: View {
     }
 }
 
-/// The photos written under `key`, each with a way to remove it.
+/// The photos and videos written under `key`, each with a way to remove it.
 struct PhotoStrip: View {
     let key: String
     /// Those still being read.
@@ -152,17 +152,13 @@ struct PhotoStrip: View {
                         .frame(width: 72, height: 72)
                         .clipShape(.rect(cornerRadius: 14, style: .continuous))
                         .accessibilityLabel("Photo")
-                        .overlay(alignment: .topTrailing) {
-                            Button {
-                                model.written[key]?.photos.removeAll { $0.id == photo.id }
-                            } label: {
-                                Icon(.close, size: 16, label: "Remove")
-                            }
-                            .frame(width: 24, height: 24)
-                            .background(Color.page.opacity(0.8), in: .circle)
-                            .padding(4)
-                            .contentShape(.rect)
-                            .buttonStyle(.plain)
+                        .removable { model.written[key]?.photos.removeAll { $0.id == photo.id } }
+                }
+                ForEach(model.written[key]?.videos ?? []) { video in
+                    VideoTile(image: video.image, length: video.still.length, side: 72)
+                        .removable {
+                            model.written[key]?.videos.removeAll { $0.id == video.id }
+                            video.delete()
                         }
                 }
                 ForEach(0..<loading, id: \.self) { _ in
@@ -176,6 +172,19 @@ struct PhotoStrip: View {
     }
 }
 
+private extension View {
+    func removable(_ remove: @escaping () -> Void) -> some View {
+        overlay(alignment: .topTrailing) {
+            Button(action: remove) { Icon(.close, size: 16, label: "Remove") }
+                .frame(width: 24, height: 24)
+                .background(Color.page.opacity(0.8), in: .circle)
+                .padding(4)
+                .contentShape(.rect)
+                .buttonStyle(.plain)
+        }
+    }
+}
+
 private struct TakesPhotos: ViewModifier {
     let key: String
     @Binding var picking: Bool
@@ -184,9 +193,11 @@ private struct TakesPhotos: ViewModifier {
     @Environment(Model.self) private var model
 
     func body(content: Content) -> some View {
-        let room = Photo.most - (model.written[key]?.photos.count ?? 0) - loading
+        let room = Photo.room(model.written[key] ?? Written(), loading: loading)
         content
-            .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(room, 1), matching: .images)
+            .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(room, 1),
+                // As it is: a video made over for older apps takes long and loses in looks.
+                matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
             // It would stand over the cover.
             .onChange(of: model.lock.covers) { _, covers in if covers { picking = false } }
             .onChange(of: picked) { _, items in
@@ -199,6 +210,16 @@ private struct TakesPhotos: ViewModifier {
     private func take(_ items: [PhotosPickerItem]) async {
         loading += items.count
         for item in items {
+            // A Live Photo is both, and goes as its photo.
+            if !item.supportedContentTypes.contains(where: { $0.conforms(to: .image) }) {
+                if let video = await Files.video(item) {
+                    model.written[key, default: .init()].videos.append(video)
+                } else {
+                    model.chatTrouble[key] = "One of the videos could not be read."
+                }
+                loading -= 1
+                continue
+            }
             let data = try? await item.loadTransferable(type: Data.self)
             let small = if let data { await Photo.shrink(data) } else { NewPicture?.none }
             if let photo = small.flatMap(Photo.init) {
@@ -212,7 +233,7 @@ private struct TakesPhotos: ViewModifier {
 }
 
 extension View {
-    /// Photos the owner picks join what is written under `key`.
+    /// Photos and videos the owner picks join what is written under `key`.
     func takesPhotos(for key: String, picking: Binding<Bool>, loading: Binding<Int>) -> some View {
         modifier(TakesPhotos(key: key, picking: picking, loading: loading))
     }
@@ -259,14 +280,21 @@ struct WaitingRow: View {
     let message: WaitingMessage
     @Environment(Model.self) private var model
 
+    private var videos: Transfer? { model.files.videos(of: message.sendId) }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
+            if message.videos > 0 {
+                VideoLines(
+                    message: message.sendId, count: Int(message.videos),
+                    progress: message.refused == nil ? videos?.progress ?? 0 : nil)
+            }
             if !message.text.isEmpty { Bubble(text: message.text).opacity(message.refused == nil ? 0.6 : 1) }
             if message.pictures > 0 {
                 Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", icon: .image, size: 17)
             }
             WaitingWords(message: message).multilineTextAlignment(.trailing)
-            if message.canChange, message.refused != nil || model.isAway(message.threadId) { WaitingButtons(message: message) }
+            if message.canChange, message.refused != nil || message.videos > 0 || model.isAway(message.threadId) { WaitingButtons(message: message) }
         }
         .type(14)
         .foregroundStyle(Color.text3)
@@ -284,6 +312,8 @@ struct WaitingWords: View {
     var body: some View {
         if let refused = message.refused {
             Text("Not sent. \(refused)").foregroundStyle(Color.failed)
+        } else if !(device?.isAway ?? model.away), let videos = model.files.videos(of: message.sendId), videos.moved < videos.bytes {
+            Text("Sending, \(FileSize.part(videos.moved, of: videos.bytes))").monospacedDigit()
         } else if !(device?.isAway ?? model.away) {
             Text(message.starts ? "Starting the session…" : "Sending…")
         } else if message.canChange {
