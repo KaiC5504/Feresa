@@ -321,12 +321,17 @@ mod tests {
         let folder = feresa_testing::tempdir().unwrap();
         let low = folder.path().join("low.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &low).unwrap();
-        let label = Command::new("icacls")
-            .arg(&low)
-            .args(["/setintegritylevel", "low"])
-            .output()
-            .unwrap();
-        assert!(label.status.success(), "{label:?}");
+        let icacls = |change: [&str; 2]| {
+            let ran = Command::new("icacls")
+                .arg(&low)
+                .args(change)
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+        };
+        // Outside the user's own folders a file's owner may not label it without this.
+        icacls(["/grant", "*S-1-3-4:F"]);
+        icacls(["/setintegritylevel", "low"]);
         let ran = Command::new(&low)
             .args([
                 "--exact",

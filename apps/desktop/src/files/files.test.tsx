@@ -583,6 +583,8 @@ describe("a Markdown file", () => {
     seed.files!.push("long.md");
     seed.fileTexts!["long.md"] = long();
   };
+  /** For all of a long file to be drawn, which takes a busy machine seconds. */
+  const ALL_DRAWN = { timeout: 15_000 };
   const headings = (page: HTMLElement) => [...page.querySelectorAll("h2")].map((heading) => heading.textContent);
 
   it("shows_the_start_of_a_very_large_file_before_the_rest_is_made", async () => {
@@ -591,7 +593,7 @@ describe("a Markdown file", () => {
     const page = await drawn(app);
     expect(headings(page)[0]).toBe("Part 0");
     expect(headings(page)).not.toContain("The end");
-    await waitFor(() => expect(headings(page)).toEqual([...Array.from({ length: 100 }, (_, i) => `Part ${i}`), "The end"]));
+    await waitFor(() => expect(headings(page)).toEqual([...Array.from({ length: 100 }, (_, i) => `Part ${i}`), "The end"]), ALL_DRAWN);
   });
 
   it("keeps_a_preview_while_its_tab_is_behind_and_goes_on_with_it_after", async () => {
@@ -604,7 +606,7 @@ describe("a Markdown file", () => {
     fireEvent.click(app.tab("long.md")!);
     const page = await drawn(app);
     expect(page.querySelector("h2")).toBe(first);
-    await waitFor(() => expect(headings(page)).toHaveLength(101));
+    await waitFor(() => expect(headings(page)).toHaveLength(101), ALL_DRAWN);
   });
 
   it("opens_as_text_with_a_huge_table_in_it", async () => {
@@ -648,7 +650,7 @@ describe("a Markdown file", () => {
     const whole = async (text: string) => {
       const made: Element[] = [];
       drawing.show(text, (pieces) => made.push(...pieces));
-      await waitFor(() => expect(drawing.growing()).toBe(false));
+      await waitFor(() => expect(drawing.growing()).toBe(false), ALL_DRAWN);
       return made;
     };
     const all = await whole(long());
@@ -656,7 +658,8 @@ describe("a Markdown file", () => {
     expect(await whole(long().replace("## Part 50", "New words.\n\n## Part 50"))).toHaveLength(1);
     expect(drawing.root.textContent!.split("New words.")).toHaveLength(2);
     expect(headings(drawing.root)).toHaveLength(101);
-    expect(await whole(long())).toHaveLength(1);
+    expect(await whole(long())).toHaveLength(0);
+    expect(drawing.root.textContent).not.toContain("New words.");
     expect(await whole("# Short\n")).toHaveLength(1);
     expect(drawing.root.textContent!.trim()).toBe("Short");
     // One blank line makes every item of a list a paragraph.
@@ -667,6 +670,53 @@ describe("a Markdown file", () => {
     expect(drawing.root.querySelectorAll("li > p")).toHaveLength(900);
     await whole("\n\n");
     expect(drawing.root.childNodes).toHaveLength(0);
+  });
+
+  it("makes_nothing_anew_that_a_change_only_moves", async () => {
+    const { previewPieces } = await import("./previewHtml");
+    const text = Array.from({ length: 200 }, (_, i) => `## Part ${i}\n\n${"word ".repeat(100 + (i % 7) * 40)}\n\n`).join("");
+    const { pieces } = previewPieces(text);
+    const anew = (changed: string) => {
+      const shown = pieces.map(({ key }) => key);
+      const now = previewPieces(changed, shown).pieces;
+      const page = (some: typeof pieces) => some.map(({ html }) => html()).join("");
+      expect(page(now)).toBe(page(previewPieces(changed).pieces));
+      return now.filter(({ key }) => !shown.includes(key)).length;
+    };
+    expect(anew(text.replace("## Part 3\n", `## Part 3\n\n${"New words. ".repeat(300)}\n`))).toBeLessThan(4);
+    expect(anew(text.replace(/## Part 3\n[^]*?(?=## Part 4\n)/, ""))).toBeLessThan(4);
+    expect(anew(text.replace("## Part 3\n", "<details>\n\n## Part 3\n").replace("## Part 190\n", "</details>\n\n## Part 190\n"))).toBeLessThan(4);
+  });
+
+  it("finds_what_was_read_in_a_piece_that_is_made_anew", async () => {
+    const { marksIn, sameMark } = await import("./previewPlace");
+    const was = ["One", "Same", "Two", "Same", "Three", "Same"];
+    expect(sameMark(was, ["New", ...was, "New"], [3])).toEqual([3, 4]);
+    expect(sameMark(was, ["New", "Same", "New", "Two", "Same", "Three"], [3])).toEqual([3, 4]);
+    expect(sameMark(was, ["New", "One", "Same", "Other", "Same", "Three", "Same"], [2, 3])).toEqual([3, 4]);
+    // Words that are there alone may be others that read the same.
+    expect(sameMark(was, ["New", "Same", "New", "Three", "Same"], [3, 4])).toEqual([4, 3]);
+    expect(sameMark(was, ["New", "New", "Two"], [4, 2])).toEqual([2, 2]);
+    expect(sameMark(was, ["New"], [2, 3])).toBeUndefined();
+
+    const piece = document.createElement("div");
+    piece.innerHTML =
+      "<pre>one <b>1</b>\n\n<i>two\nthr</i>ee</pre><blockquote><p>Quoted</p></blockquote><details><summary>Fold</summary><p>Hidden</p></details>";
+    const texts = marksIn([piece]).map(({ text }) => text);
+    expect(texts).toEqual(["one 1\n\ntwo\nthree", "one 1", "two", "three", "Quoted", "Quoted", "FoldHidden", "Fold"]);
+  });
+
+  it("leaves_open_what_was_unfolded_when_the_file_changes", async () => {
+    const { createDrawing } = await import("./previewDrawing");
+    const drawing = createDrawing();
+    const fold = (summary: string) => `<details>\n<summary>${summary}</summary>\n\nWords\n\n</details>\n\n`;
+    const text = fold("First") + fold("Second") + fold("Twice") + fold("Twice");
+    drawing.show(text, () => {});
+    const folds = () => [...drawing.root.querySelectorAll("details")];
+    folds()[1]!.open = folds()[2]!.open = true;
+    drawing.show(`New words.\n\n${text}`, () => {});
+    await waitFor(() => expect(drawing.growing()).toBe(false));
+    expect(folds().map(({ open }) => open)).toEqual([false, true, false, false]);
   });
 
   it("goes_to_a_heading_that_is_still_to_be_made", async () => {
@@ -680,7 +730,7 @@ describe("a Markdown file", () => {
     });
     await app.open("README.md");
     fireEvent.click(await within(await drawn(app)).findByRole("link", { name: "end" }));
-    await waitFor(() => expect(scrolled.mock.calls).toEqual([["The end"]]));
+    await waitFor(() => expect(scrolled.mock.calls).toEqual([["The end"]]), ALL_DRAWN);
   });
 
   it("counts_what_find_looks_for_once_all_is_made", async () => {
@@ -689,7 +739,7 @@ describe("a Markdown file", () => {
     await drawn(app);
     fireEvent.keyDown(window, { code: "KeyF", key: "f", ctrlKey: true });
     fireEvent.input(await app.findByRole("textbox", { name: "Find in file" }), { target: { value: "part 9" } });
-    await app.findByText("1 of 11", {}, { timeout: 15_000 });
+    await app.findByText("1 of 11", {}, ALL_DRAWN);
   });
 
   it("reads_the_same_in_pieces_as_whole", async () => {
@@ -840,6 +890,9 @@ describe("a Markdown file", () => {
     const box = await app.findByRole("textbox", { name: "Find in file" });
     expect(document.activeElement).toBe(box);
     const found = () => [...(highlights.get("file-found") ?? [])].map(String);
+    // Said only once all of the text is drawn, which can take more than one turn.
+    fireEvent.input(box, { target: { value: "nowhere" } });
+    await app.findByText("No match");
     fireEvent.input(box, { target: { value: "BY hand" } });
     expect(found()).toEqual(["by\nhand"]);
     fireEvent.input(box, { target: { value: "one two" } });

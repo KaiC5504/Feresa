@@ -83,9 +83,14 @@ impl Place {
     }
 
     /// Puts another program where the next helper is started from.
-    fn install(&self, program: &str) {
+    async fn install(&self, program: &str) {
         let exe = self.install.path().join("feresa-helper.exe");
-        fs::rename(&exe, exe.with_file_name("feresa-helper.old.exe")).unwrap();
+        let old = exe.with_file_name("feresa-helper.old.exe");
+        // Windows refuses while something else, such as a virus scanner, looks at the new program.
+        until("the helper's program can be renamed", || {
+            fs::rename(&exe, &old).is_ok()
+        })
+        .await;
         fs::copy(program, exe).unwrap();
     }
 
@@ -523,7 +528,7 @@ async fn a_new_helper_that_dies_before_it_reads_changes_nothing() {
         core.spawn(&["stream", "20"], false).await;
         core.spawn(&["stream", "5"], true).await;
         core.more(3).await;
-        place.install(program);
+        place.install(program).await;
         let why = core.hand_over().await;
         assert!(why.is_some_and(|why| why.contains("ended")));
         assert_eq!(core.helper, first);

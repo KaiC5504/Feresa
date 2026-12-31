@@ -63,10 +63,11 @@ export default async function check(says) {
     const there = () => laptop.core.request("session.list", {});
     const chat = () => app.page.locator(".chat-row");
     const row = (title) => app.page.getByRole("option", { name: title }).first();
+    const underLaptop = (title) => app.page.getByRole("listbox", { name: /^Laptop\b/ }).getByRole("option", { name: title });
     const session = await laptop.core.request("session.create", { project_id: added.id, title: "Fix the login" });
     await laptop.core.request("thread.create", { session_id: session.id, agent: "claude" });
     await row("Fix the login").click();
-    if (!(await row("Fix the login").innerText()).includes("Laptop")) fail("the laptop's session does not say where it is");
+    if ((await underLaptop("Fix the login").count()) !== 1) fail("the laptop's session is not under the laptop's name");
     await app.say("count to 20 slowly");
     await page.getByRole("button", { name: "Allow once" }).click();
     await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
@@ -165,7 +166,7 @@ export default async function check(says) {
       (await pc.core.request("session.list", {})).find(({ id, place }) => id === newest.id && place === undefined),
     );
     if (git(here.workdir, "rev-parse", "HEAD") !== git(app.project, "rev-parse", "origin/main")) fail("it came with other work");
-    await until("its row without the laptop's name", 10_000, async () => !(await row("Comes here").innerText()).includes("Laptop"));
+    await until("its row under this device's project", 10_000, async () => (await row("Comes here").count()) === 1 && (await underLaptop("Comes here").count()) === 0);
     says("a session of the laptop moves here");
 
     await laptop.core.request("core.shutdown", {}).catch(() => {});

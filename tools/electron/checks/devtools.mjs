@@ -5,7 +5,8 @@ import { freePort, sleep } from "../../e2e-lib.mjs";
 import { fail, withApp } from "../app.mjs";
 import { begin, has, inProgram, same, serveShop, WebPage } from "../pages.mjs";
 
-const PHONE = "[screen.width, screen.height, devicePixelRatio, matchMedia('(pointer: coarse)').matches, 'ontouchstart' in window].join()";
+// On a PC scaled to 125 % Chromium makes 3.0000001 of the phone's 3.
+const PHONE = "[screen.width, screen.height, Math.round(devicePixelRatio * 100) / 100, matchMedia('(pointer: coarse)').matches, 'ontouchstart' in window].join()";
 
 export default async function check(says) {
   const web = await serveShop();

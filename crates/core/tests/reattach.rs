@@ -205,9 +205,14 @@ struct Crashable {
 
 impl Crashable {
     /// Every task of the core stops where it is: nothing more is saved and no Detach is sent.
-    fn crash(self) {
-        self.runtime.shutdown_background();
-        drop(self.running);
+    /// Returns once they are gone, as they are when a process dies: one still in the host would
+    /// keep the next core from taking the agent back.
+    async fn crash(self) {
+        let Crashable { runtime, running } = self;
+        tokio::task::spawn_blocking(move || runtime.shutdown_timeout(TIMEOUT))
+            .await
+            .unwrap();
+        drop(running);
     }
 }
 
@@ -758,7 +763,9 @@ async fn reattach_does_not_bring_back_the_commands_listed_long_ago() {
 async fn reattach_during_compaction_keeps_its_card() {
     let (lab, first, mut a) = Lab::new().await;
     let mut chat = a.open(&lab.thread).await;
-    a.send(&lab.thread, "compact slowly").await;
+    let end = lab.folders.path().join("end");
+    a.send(&lab.thread, &format!("compact until {}", end.display()))
+        .await;
     a.until(&mut chat, |s| s.meta.compacting.is_some()).await;
     let started = chat.meta.compacting.as_ref().unwrap().started_ms;
     lab.hand_over(first).await;
@@ -772,6 +779,7 @@ async fn reattach_during_compaction_keeps_its_card() {
         .clone()
         .expect("the compaction card stays");
     assert_eq!(compacting.started_ms, started);
+    std::fs::write(&end, "").unwrap();
     b.until(&mut chat, |s| {
         s.meta.compacting.is_none() && !notices(s, NoticeKind::Compaction).is_empty()
     })
@@ -830,13 +838,12 @@ async fn a_crash_after_the_last_save_replays_the_rest_live_once() {
     a.send(&lab.thread, "count to 9 slowly").await;
     a.follow(&mut chat, counts_once, |s| counted(s).len() >= 3)
         .await;
+    crashable.crash().await;
     let (_, saved, _) = lab.saved();
-    crashable.crash();
-    let child = lab.chat_child().unwrap();
-    assert!(
-        child.last_seq > saved.seq,
-        "records came after the last save"
-    );
+    until("records after the last save", || {
+        lab.chat_child().unwrap().last_seq > saved.seq
+    })
+    .await;
 
     let second = lab.start().await;
     let mut b = Client::connect(&second).await;

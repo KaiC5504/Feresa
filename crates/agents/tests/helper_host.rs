@@ -905,9 +905,13 @@ impl LeftBehind {
         }
     }
 
-    fn rename(&self, from: &str, to: &str) {
+    async fn rename(&self, from: &str, to: &str) {
         let dir = self.install.path();
-        std::fs::rename(dir.join(from), dir.join(to)).unwrap();
+        // Windows refuses while something else, such as a virus scanner, looks at the new program.
+        feresa_testing::until("the helper's program can be renamed", || {
+            std::fs::rename(dir.join(from), dir.join(to)).is_ok()
+        })
+        .await;
     }
 
     /// Another build of the helper: the same program with a byte more.
@@ -925,11 +929,13 @@ impl LeftBehind {
 #[tokio::test]
 async fn a_helper_two_updates_old_keeps_its_children_for_the_next_core() {
     let left = LeftBehind::new().await;
-    left.rename("feresa-helper.exe", "feresa-helper.old.exe");
+    left.rename("feresa-helper.exe", "feresa-helper.old.exe")
+        .await;
     left.rename(
         "feresa-helper.old.exe",
         "feresa-helper.old.exe.4242-1.failed",
-    );
+    )
+    .await;
     left.install_new_helper();
 
     let taken = left.next_core().await.unwrap();
@@ -948,7 +954,8 @@ async fn a_helper_two_updates_old_keeps_its_children_for_the_next_core() {
 #[tokio::test]
 async fn a_live_helper_out_of_reach_is_ended_with_its_children() {
     let left = LeftBehind::new().await;
-    left.rename("feresa-helper.exe", "feresa-helper-unknown.exe");
+    left.rename("feresa-helper.exe", "feresa-helper-unknown.exe")
+        .await;
     left.install_new_helper();
     is_ended_for_a_new_one(left).await;
 }

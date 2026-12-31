@@ -2,6 +2,7 @@ import createDOMPurify from "dompurify";
 import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
 import { isElsewhere, linkedFile, namedPage } from "../chat/links";
 import { markLink, renderCode } from "../chat/Markdown";
+import { getOrMake } from "../state/collections";
 import { isMarkdown } from "./names";
 
 const renderer = new Renderer();
@@ -114,8 +115,13 @@ function heightOf({ type, raw }: Token): number {
   return lines.reduce((sum, line) => sum + Math.max(1, type === "code" ? 1 : Math.ceil(line.length / 130)), 0) * 22 + 24;
 }
 
-/** A Markdown file in pieces to show one under the other, and the addresses its `[names]` lead to. */
-export function previewPieces(text: string): { pieces: Piece[]; links: string } {
+const firstLine = (raw: string) => raw.split("\n", 1)[0]!;
+
+/**
+ * A Markdown file in pieces to show one under the other, and the addresses its `[names]` lead to. What reads as a piece
+ * with one of the `shown` keys is a piece again, or a change would move the end of every piece after it.
+ */
+export function previewPieces(text: string, shown: string[] = []): { pieces: Piece[]; links: string } {
   const front = FRONT_MATTER.exec(text);
   const settings = front?.[1]?.trimEnd() ?? "";
   // Only the blocks are read at once, which takes a tenth of the time; the words in them wait for their piece.
@@ -139,7 +145,7 @@ export function previewPieces(text: string): { pieces: Piece[]; links: string } 
   const cut = (goesOn = false) => {
     if (own.every(({ type }) => type === "space" || type === "def")) return;
     const blocks = own;
-    const { start = "", loose = false } = blocks[0] as Partial<Tokens.List>;
+    const { start = "", loose = false } = blocks.find(({ type }) => type !== "space" && type !== "def") as Partial<Tokens.List>;
     const raw = blocks.map((token) => token.raw).join("");
     pieces.push({
       key: `${start} ${loose} ${goesOn} ${raw}`,
@@ -161,9 +167,34 @@ export function previewPieces(text: string): { pieces: Piece[]; links: string } 
     cut();
   }
   const until = heldUntil(tokens);
+  const known = new Map<string, string[]>();
+  for (const key of shown) {
+    const raw = key.replace(/^\S* \S+ \S+ /, "");
+    // A short one may well take in what follows it.
+    if (raw.length >= ENOUGH) getOrMake(known, firstLine(raw), () => []).push(raw);
+  }
+  /** How many blocks from `i` on are such a piece. */
+  const sameFrom = (i: number) => {
+    for (const raw of known.get(firstLine(tokens[i]!.raw)) ?? []) {
+      let at = 0;
+      let end = i;
+      while (at < raw.length && end < tokens.length && raw.startsWith(tokens[end]!.raw, at)) at += tokens[end++]!.raw.length;
+      if (at === raw.length && until.slice(i, end).every((last) => last < end)) return end - i;
+    }
+    return 0;
+  };
   let held = -1;
-  for (const [i, token] of tokens.entries()) {
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
     const isFree = i > held && token.type !== "space" && token.type !== "def";
+    const same = isFree ? sameFrom(i) : 0;
+    if (same > 0) {
+      cut();
+      own = tokens.slice(i, i + same);
+      cut();
+      i += same - 1;
+      continue;
+    }
     held = Math.max(held, until[i]!);
     if (isFree && size >= (token.type === "heading" ? ENOUGH : MOST)) cut();
     if (isFree && token.type === "list" && token.raw.length > MOST) {

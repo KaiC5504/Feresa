@@ -2,14 +2,15 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 
-use feresa_testing::{pause_blocking, until_blocking};
+use feresa_testing::{look_again_blocking, pause_blocking, until_blocking};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, PostMessageW, RegisterClassW,
-    SWP_NOZORDER, SetCursorPos, WM_CLOSE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, HWND_TOPMOST, PostMessageW,
+    RegisterClassW, SWP_NOZORDER, SetCursorPos, WM_CLOSE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 use super::*;
@@ -248,6 +249,34 @@ fn is_above(upper: HWND, lower: HWND) -> bool {
     below.any(|it| it == lower)
 }
 
+/// Beside the others, where `tap` reaches it.
+fn put_where_taps_come(window: HWND) {
+    let how = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: any number may be given.
+    unsafe {
+        SetWindowPos(window, ptr::null_mut(), 600, 100, 200, 200, how);
+        // A run before can have left the mouse where the tap comes, which then moves nothing.
+        assert!(SetCursorPos(50, 50) != 0);
+    }
+}
+
+fn tap(window: HWND) {
+    let at = POINT { x: 700, y: 200 };
+    let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // The guard can have put it behind a window of CI's own since.
+    until_blocking("the window on top where the tap comes", || {
+        // SAFETY: any number may be given.
+        unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, how) };
+        window_at(at) == window
+    });
+    // SAFETY: these take numbers only.
+    unsafe {
+        assert!(SetCursorPos(at.x, at.y) != 0);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+}
+
 /// The screen, for one test at a time; `None` when the test must not run here.
 fn screen(test: &str) -> Option<MutexGuard<'static, ()>> {
     static SCREEN: Mutex<()> = Mutex::new(());
@@ -345,6 +374,18 @@ impl Drop for Shell {
     }
 }
 
+/// The guard takes the front from a window it does not know yet, and gives it back once it does,
+/// which must not come in the middle of what a test does next.
+fn until_all_clear() {
+    // One look can have begun before this.
+    let enough = shared().all_clear + 2;
+    until_blocking("the guard to know whose each window is", || {
+        wake();
+        let shared = shared();
+        !shared.running || shared.all_clear >= enough
+    });
+}
+
 fn is_command_window(window: HWND) -> bool {
     [TERMINAL, CLASSIC_CONSOLE].contains(&class_of(window).as_str())
 }
@@ -393,9 +434,12 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
             until_blocking("a command window that is no chat's", || {
                 in_front() || opened().any(|it| is_down(&it))
             });
+            until_all_clear();
             let done = in_front();
+            // First, as Terminal brings up another of its windows when the one in front closes.
+            owners.take_front();
             end(&frees);
-            // Otherwise it was taken for one of the chat that a test beside this one has.
+            // Otherwise it was taken for one of a chat's, this test's or one beside it.
             if done {
                 break;
             }
@@ -570,7 +614,9 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
             until_blocking("a command window that is no chat's", || {
                 opened().is_some_and(|it| is_front(it) || is_down(it))
             });
+            until_all_clear();
             let done = opened().is_some_and(is_front);
+            owners.take_front();
             drop(Ends(line.clone()));
             until_blocking("its program to end", || with_line(&line).is_empty());
             before.replace(all_shown());
@@ -696,14 +742,7 @@ fn a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab() {
     let mut free = Program::start();
     let terminals_window = terminal.take_front();
     free.open_tab_in(terminals_window);
-    // Beside the others, where a tap reaches it.
-    let how = SWP_NOZORDER | SWP_NOACTIVATE;
-    // SAFETY: any number may be given.
-    unsafe {
-        SetWindowPos(terminals_window, ptr::null_mut(), 600, 100, 200, 200, how);
-        // A run before can have left the mouse where the tap comes, which then moves nothing.
-        assert!(SetCursorPos(50, 50) != 0);
-    }
+    put_where_taps_come(terminals_window);
     let mut owners = Program::start();
     let owners_window = owners.take_front();
     let mut chats = Program::start();
@@ -721,12 +760,7 @@ fn a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab() {
         shared().from_tabs > before && is_front(owners_window)
     });
 
-    // SAFETY: these take numbers only.
-    unsafe {
-        assert!(SetCursorPos(700, 200) != 0);
-        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-    }
+    tap(terminals_window);
     until_blocking("the tap to bring it up", || is_front(terminals_window));
     pause_blocking(
         Duration::from_millis(500),
@@ -744,13 +778,25 @@ fn a_chats_tab_in_the_window_the_owner_is_in_is_noticed() {
     let mut free = Program::start();
     let terminals_window = terminal.take_front();
     free.open_tab_in(terminals_window);
+    let mut owners = Program::start();
+    owners.take_front();
     let mut chats = Program::start();
     let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
     let before = shared().in_home;
     until_blocking("the tab to be noticed", || {
+        // A chat of a test beside this one can have a new console too. The window would be taken to
+        // have come up for that if it did so by itself, and only after UNCLEAR_FOR to be the owner's.
         if !is_front(terminals_window) {
-            terminal.take_front();
+            put_where_taps_come(terminals_window);
+            tap(terminals_window);
+            pause_blocking(
+                Duration::from_millis(200),
+                "when the window takes longer, or loses the front again, there is one more tap",
+            );
+            if !is_front(terminals_window) {
+                return false;
+            }
         }
         chats.open_tab_in(terminals_window);
         pause_blocking(
@@ -806,9 +852,20 @@ struct ClosesFolders(Vec<HWND>);
 
 impl Drop for ClosesFolders {
     fn drop(&mut self) {
-        for window in folders().into_iter().filter(|it| !self.0.contains(it)) {
-            // SAFETY: the message has no content; the window may be gone.
-            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+        // Explorer may be slow about it, and the next test wants the front. A test that has failed
+        // may not fail again here.
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            let mut new = folders();
+            new.retain(|it| !self.0.contains(it));
+            if new.is_empty() {
+                return;
+            }
+            for window in new {
+                // SAFETY: the message has no content; the window may be gone.
+                unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+            }
+            look_again_blocking();
         }
     }
 }
@@ -876,14 +933,27 @@ fn a_folder_the_owner_had_open_does_not_come_up_for_a_chat() {
     let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
 
-    owners.take_front();
+    until_blocking("the owner's window to stay in front", || {
+        owners.take_front();
+        pause_blocking(
+            2 * PRESSED_WITHIN,
+            "a test before this one pressed the mouse, and a window of its can come up late; a \
+             longer pause is as good",
+        );
+        is_front(owners_window)
+    });
     folder.take_front();
     pause_blocking(
-        2 * PRESSED_WITHIN,
-        "nothing may happen, as no chat has asked, and a test before this one pressed the mouse; \
-         a longer pause is as good",
+        Duration::from_millis(500),
+        "nothing may happen, as no chat has asked; a slow guard could only miss its mistake",
     );
-    assert!(is_front(folders_window));
+    // SAFETY: takes nothing.
+    let front = unsafe { GetForegroundWindow() };
+    let of = (class_of(front), is_front(owners_window));
+    assert!(
+        front == folders_window,
+        "in front, and if the owner's: {of:?}"
+    );
 
     owners.take_front();
     shell.run(r#"cmd /d /c "schtasks /run /tn feresa-test-none & set /p x=""#);

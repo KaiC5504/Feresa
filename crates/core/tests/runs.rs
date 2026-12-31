@@ -479,12 +479,29 @@ async fn a_disk_with_little_room_is_left_alone() {
             kept(&laptop).iter().any(|it| it.ends_with(".temp"))
         })
         .await;
+        // Another program has a file of it open, as a scanner does.
+        let file = folder_there(&laptop).join("a.txt");
+        let mut open = None;
+        until("nothing else has it open", || {
+            let mut alone = std::fs::OpenOptions::new();
+            open = alone.read(true).share_mode(0).open(&file).ok();
+            open.is_some()
+        })
+        .await;
         FREE.store(4 * GB, Ordering::SeqCst);
+        open
     };
-    let (ran, ()) = tokio::join!(run(&mut pc.client, &repo, "sleep 100"), filling);
+    let (ran, open) = tokio::join!(run(&mut pc.client, &repo, "sleep 100"), filling);
     let why =
         "Laptop ran low on disk space, so the command was stopped and its files there deleted.";
     assert_eq!(ran.ended, Err(why.into()));
+    // Its temporary files go once Feresa has given up on the others.
+    until("the first try is over", || {
+        !kept(&laptop).iter().any(|it| it.ends_with(".temp"))
+    })
+    .await;
+    assert!(folder_there(&laptop).exists());
+    drop(open);
     until("its files go", || kept(&laptop).is_empty()).await;
 }
 

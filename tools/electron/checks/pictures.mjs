@@ -22,6 +22,8 @@ export default async function check(says) {
 
 async function everywhere(app, isCovered, web, says) {
   app.isCovered = isCovered;
+  // Else the pictures have the colours of the monitor's own profile.
+  app.flags = ["--force-color-profile=srgb"];
   const main = await reachMain(app, 45_000);
   await begin(app);
   const page = await WebPage.open(app, web.at("shop"), "Shop");
