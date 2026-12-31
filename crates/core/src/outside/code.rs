@@ -10,7 +10,7 @@ use feresa_protocol::{FileChange, GithubRepo, SessionId};
 use tokio::time::{Instant, timeout_at};
 
 use super::risky::is_invisible;
-use super::{commits, repo_key, risky};
+use super::{commits, merged, repo_key, risky};
 use crate::commands::Shell;
 use crate::guard::{self, By, Code, Named, Runs, Taken, github_repo, repo_at};
 use crate::store::outside::{self as store, Coming, How, Printed, Pull, Whose};
@@ -883,8 +883,10 @@ async fn has_made(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result<
     others.dedup();
     others.retain(|folder| *folder != path_key(&ask.cwd));
     let others = others.into_iter().map(PathBuf::from);
+    let home = home(core, id).await?;
+    let until = Instant::now() + LOOK_AROUND;
     for folder in std::iter::once(ask.cwd.clone()).chain(others) {
-        for (pull, commit) in commits::made_of(core, &folder, &came).await? {
+        for (pull, commit) in commits::made_of(core, &home, &folder, &came, until).await? {
             let (session, pull) = (id.clone(), pull.clone());
             let keep = move |db: &mut rusqlite::Connection| {
                 let tx = db.transaction()?;
@@ -959,8 +961,15 @@ async fn settle(
     Ok(())
 }
 
+/// The session's own folder, whose default branch tells what the project took in.
+async fn home(core: &Core, id: &SessionId) -> anyhow::Result<PathBuf> {
+    let session = core.session(id).await;
+    let session = session.map_err(|err| anyhow::anyhow!(err.message))?;
+    Ok(PathBuf::from(session.workdir))
+}
+
 /// The code of others in the session that the owner has not let run, by what is in its folders now.
-/// What is about to come with the command `call` is left out.
+/// What is about to come with the command `call` is left out, and so is what the project merged.
 async fn waiting_in(
     core: &Core,
     id: &SessionId,
@@ -981,8 +990,10 @@ async fn waiting_in(
         }
     }
     let mut unsure = Vec::new();
+    let mut at_head = Vec::new();
     for folder in folders {
         for pull in commits::whose(core, folder, "HEAD", Some(until)).await? {
+            at_head.push(pull.clone());
             if is_covered(folder, &had, &pull).await {
                 continue;
             }
@@ -998,7 +1009,22 @@ async fn waiting_in(
     let waiting = core.store.call(move |db| store::waiting_code(db, &session));
     let mut waiting = waiting.await?;
     waiting.extend(unsure);
-    Ok(waiting)
+    if waiting.is_empty() {
+        return Ok(waiting);
+    }
+    let home = home(core, id).await?;
+    let mut left = Vec::new();
+    for pull in waiting {
+        // The folder can be at an older state than the newest that came.
+        let here = at_head.iter().filter(|it| is_same(it, &pull));
+        for it in std::iter::once(&pull).chain(here) {
+            if !merged::is_merged(core, &home, it, until).await? {
+                left.push(pull);
+                break;
+            }
+        }
+    }
+    Ok(left)
 }
 
 /// GitHub could not say before whose pull request this is.
@@ -1176,11 +1202,7 @@ pub(crate) fn changes_agents_in(code: &[Pull]) -> bool {
 
 /// The code in the session that the owner has not let run; `None` when that is not known.
 pub(crate) async fn waiting(core: &Core, id: &SessionId) -> Option<Vec<Pull>> {
-    let waiting = async {
-        let session = core.session(id).await;
-        let session = session.map_err(|err| anyhow::anyhow!(err.message))?;
-        waiting_in(core, id, &[PathBuf::from(session.workdir)], None).await
-    };
+    let waiting = async { waiting_in(core, id, &[home(core, id).await?], None).await };
     let waiting = waiting.await;
     if let Err(err) = &waiting {
         tracing::error!(session = %id.0, "whose code a session has is not known: {err:#}");
