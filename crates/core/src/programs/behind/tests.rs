@@ -8,8 +8,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, PostMessageW, RegisterClassW,
-    SWP_NOZORDER, SetCursorPos, WM_CLOSE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, HWND_TOPMOST, PostMessageW,
+    RegisterClassW, SWP_NOZORDER, SetCursorPos, WM_CLOSE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 use super::*;
@@ -259,10 +260,18 @@ fn put_where_taps_come(window: HWND) {
     }
 }
 
-fn tap() {
+fn tap(window: HWND) {
+    let at = POINT { x: 700, y: 200 };
+    let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // The guard can have put it behind a window of CI's own since.
+    until_blocking("the window on top where the tap comes", || {
+        // SAFETY: any number may be given.
+        unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, how) };
+        window_at(at) == window
+    });
     // SAFETY: these take numbers only.
     unsafe {
-        assert!(SetCursorPos(700, 200) != 0);
+        assert!(SetCursorPos(at.x, at.y) != 0);
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
     }
@@ -751,7 +760,7 @@ fn a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab() {
         shared().from_tabs > before && is_front(owners_window)
     });
 
-    tap();
+    tap(terminals_window);
     until_blocking("the tap to bring it up", || is_front(terminals_window));
     pause_blocking(
         Duration::from_millis(500),
@@ -769,7 +778,6 @@ fn a_chats_tab_in_the_window_the_owner_is_in_is_noticed() {
     let mut free = Program::start();
     let terminals_window = terminal.take_front();
     free.open_tab_in(terminals_window);
-    put_where_taps_come(terminals_window);
     let mut owners = Program::start();
     owners.take_front();
     let mut chats = Program::start();
@@ -780,8 +788,15 @@ fn a_chats_tab_in_the_window_the_owner_is_in_is_noticed() {
         // A chat of a test beside this one can have a new console too. The window would be taken to
         // have come up for that if it did so by itself, and only after UNCLEAR_FOR to be the owner's.
         if !is_front(terminals_window) {
-            tap();
-            until_blocking("the tap to bring it up", || is_front(terminals_window));
+            put_where_taps_come(terminals_window);
+            tap(terminals_window);
+            pause_blocking(
+                Duration::from_millis(200),
+                "when the window takes longer, or loses the front again, there is one more tap",
+            );
+            if !is_front(terminals_window) {
+                return false;
+            }
         }
         chats.open_tab_in(terminals_window);
         pause_blocking(
