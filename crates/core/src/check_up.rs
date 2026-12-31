@@ -480,16 +480,21 @@ async fn sleep(core: &Core) -> CheckLine {
     if core.phones.keeps_awake() {
         return fine(WHAT, "Kept awake by Feresa while plugged in");
     }
-    match power.sleeps_after {
+    let rests = [
+        (power.sleeps_after, "goes to sleep", "standby"),
+        (power.hibernates_after, "hibernates", "hibernate"),
+    ];
+    let rests = rests
+        .into_iter()
+        .filter_map(|(after, does, setting)| Some((after?, does, setting)));
+    match rests.min() {
         None => fine(WHAT, "Never while plugged in"),
-        Some(after) => problem(
-            WHAT,
-            format!(
-                "It goes to sleep after {} minutes",
-                after.as_secs().div_ceil(60)
-            ),
-            "Set it to Never while plugged in, in Windows Settings, System, Power.",
-        ),
+        Some((after, does, setting)) => {
+            let minutes = after.as_secs().div_ceil(60);
+            let says = format!("It {does} after {minutes} minutes");
+            let rests = problem(WHAT, says, "Turn that off while it is plugged in with");
+            with(rests, &format!("powercfg /change {setting}-timeout-ac 0"))
+        }
     }
 }
 

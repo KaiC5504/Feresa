@@ -29,8 +29,8 @@ pub(super) fn of(projects: &[(String, PathBuf)]) -> BTreeMap<Tool, Need> {
     needs
 }
 
-fn look_in(project: &str, folder: &Path, needs: &mut BTreeMap<Tool, Need>) {
-    let mut folders = vec![(folder.to_owned(), 0)];
+fn look_in(project: &str, root: &Path, needs: &mut BTreeMap<Tool, Need>) {
+    let mut folders = vec![(root.to_owned(), 0)];
     let mut seen = 0;
     while seen < folders.len().min(FOLDERS) {
         let (folder, depth) = folders[seen].clone();
@@ -44,7 +44,7 @@ fn look_in(project: &str, folder: &Path, needs: &mut BTreeMap<Tool, Need>) {
                 if depth < DEPTH && !name.starts_with('.') && !NEVER_IN.contains(&name.as_str()) {
                     folders.push((entry.path(), depth + 1));
                 }
-            } else if let Some((tool, at_least)) = needed_by(&name, &entry.path()) {
+            } else if let Some((tool, at_least)) = needed_by(&name, &entry.path(), root) {
                 add(needs, tool, project, at_least);
             }
         }
@@ -62,7 +62,7 @@ fn add(needs: &mut BTreeMap<Tool, Need>, tool: Tool, project: &str, at_least: Op
 }
 
 /// The tool that a file of that name, in lower case, stands for, and the oldest version that will do.
-fn needed_by(name: &str, file: &Path) -> Option<(Tool, Option<String>)> {
+fn needed_by(name: &str, file: &Path, root: &Path) -> Option<(Tool, Option<String>)> {
     let text = || {
         let small = file.metadata().is_ok_and(|it| it.len() <= LARGEST);
         small
@@ -70,11 +70,21 @@ fn needed_by(name: &str, file: &Path) -> Option<(Tool, Option<String>)> {
             .flatten()
             .unwrap_or_default()
     };
+    let has = |names: &[&str]| {
+        let mut places = names
+            .iter()
+            .flat_map(|it| [file.with_file_name(it), root.join(it)]);
+        places.any(|it| it.exists())
+    };
     Some(match name {
+        // `rustup` fetches the version that such a file names for the project by itself.
+        "cargo.toml" if has(&["rust-toolchain.toml", "rust-toolchain"]) => (Tool::Rust, None),
         "cargo.toml" => (Tool::Rust, setting(&text(), "rust-version", '=')),
         "package.json" => (Tool::Node, node(&text())),
         "pyproject.toml" => (Tool::Python, setting(&text(), "requires-python", '=')),
         "requirements.txt" => (Tool::Python, None),
+        // The project keeps a Flutter of its own, which `fvm` gets.
+        "pubspec.yaml" if has(&[".fvmrc", ".fvm"]) => return None,
         "pubspec.yaml" => {
             let text = text();
             if !text.lines().any(|line| line.trim() == "sdk: flutter") {
@@ -198,7 +208,11 @@ mod tests {
             "environment:\n  flutter: \">=3.41.0\"\ndependencies:\n  flutter:\n    sdk: flutter\n",
         );
         write("dart/pubspec.yaml", "environment:\n  sdk: ^3.0.0\n");
-        let projects = ["one", "two", "three", "dart", "gone"];
+        write("pinned/Cargo.toml", "rust-version = \"1.200\"\n");
+        write("pinned/rust-toolchain.toml", "");
+        write("own/pubspec.yaml", "flutter: \">=9.0\"\nsdk: flutter\n");
+        write("own/.fvmrc", "{}");
+        let projects = ["one", "two", "three", "dart", "pinned", "own", "gone"];
         let needs = of(&projects.map(|it| (it.to_owned(), dir.path().join(it))));
         let needs: Vec<_> = needs
             .iter()

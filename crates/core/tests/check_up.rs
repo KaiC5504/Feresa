@@ -90,6 +90,7 @@ impl Machine for Has {
         Ok(Power {
             plugged_in: true,
             sleeps_after: sleeps.then_some(Duration::from_secs(30 * 60)),
+            hibernates_after: sleeps.then_some(Duration::from_secs(180 * 60)),
         })
     }
 }
@@ -176,7 +177,10 @@ async fn what_is_wrong_gives_a_line_that_goes_once_it_is_put_right() {
             "kestrel needs 1.96. Update it with rustup update",
         ),
         ("Only 9 GB free on ", "Free up some space."),
-        ("It goes to sleep after 30 minutes", "Set it to Never"),
+        (
+            "It goes to sleep after 30 minutes",
+            "Turn that off while it is plugged in with powercfg /change standby-timeout-ac 0",
+        ),
     ] {
         let told = found.iter().any(|(state, said, what)| {
             *state == Problem && said.starts_with(says) && what.starts_with(todo)

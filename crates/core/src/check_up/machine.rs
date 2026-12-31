@@ -12,14 +12,15 @@ use serde_json::Value;
 use tokio::process::Command;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::System::Power::{
-    GetSystemPowerStatus, PowerGetActiveScheme, PowerReadACValueIndex, SYSTEM_POWER_STATUS,
+    GetPwrCapabilities, GetSystemPowerStatus, PowerGetActiveScheme, PowerReadACValueIndex,
+    SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS,
 };
 use windows_sys::Win32::System::SystemServices::{
     GUID_HIBERNATE_TIMEOUT, GUID_SLEEP_SUBGROUP, GUID_STANDBY_TIMEOUT,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use super::needs::version_in;
+use super::needs::{numbers, version_in};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tool {
@@ -55,7 +56,7 @@ impl Tool {
         }
     }
 
-    /// The programs to ask, one after the other until one is there, and how.
+    /// The programs to ask, of which the newest counts, and how. `py` starts any Python there is.
     fn asked(self) -> (&'static [&'static str], &'static str) {
         match self {
             Tool::Git => (&["git"], "--version"),
@@ -72,8 +73,9 @@ impl Tool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Power {
     pub plugged_in: bool,
-    /// While plugged in and left alone; `None` for never.
+    /// While plugged in and left alone; `None` for never, as for `hibernates_after`.
     pub sleeps_after: Option<Duration>,
+    pub hibernates_after: Option<Duration>,
 }
 
 pub trait Machine: Send + Sync {
@@ -93,14 +95,22 @@ impl Machine for ThisPc {
             let (programs, how) = tool.asked();
             // The one that the work itself gets: a tool installed since Feresa started is not on it.
             let path = std::env::var_os("PATH");
+            let mut found = Ok(None);
             for program in programs {
-                if let Ok(exe) = search(program, path.as_deref(), &[])
-                    && let Some(version) = ask(&exe, how).await?
-                {
-                    return Ok(Some(version));
+                let Ok(exe) = search(program, path.as_deref(), &[]) else {
+                    continue;
+                };
+                let version = ask(&exe, how).await;
+                let is_newer = match (&version, &found) {
+                    (Ok(Some(new)), Ok(Some(known))) => numbers(new) > numbers(known),
+                    (Ok(Some(_)), _) => true,
+                    (_, found) => matches!(found, Ok(None)),
+                };
+                if is_newer {
+                    found = version;
                 }
             }
-            Ok(None)
+            found
         })
     }
 
@@ -111,9 +121,11 @@ impl Machine for ThisPc {
         if unsafe { GetSystemPowerStatus(&mut power) } == 0 {
             return Err(io::Error::last_os_error());
         }
+        let (sleeps_after, hibernates_after) = rests_after()?;
         Ok(Power {
             plugged_in: power.ACLineStatus != ON_BATTERY,
-            sleeps_after: sleeps_after()?,
+            sleeps_after,
+            hibernates_after,
         })
     }
 }
@@ -160,8 +172,8 @@ fn flutter() -> io::Result<Option<String>> {
     Ok(Some(version))
 }
 
-/// The sooner of going to sleep and hibernating.
-fn sleeps_after() -> io::Result<Option<Duration>> {
+/// When it goes to sleep and when it hibernates.
+fn rests_after() -> io::Result<(Option<Duration>, Option<Duration>)> {
     let done = |code| match code {
         ERROR_SUCCESS => Ok(()),
         code => Err(io::Error::from_raw_os_error(code as i32)),
@@ -187,10 +199,22 @@ fn sleeps_after() -> io::Result<Option<Duration>> {
     // SAFETY: Windows made it for this caller, and nothing uses it any more.
     unsafe { LocalFree(scheme.cast()) };
     let [sleep, hibernate] = both;
-    // A PC that cannot hibernate may not have that setting.
-    let after = [sleep?, hibernate.unwrap_or(0)];
-    let after = after.into_iter().filter(|seconds| *seconds > 0).min();
-    Ok(after.map(Duration::from_secs))
+    let after = |seconds: u64| (seconds > 0).then(|| Duration::from_secs(seconds));
+    // The setting has a time in it also where hibernating is switched off.
+    let hibernates = match can_hibernate()? {
+        true => after(hibernate?),
+        false => None,
+    };
+    Ok((after(sleep?), hibernates))
+}
+
+fn can_hibernate() -> io::Result<bool> {
+    let mut can = SYSTEM_POWER_CAPABILITIES::default();
+    // SAFETY: `can` is the struct the call fills in.
+    match unsafe { GetPwrCapabilities(&mut can) } {
+        true => Ok(can.SystemS4 && can.HiberFilePresent),
+        false => Err(io::Error::last_os_error()),
+    }
 }
 
 #[cfg(test)]
