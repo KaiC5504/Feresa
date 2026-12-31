@@ -29,6 +29,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use super::carried::Hashes;
 use super::work::Work;
+use crate::check_up::Findings;
 use crate::devices::files::{Batch, Compare, Placed};
 use crate::phone::Told;
 use crate::runs::Run;
@@ -41,6 +42,8 @@ const MAX_MESSAGE: u64 = 4 << 20;
 const MAX_LINE: usize = 300;
 /// The most names of files that were left out.
 const MAX_LEFT_OUT: usize = 200;
+/// The most lines of what a check of a device found.
+const MAX_FINDINGS: usize = 60;
 /// The most characters of the name of a part or of its move.
 const MAX_PART_NAME: usize = 100;
 /// How long a part may stand still before it is given up.
@@ -85,6 +88,8 @@ pub enum Ask {
     },
     /// How things stand with the owner's phones.
     Phones(Box<Told>),
+    /// Whether the device is ready for work.
+    CheckUp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,6 +129,7 @@ pub enum Answer {
     },
     Folders(DeviceFolders),
     Phones(Box<Told>),
+    CheckedUp(Findings),
     /// The bytes of the announced files may follow.
     SendThem,
     Placed(Placed),
@@ -432,6 +438,16 @@ pub(crate) async fn read_reply(stream: &mut Stream, device: &str) -> io::Result<
                 *latest = latest.as_deref().map(one_line);
             }
             Answer::Cancelled { left } => *left = lines(left),
+            Answer::CheckedUp(found) => {
+                found.lines.truncate(MAX_FINDINGS);
+                for line in &mut found.lines {
+                    let more = [&mut line.todo, &mut line.command];
+                    let more = more.into_iter().filter_map(Option::as_mut);
+                    for text in [&mut line.what, &mut line.says].into_iter().chain(more) {
+                        *text = one_line(text);
+                    }
+                }
+            }
             Answer::DefaultBranch(it) => {
                 it.branch = it.branch.as_deref().map(one_line);
                 it.remote = one_line(&it.remote);

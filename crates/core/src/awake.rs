@@ -51,6 +51,11 @@ impl StayAwake {
         }
     }
 
+    /// Whether Windows is asked to stay awake now.
+    pub fn is_held(&self) -> bool {
+        self.lock().request.is_some()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Wanted> {
         crate::lock(&self.0)
     }

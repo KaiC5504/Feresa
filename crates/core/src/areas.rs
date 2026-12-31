@@ -410,7 +410,7 @@ pub(crate) fn guides() -> impl Iterator<Item = &'static Guide> {
 /// How deep in a folder a project is looked for, and in how many folders at most.
 const DEPTH: u32 = 2;
 const FOLDERS: usize = 300;
-const NEVER_IN: [&str; 5] = ["node_modules", "target", "build", "dist", "vendor"];
+pub(crate) const NEVER_IN: [&str; 5] = ["node_modules", "target", "build", "dist", "vendor"];
 
 /// What kinds of project `folders` hold.
 pub(crate) fn projects_in(folders: Vec<PathBuf>) -> Here {

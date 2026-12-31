@@ -9,15 +9,19 @@ pub(crate) mod transfers;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::io;
 use std::path::PathBuf;
+use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use feresa_agents::spawn_alone;
 use feresa_protocol::{DevicePlaceKind, RpcError, SshEntry, SshFile, SshFolder};
 use futures_util::StreamExt;
 use futures_util::future::join_all;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::Instant;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -137,6 +141,27 @@ impl Ssh {
     pub(crate) async fn hosts(&self) -> Result<Vec<String>, RpcError> {
         let settings = self.setup.settings.clone();
         blocking(move || settings::hosts(&settings)).await
+    }
+
+    /// What the host's `sh` says to a script. `ssh` itself ends with 255 when it does not get there.
+    pub(crate) async fn run(&self, host: &str, script: &str) -> io::Result<Output> {
+        let mut ssh = Command::new(&self.setup.exe);
+        ssh.args(self.setup.settings_args());
+        for option in UNSEEN {
+            ssh.args(["-o", option]);
+        }
+        ssh.args([host, "sh -s"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .creation_flags(CREATE_NO_WINDOW);
+        let mut child = spawn_alone(&mut ssh)?;
+        if let Some(mut pipe) = child.stdin.take() {
+            // One that does not get there reads nothing, and says why at its end.
+            let _ = pipe.write_all(script.as_bytes()).await;
+        }
+        child.wait_with_output().await
     }
 
     /// What signs in to the host in a terminal. Waits to learn whether its shell can say where it

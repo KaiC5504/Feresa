@@ -340,6 +340,11 @@ impl Phones {
         Box::pin(self.settle_now(core))
     }
 
+    /// Whether this PC is kept from going to sleep for the phones now.
+    pub(crate) fn keeps_awake(&self) -> bool {
+        self.awake.is_held()
+    }
+
     async fn settle_now(&self, core: &Arc<Core>) {
         let mut running = self.running.lock().await;
         if lock(&self.tasks).is_none() {

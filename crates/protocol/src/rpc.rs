@@ -6,20 +6,20 @@ use crate::{
     BrowserAsked, BrowserForgetParams, BrowserHistoryParams, BrowserLookedParams,
     BrowserPictureParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DefaultBranches,
-    DeleteCheck, DeviceCheckProjectParams, DeviceDefaultBranchParams, DeviceFolders,
-    DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams, DevicePairConfirmParams,
-    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
-    DeviceSendFilesParams, DeviceSendProjectParams, DeviceSetRunsFolderParams,
-    DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
-    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
-    DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
-    FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
-    FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangeParams, GithubChangedIssue,
-    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams, GithubStatus,
-    GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
+    DeleteCheck, DeviceCheckProjectParams, DeviceCheckUp, DeviceCheckUpParams,
+    DeviceDefaultBranchParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams,
+    DeviceSendProjectParams, DeviceSetRunsFolderParams, DeviceStopFilesParams,
+    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
+    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
+    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubChangeIssueParams,
+    GithubChangeParams, GithubChangedIssue, GithubComment, GithubCommentParams, GithubCounts,
+    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
+    GithubProjectParams, GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams,
+    GithubStatus, GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
     GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles,
     LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
     LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move,
@@ -1194,6 +1194,11 @@ methods! {
     /// Leaves the other device as it was. Answers `conflict` once the files are put in place.
     DeviceStopFiles = "device.stop_files": DeviceStopFilesParams => Empty;
     DeviceFoldersGet = "device.folders": DeviceFoldersParams => DeviceFolders;
+    /// Checks whether a device is ready for work, which changes nothing on it.
+    DeviceCheckUpRun = "device.check_up": DeviceCheckUpParams => DeviceCheckUp;
+    /// How the last check of each device went, without checking anything. The Mac is among them only
+    /// when this device's SSH settings name one, and is never `reached`.
+    DeviceCheckUps = "device.check_ups": Empty => Vec<DeviceCheckUp>;
     /// Whether the project is on the device, and what sending it there would take.
     DeviceCheckProject = "device.check_project": DeviceCheckProjectParams => ProjectCheck;
     /// Runs a command on a paired device with the files of a folder here as they are now, and

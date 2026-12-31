@@ -3,6 +3,8 @@ import { addRead } from "../chat/news";
 import { fakeCode } from "../dev/fakeCode";
 import type { Bookmark } from "../protocol/Bookmark";
 import type { Changes } from "../protocol/Changes";
+import type { CheckedDevice } from "../protocol/CheckedDevice";
+import type { DeviceCheckUp } from "../protocol/DeviceCheckUp";
 import type { DeviceFolders } from "../protocol/DeviceFolders";
 import type { Devices } from "../protocol/Devices";
 import type { FilesSent } from "../protocol/FilesSent";
@@ -201,6 +203,8 @@ export function createFakeConnection(seed: {
   firstId?: number;
   /** This device and what it is paired with; a laptop that is on and a Mac mini that is off unless given. */
   devices?: Devices;
+  /** What a check of each device comes to; nothing is known of one that is not among them. */
+  checkUps?: DeviceCheckUp[];
   /** What `device.local_files` answers per project; nothing to send unless given. */
   localFiles?: Record<string, LocalFiles>;
   /** What `device.default_branch` answers per project; the same everywhere unless given. */
@@ -1685,6 +1689,12 @@ export function createFakeConnection(seed: {
       const folders = FOLDERS_THERE[path];
       if (folders === undefined) throw new RpcFailure("bad_request", `${path} could not be opened.`);
       return { path, folders, places: PLACES_THERE, drives: ["C:\\"] };
+    },
+    "device.check_ups": () => seed.checkUps ?? [],
+    "device.check_up": ({ of }) => {
+      const same = (one: CheckedDevice) =>
+        one.type === of.type && (one.type !== "paired" || of.type !== "paired" || one.device_id === of.device_id);
+      return seed.checkUps?.find((it) => same(it.of)) ?? { of, reached: true };
     },
     "device.watch_tasks": () => deviceTasks,
     "device.stop_task": ({ task_id }) => {

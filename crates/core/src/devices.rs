@@ -33,7 +33,7 @@ use crate::runs;
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::moves;
 use crate::store::{now_ms, prefs};
-use crate::{Core, lock, moves as moving, updates};
+use crate::{Core, check_up, lock, moves as moving, updates};
 
 pub(crate) mod files;
 mod pairing;
@@ -814,6 +814,7 @@ async fn work_out(core: &Arc<Core>, from: DeviceId, ask: Ask, stream: &mut Strea
                 update,
             } => files::branch_here(&asked, &called, &project, update).await,
             Ask::Folders { path } => files::folders_here(path).await,
+            Ask::CheckUp => check_up::answer(&asked).await,
             Ask::Phones(told) => asked.phones.compared(&asked, &from, *told).await,
             ask => moving::answer(asked, from, ask).await,
         }
@@ -916,6 +917,7 @@ pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcErro
         store::remove(db, &id)?;
         versions::forget(db, &id)?;
         files::forget(db, &id)?;
+        check_up::forget(db, &id)?;
         state.files.remove(&id);
         state.online.remove(&id);
         state.versions.unpaired(&id);
