@@ -531,7 +531,7 @@ async fn bring(
     Ok(reply)
 }
 
-async fn on_disk<T: Send + 'static>(
+pub(super) async fn on_disk<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> Result<T, RpcError> {
     blocking(work).await?.map_err(|err| internal(err.into()))

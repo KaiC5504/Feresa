@@ -1,7 +1,10 @@
 //! A session's web pages on the phone, with the test in place of the window that draws them.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    Event, Failure, Look, PageAct, PageField, PageKey, Reply, Request, WebPages,
+    Event, FILE_PART, Failure, Look, PageAct, PageAsk, PageAskKind, PageField, PageKey, PageReply,
+    Reply, Request, WebPages,
 };
 use feresa_protocol::*;
 
@@ -265,6 +268,91 @@ async fn what_the_window_refuses_is_refused_in_its_words() {
     };
     assert_eq!(link.fails(act(&gone, "a", tap)).await, Failure::NotFound);
     assert_eq!(link.fails(look(&gone, None)).await, Failure::NotFound);
+    lab.stop().await;
+}
+
+fn part(file_id: &str, name: &str, at: usize, bytes: &[u8]) -> Request {
+    Request::PageFilePart {
+        file_id: file_id.into(),
+        name: name.into(),
+        at: at as u64,
+        data: BASE64.encode(bytes),
+    }
+}
+
+fn gives(ask: &str, files: &[&str]) -> PageAct {
+    PageAct::Answer {
+        ask: ask.into(),
+        reply: PageReply::Files {
+            files: files.iter().map(|file| (*file).into()).collect(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn what_a_page_asks_is_told_and_its_files_reach_the_window_whole() {
+    const FILE: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let mut lab = Lab::new().await;
+    let thread = lab.window.new_chat(&lab.project.id, "Shop").await;
+    let (_phone, mut link) = lab.phone().await;
+    serves(&mut lab.window).await;
+    link.ask(look(&thread, None)).await;
+    let id = lab.window.event::<OnPageLook>(|_| true).await.id;
+    let asks = LookedPage {
+        ask: Some(LookedAsk {
+            id: "files-1".into(),
+            what: LookedAskKind::Files {
+                several: true,
+                accepts: vec!["image/*".into()],
+            },
+        }),
+        ..page("a")
+    };
+    tells(&mut lab.window, id, vec![asks], Some("a")).await;
+    let told = pages(&mut link).await;
+    let wanted = PageAsk {
+        id: "files-1".into(),
+        what: PageAskKind::Files {
+            several: true,
+            accepts: vec!["image/*".into()],
+        },
+    };
+    assert_eq!(told.tabs[0].ask, Some(wanted));
+
+    let photo: Vec<u8> = (0..FILE_PART + 9).map(|n| (n % 251) as u8).collect();
+    let (first, rest) = photo.split_at(FILE_PART);
+    // One that broke off is sent again from its start.
+    for (at, bytes) in [(0, &photo[..5]), (0, first), (FILE_PART, rest)] {
+        let sent = link.ask(part(FILE, "Summer.jpeg", at, bytes)).await;
+        assert_eq!(sent, Reply::Done {});
+    }
+    let gap = part(FILE, "Summer.jpeg", 3, b"x");
+    assert_eq!(link.fails(gap).await, Failure::Unavailable);
+    for name in ["../up.txt", "a/b", "nul", ""] {
+        link.fails(part(FILE, name, 0, b"x")).await;
+    }
+
+    let given = link
+        .fire(act(&thread, "a", gives("files-1", &[FILE])))
+        .await;
+    let asked = lab.window.event::<OnOwnerAsked>(|_| true).await;
+    let OwnerDeed::Answer {
+        ask,
+        reply: OwnerReply::Files { paths },
+    } = asked.deed
+    else {
+        panic!("the window heard {:?}", asked.deed);
+    };
+    assert_eq!((ask.as_str(), paths.len()), ("files-1", 1));
+    assert!(paths[0].ends_with("Summer.jpeg"), "{}", paths[0]);
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), photo);
+    answers(&mut lab.window, asked.id, "", false).await;
+    assert_eq!(link.reply(given).await, Reply::Done {});
+
+    for file in ["01890a5d-ac96-774b-bcce-b302099a8058", "..", ""] {
+        let missing = act(&thread, "a", gives("files-1", &[file]));
+        assert_eq!(link.fails(missing).await, Failure::NotFound, "{file}");
+    }
     lab.stop().await;
 }
 

@@ -578,6 +578,14 @@ mod tests {
     }
 
     #[test]
+    fn a_page_can_ask_what_this_side_does_not_know() {
+        let tab =
+            json!({ "id": "a", "ask": { "id": "1", "what": { "kind": "colour", "now": 3 } } });
+        let tab: crate::PageTab = serde_json::from_value(tab).unwrap();
+        assert_eq!(tab.ask.unwrap().what, crate::PageAskKind::Unknown);
+    }
+
+    #[test]
     fn an_unknown_request_keeps_its_id() {
         let body = json!({ "id": 9, "request": { "method": "play_music", "params": {} } });
         let body = serde_json::to_vec(&body).unwrap();

@@ -13,6 +13,7 @@ mod live;
 mod log;
 mod once;
 mod out;
+mod page_files;
 mod pages;
 mod pairing;
 mod pulls;
@@ -205,7 +206,9 @@ impl Phones {
         });
         let phones = read.await?;
         let ids = phones.iter().map(|phone| phone.id.clone());
-        files::load(core, ids.collect()).await?;
+        let ids: Vec<String> = ids.collect();
+        page_files::clear_old(core, ids.clone()).await;
+        files::load(core, ids).await?;
         let known = |phone| Known {
             phone,
             standing: Standing::NoKey,
@@ -494,6 +497,7 @@ impl Phones {
         let key = self.keep_secret(move |secrets| secrets.forget(&gone)).await;
         let log = log::forget(core, id).await;
         files::forget(core, id).await;
+        page_files::forget(core, id).await;
         // It may have paired again while this waited.
         self.cut_off(id, own);
         row?;

@@ -5,7 +5,7 @@ mod common;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    Command, Event, Look, Request, TermLine, TermRun, TerminalPage, WebPages,
+    Command, Event, FILE_PART, Look, Request, TermLine, TermRun, TerminalPage, WebPages,
 };
 use feresa_testing::until;
 
@@ -139,4 +139,28 @@ async fn a_picture_is_shown_and_told_as_seen_until_another_page_comes_to_the_fro
     .await;
     pc.tell(front("b"));
     until("the other page has none yet", || last() == Some(None)).await;
+}
+
+#[tokio::test]
+async fn a_file_for_a_page_goes_over_in_parts_under_a_name_windows_takes() {
+    let pc = Pc::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let phone = TestPhone::new(dir.path(), &feresa_phone::new_key());
+    phone.pair(pc.code(), "Phone".into()).await.unwrap();
+    let photo: Vec<u8> = (0..2 * FILE_PART + 9).map(|n| (n % 251) as u8).collect();
+    for (name, wanted, bytes) in [
+        ("IMG 1.HEIC", "IMG 1.HEIC", photo.as_slice()),
+        ("a/b:c.txt", "a-b-c.txt", b"".as_slice()),
+    ] {
+        let path = dir.path().join("given");
+        std::fs::write(&path, bytes).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        let given = phone.give_page_file("chat".into(), path, name.into());
+        let id = given.await.unwrap();
+        let there = pc.said().page_files.get(&id).cloned();
+        assert_eq!(there, Some((wanted.into(), bytes.to_vec())));
+    }
+    let missing = dir.path().join("nothing").to_str().unwrap().to_owned();
+    let refused = phone.give_page_file("chat".into(), missing, "x".into());
+    assert!(refused.await.is_err());
 }
