@@ -1,0 +1,10 @@
+query Merged($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      merged
+      mergeCommit { oid }
+      headRefOid
+      commits(last: 100) { nodes { commit { oid } } }
+    }
+  }
+}

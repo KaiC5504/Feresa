@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::KeptPage;
+use super::{KeptPage, Merge};
 use crate::backup::days_from_civil;
 use crate::changes;
 use crate::outside::{self, RowTexts, Text};
@@ -936,6 +936,24 @@ pub(super) fn head(data: Value) -> Result<Option<PullHead>> {
             },
         })
     })
+}
+
+/// `None` for a pull request that is not merged, or whose merge GitHub has no commit of.
+pub(super) fn merged(data: Value) -> Result<Option<Merge>> {
+    let merge = repository(&data)?.one("pullRequest", |node| {
+        let commit = node.0["mergeCommit"]["oid"].as_str();
+        let Some(commit) = commit.filter(|_| node.0["merged"] == true) else {
+            return Ok(None);
+        };
+        let commits = node.nodes("commits")?.into_iter();
+        let commits = commits.filter_map(|it| it.0["commit"]["oid"].as_str().map(str::to_owned));
+        Ok(Some(Merge {
+            commit: commit.to_owned(),
+            head: node.get("headRefOid")?,
+            commits: commits.collect(),
+        }))
+    })?;
+    Ok(merge.flatten())
 }
 
 /// The pull requests from this repository's own branch; one from a fork's branch of the same name

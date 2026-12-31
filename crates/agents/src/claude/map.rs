@@ -308,8 +308,10 @@ impl Mapper {
     }
 
     /// The process has ended: a turn still open is closed, without a status, since what comes
-    /// next is the caller's call.
+    /// next is the caller's call. What ran in the background stays in the list as running, for the
+    /// caller to see what the exit cut off.
     pub fn exited(&mut self, at_ms: i64) -> Vec<Effect> {
+        self.at_ms = at_ms;
         self.hooks.clear();
         let outcome = match &self.turn {
             Some(turn) if turn.stopped => TurnOutcome::Stopped,
@@ -317,9 +319,7 @@ impl Mapper {
         };
         self.close_turn(outcome, None);
         self.waiting.clear();
-        // Background agents end with the process.
         self.end_carried(|_| true);
-        self.meta.stop_background(at_ms);
         self.flush_meta();
         std::mem::take(&mut self.out)
     }

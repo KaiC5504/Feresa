@@ -513,6 +513,36 @@ async fn a_chat_at_work_does_not_go_back() {
 }
 
 #[tokio::test]
+async fn a_chat_goes_back_right_after_a_command_in_the_background_has_ended() {
+    let mut lab = Lab::with(with_home).await;
+    let mut chat = Chat::new(&lab, true).await;
+    let id = chat.say(&mut lab, "first").await;
+    let outcome = TaskOutcome::Done;
+    for ended in [None, Some(TaskEnd { outcome, at_ms: 2 })] {
+        let task = BackgroundTask {
+            id: "c1".into(),
+            kind: TaskKind::Command,
+            name: "Build it".into(),
+            detail: None,
+            by_subagent: false,
+            item_id: None,
+            started_ms: 1,
+            ended,
+        };
+        let meta = ThreadMeta {
+            background_tasks: vec![task],
+            ..ThreadMeta::default()
+        };
+        let agent = chat.agent.as_ref().unwrap();
+        agent.emit(ThreadEvent::Meta { meta }).await;
+    }
+    chat.done().await;
+    chat.check(&id).await.unwrap();
+    drop(chat);
+    lab.stop().await;
+}
+
+#[tokio::test]
 async fn a_fork_goes_on_from_the_reply_beside_the_chat_or_in_its_own_worktree() {
     let mut lab = Lab::with(with_home).await;
     let mut chat = Chat::new(&lab, true).await;
