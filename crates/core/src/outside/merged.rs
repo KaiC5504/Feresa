@@ -13,7 +13,7 @@ use super::commits::{base, changes, commit, is_in, origin, whose};
 use super::repo_key;
 use crate::github::{self, Merge};
 use crate::guard::github_repo;
-use crate::store::outside::{self as store, Pull, Undecided};
+use crate::store::outside::{self as store, Pull, Undecided, Whose};
 use crate::{Core, git};
 
 /// A repository, and the number of a pull request or, without one, a commit of it.
@@ -139,34 +139,11 @@ pub(super) async fn is_merged(
     pull: &Pull,
     until: Instant,
 ) -> anyhow::Result<bool> {
-    let mut heads: Vec<String> = pull.head.split(' ').map(str::to_owned).collect();
-    if heads.iter().any(String::is_empty) {
+    let heads: Vec<&str> = pull.head.split(' ').collect();
+    if heads.contains(&"") {
         return Ok(false);
     }
-    let ids = heads.clone();
-    let owners = core.store.call(move |db| store::owners_among(db, &ids));
-    let owners = owners.await?;
-    heads.retain(|head| !owners.contains(head));
-    // One that turned out to be the owner's can still stand on commits that did not.
-    for head in owners {
-        if commit(home, &head).await?.is_none() {
-            return Ok(false);
-        }
-        for below in whose(core, home, &head, None).await? {
-            if (&below.repo, below.number) != (&pull.repo, pull.number) {
-                return Ok(false);
-            }
-            heads.extend(below.head.split(' ').map(str::to_owned));
-        }
-    }
-    if heads.is_empty() {
-        return Ok(true);
-    }
-    let left = Pull {
-        head: heads.join(" "),
-        ..pull.clone()
-    };
-    let Some(merged) = merges_of(core, home, &left, until).await? else {
+    let Some(merged) = merges_of(core, home, pull, until).await? else {
         return Ok(false);
     };
     for head in &heads {
@@ -231,6 +208,22 @@ pub(super) async fn leave_out_merged(
     Ok(())
 }
 
+/// What GitHub says by now of a pull request that a commit can have code of.
+enum Verdict {
+    /// It still does not say.
+    Open,
+    Theirs(Whose),
+    /// The commit has nothing of it.
+    Nothing,
+}
+
+/// What GitHub told in one look at several commits.
+#[derive(Default)]
+struct Asked {
+    pulls: HashMap<(String, u32), Option<(Pull, String)>>,
+    merges: HashMap<(String, u32, String), Option<Merged>>,
+}
+
 /// Looks again at the commits in the folder that are kept as this code's only because GitHub gave
 /// no answer as they were made. Whether that changed whose any of them is.
 pub(super) async fn decide(
@@ -240,96 +233,151 @@ pub(super) async fn decide(
     pull: &Pull,
     until: Instant,
 ) -> anyhow::Result<bool> {
-    let (repo, number) = (pull.repo.clone(), pull.number);
-    let undecided = core
-        .store
-        .call(move |db| store::undecided_of(db, &repo, number));
-    let undecided = undecided.await?;
-    if undecided.is_empty() {
-        return Ok(false);
-    }
-    let own = origin(home).await;
-    let is_own = own.is_some_and(|own| repo_key(&own) == pull.repo);
-    let named = github_repo(&pull.repo).filter(|_| pull.number > 0);
-    let mut asked_pull = None;
-    let mut asked_merges: Option<(String, Option<Merged>)> = None;
+    let mut asked = Asked::default();
     let mut is_changed = false;
-    for one in undecided {
-        if commit(folder, &one.id).await?.is_none() {
-            continue;
-        }
-        let mut author = String::new();
-        let mut shared = match one.shared.clone() {
-            Some(shared) if is_own => shared,
-            Some(_) => continue,
-            None => {
-                let Some(named) = &named else {
-                    continue;
-                };
-                if asked_pull.is_none() {
-                    let look = super::code::looked_up(core, named, number, is_own, until);
-                    asked_pull = Some(look.await);
-                }
-                let Some((now, _)) = asked_pull.as_ref().unwrap() else {
-                    keep_decided(core, &one, None).await?;
-                    is_changed = true;
-                    continue;
-                };
-                if now.author.is_empty() {
-                    continue;
-                }
-                author.clone_from(&now.author);
-                // By now it can change other files than it did then.
-                if one.head != now.head {
-                    keep_decided(core, &one, Some(author)).await?;
-                    is_changed = true;
-                    continue;
-                }
-                let Some(its) = &now.changes else {
-                    continue;
-                };
-                let made = changes(folder, &[&one.id]).await?;
-                let made = made.get(&one.id);
-                let is_in_it = |it: &&String| made.is_some_and(|made| made.contains(*it));
-                let both: Vec<String> = its.iter().filter(is_in_it).cloned().collect();
-                match both.is_empty() {
-                    true => Vec::new(),
-                    false => vec![(one.head.clone(), both)],
-                }
-            }
-        };
-        if !shared.is_empty() {
-            if asked_merges.as_ref().is_none_or(|(of, _)| *of != one.head) {
-                let of = Pull {
-                    head: one.head.clone(),
-                    ..pull.clone()
-                };
-                let merged = merges_of(core, home, &of, until).await?;
-                asked_merges = Some((one.head.clone(), merged));
-            }
-            let Some((_, Some(merged))) = &asked_merges else {
-                continue;
-            };
-            leave_out_merged(folder, home, &one.id, merged, &mut shared).await?;
-            if !shared.is_empty() && merged.is_elsewhere {
+    // One can wait for what another turns out to be.
+    loop {
+        let (repo, number) = (pull.repo.clone(), pull.number);
+        let undecided = core
+            .store
+            .call(move |db| store::undecided_of(db, &repo, number));
+        let mut is_settled = false;
+        for its in undecided.await?.chunk_by(|a, b| a.id == b.id) {
+            if commit(folder, &its[0].id).await?.is_none() {
                 continue;
             }
+            for one in its {
+                match judge(core, home, folder, one, &mut asked, until).await? {
+                    Verdict::Open => continue,
+                    Verdict::Theirs(whose) => {
+                        let id = one.id.clone();
+                        let keep = move |db: &mut rusqlite::Connection| {
+                            let tx = db.transaction()?;
+                            store::is_theirs(&tx, &id, &whose)?;
+                            Ok(tx.commit()?)
+                        };
+                        core.store.call(keep).await?;
+                        is_settled = true;
+                        break;
+                    }
+                    Verdict::Nothing => rule_out(core, folder, one).await?,
+                }
+                is_settled = true;
+            }
         }
-        let author = (!shared.is_empty()).then_some(author);
-        keep_decided(core, &one, author).await?;
+        if !is_settled {
+            return Ok(is_changed);
+        }
         is_changed = true;
     }
-    Ok(is_changed)
 }
 
-async fn keep_decided(core: &Core, one: &Undecided, author: Option<String>) -> anyhow::Result<()> {
-    let id = one.id.clone();
-    let keep = move |db: &mut rusqlite::Connection| {
+async fn rule_out(core: &Core, folder: &Path, one: &Undecided) -> anyhow::Result<()> {
+    let it = one.clone();
+    let forget = move |db: &mut rusqlite::Connection| {
         let tx = db.transaction()?;
-        store::decide(&tx, &id, author.as_deref())?;
+        store::rule_out(&tx, &it)?;
         Ok(tx.commit()?)
     };
-    core.store.call(keep).await
+    core.store.call(forget).await?;
+    let below = whose(core, folder, &one.id, None).await?.into_iter();
+    let mut below = below.filter(|it| (&it.repo, it.number) == (&one.repo, one.number));
+    let below = below.next().map(|it| it.head).unwrap_or_default();
+    let it = one.clone();
+    let stand_in = move |db: &mut rusqlite::Connection| store::stand_in(db, &it, &below);
+    core.store.call(stand_in).await
+}
+
+async fn judge(
+    core: &Core,
+    home: &Path,
+    folder: &Path,
+    one: &Undecided,
+    asked: &mut Asked,
+    until: Instant,
+) -> anyhow::Result<Verdict> {
+    let own = origin(home).await;
+    let is_own = own.is_some_and(|own| repo_key(&own) == one.repo);
+    let mut whose = Whose {
+        repo: one.repo.clone(),
+        number: one.number,
+        author: one.author.clone(),
+    };
+    let mut shared = one.shared.clone();
+    if one.is_unknown {
+        let Some(named) = github_repo(&one.repo).filter(|_| one.number > 0) else {
+            return Ok(Verdict::Open);
+        };
+        let key = (one.repo.clone(), one.number);
+        if !asked.pulls.contains_key(&key) {
+            let look = super::code::looked_up(core, &named, one.number, is_own, until);
+            asked.pulls.insert(key.clone(), look.await);
+        }
+        let Some((now, onto)) = &asked.pulls[&key] else {
+            return Ok(Verdict::Nothing);
+        };
+        if now.author.is_empty() {
+            return Ok(Verdict::Open);
+        }
+        whose.author.clone_from(&now.author);
+        let its = super::code::changes_at(core, home, &one.head, now, onto, until).await;
+        let Some(its) = its else {
+            return Ok(Verdict::Open);
+        };
+        let made = changes(folder, &[&one.id]).await?;
+        let made = made.get(&one.id);
+        for (id, its) in its {
+            let is_in_it = |it: &String| made.is_some_and(|made| made.contains(it));
+            let both: Vec<String> = its.into_iter().filter(is_in_it).collect();
+            if !both.is_empty() {
+                shared.push((id, both));
+            }
+        }
+    }
+    let ids = one.open.clone();
+    let known = move |db: &mut rusqlite::Connection| {
+        let undecided = store::undecided_among(db, &ids)?.into_iter();
+        let undecided: HashSet<String> = undecided.map(|it| it.id).collect();
+        Ok((store::kept_among(db, &ids)?, undecided))
+    };
+    let (kept, undecided) = core.store.call(known).await?;
+    shared.retain(|(id, _)| !one.open.contains(id) || kept.contains(id));
+    if shared.is_empty() {
+        return Ok(Verdict::Nothing);
+    }
+    if is_own {
+        let key = (one.repo.clone(), one.number, one.head.clone());
+        if !asked.merges.contains_key(&key) {
+            let of = Pull {
+                repo: one.repo.clone(),
+                number: one.number,
+                author: String::new(),
+                head: one.head.clone(),
+                files: None,
+                changes: None,
+                here: true,
+                allowed: false,
+            };
+            let merged = merges_of(core, home, &of, until).await?;
+            asked.merges.insert(key.clone(), merged);
+        }
+        let Some(merged) = &asked.merges[&key] else {
+            return Ok(Verdict::Open);
+        };
+        leave_out_merged(folder, home, &one.id, merged, &mut shared).await?;
+        if shared.is_empty() {
+            return Ok(Verdict::Nothing);
+        }
+        if merged.is_elsewhere {
+            return Ok(Verdict::Open);
+        }
+    } else if !one.is_unknown {
+        return Ok(Verdict::Open);
+    }
+    Ok(match shared.iter().all(|(id, _)| undecided.contains(id)) {
+        true => Verdict::Open,
+        false => Verdict::Theirs(whose),
+    })
 }
 
 /// The paths a commit has, and the ids of what is there.

@@ -558,6 +558,8 @@ fn with_commits(mut data: Value, mut commits: Value) -> Value {
 const FILES_PER_PAGE: usize = 100;
 /// GitHub lists at most 3000 files of a pull request.
 const MAX_FILE_PAGES: usize = 30;
+/// And this many between two commits.
+const MOST_COMPARED: usize = 300;
 
 pub async fn pull_files(core: &Core, params: &GithubItemParams) -> Result<Vec<FileDiff>, RpcError> {
     let (project_id, number) = (&params.project_id, params.number);
@@ -766,6 +768,26 @@ pub(crate) async fn changed(
     Err(github_unavailable(
         "The pull request changes too many files.",
     ))
+}
+
+/// The files that a commit changes, beside the branch a pull request is for.
+pub(crate) async fn changed_at(
+    core: &Core,
+    repo: &GithubRepo,
+    onto: &str,
+    commit: &str,
+) -> Result<Vec<Changed>, RpcError> {
+    let GithubRepo { owner, repo } = repo;
+    let path = format!("repos/{owner}/{repo}/compare/{onto}...{commit}");
+    let said = run(core, vec!["api".to_owned(), path], None).await?;
+    let said: Value = serde_json::from_slice(&said).map_err(|err| unreadable(err.into()))?;
+    let files = said["files"].to_string();
+    let found = parse::changed(files.as_bytes()).map_err(unreadable)?;
+    // GitHub lists no more than these, and none once the branch has the commit.
+    match found.len() {
+        1..MOST_COMPARED => Ok(found),
+        _ => Err(github_unavailable("GitHub does not tell what it changed.")),
+    }
 }
 
 async fn file_page(

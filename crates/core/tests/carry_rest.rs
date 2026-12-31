@@ -988,6 +988,45 @@ async fn write_records(
 }
 
 #[tokio::test]
+async fn whose_a_commit_is_stays_settled_when_the_other_device_does_not_know() {
+    let devices = Devices::new();
+    let (pc, _) = devices.store("pc").await;
+    let known = |id: &str, number, author: &str| outside::Known {
+        id: id.into(),
+        whose: Some(outside::Whose {
+            repo: "o/app".into(),
+            number,
+            author: author.into(),
+        }),
+        written: String::new(),
+    };
+    let open = |id: &str| outside::Undecided {
+        id: id.into(),
+        repo: "o/app".into(),
+        number: 5,
+        author: "Mika".into(),
+        head: "a1".into(),
+        shared: vec![("a1".into(), vec!["a.js".into()])],
+        is_unknown: false,
+        open: Vec::new(),
+    };
+    let here = [known("here", 7, "Lenn"), known("there", 5, "Mika")];
+    let sent = [known("here", 5, "Mika"), known("there", 7, "Lenn")];
+    let (open_here, open_there) = (open("here"), open("there"));
+    let told = pc.call(move |db| {
+        outside::keep_commits(db, &here)?;
+        outside::keep_undecided(db, &open_there)?;
+        outside::take_commits(db, &sent, &[open_here])?;
+        let ids = ["here".to_owned(), "there".to_owned()];
+        assert_eq!(outside::undecided_among(db, &ids)?, []);
+        outside::whose_are(db, sent.to_vec())
+    });
+    for (id, whose) in told.await.unwrap() {
+        assert_eq!(whose.unwrap().author, "Lenn", "{id}");
+    }
+}
+
+#[tokio::test]
 async fn records_round_trip() {
     let devices = Devices::new();
     let (pc_data, laptop_data) = (devices.path("pc"), devices.path("laptop"));
@@ -1029,8 +1068,13 @@ async fn records_round_trip() {
     };
     let undecided = outside::Undecided {
         id: "abc".into(),
+        repo: "o/app".into(),
+        number: 7,
+        author: "Mika".into(),
         head: "abd".into(),
-        shared: Some(vec![("abd".into(), vec!["package.json".into()])]),
+        shared: vec![("abd".into(), vec!["package.json".into()])],
+        is_unknown: false,
+        open: Vec::new(),
     };
     let (its, prints, open) = (commits.clone(), printed.clone(), undecided.clone());
     let mark = move |db: &mut rusqlite::Connection| {
@@ -1099,7 +1143,15 @@ async fn records_round_trip() {
     assert_eq!(there.outside_read, sent.outside_read);
     assert_eq!(there.outside_code, sent.outside_code);
     assert_eq!(there.outside_commits, commits);
-    assert_eq!(there.outside_undecided, [undecided]);
+    assert_eq!(there.outside_undecided, sent.outside_undecided);
+    // Once it turned out to be the owner's, nothing of it is left to move on with the session.
+    let id = chats.session.clone();
+    let left = laptop.call(move |db| {
+        outside::rule_out(db, &undecided)?;
+        outside::stand_in(db, &undecided, "")?;
+        Ok((outside::code_of(db, &id)?, outside::commits_in(db, &id)?))
+    });
+    assert_eq!(left.await.unwrap(), (Vec::new(), Vec::new()));
     assert_eq!(there.outside_printed, [printed]);
     for draft in &mut there.drafts {
         assert_eq!(draft.project_id, project);

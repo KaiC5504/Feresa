@@ -325,81 +325,203 @@ fn known(row: &rusqlite::Row) -> rusqlite::Result<Known> {
     })
 }
 
-/// The session made this commit of the code. An OK it has covers that too.
-pub fn made_of(db: &Connection, id: &SessionId, pull: &Pull, commit: &Known) -> anyhow::Result<()> {
+/// The session made this commit of the code, or may have. An OK it has covers that too.
+pub fn made_of(
+    db: &Connection,
+    id: &SessionId,
+    pull: &Pull,
+    commit: &Known,
+    undecided: Option<&Undecided>,
+) -> anyhow::Result<()> {
     keep_commits(db, std::slice::from_ref(commit))?;
+    match (undecided, &commit.whose) {
+        (Some(undecided), _) => keep_undecided(db, undecided)?,
+        (None, Some(whose)) => is_theirs(db, &commit.id, whose)?,
+        (None, None) => {}
+    }
     // Beside a commit, code at none that is known would look as if all of it were.
     let sql = "UPDATE outside_code SET head = head || ' ' || ?4
                WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND head <> ''";
     exec(db, sql, params![id.0, pull.repo, pull.number, commit.id])
 }
 
-/// The commits of the code the session has, with those of it that turned out to be the owner's.
+/// The commits of the code the session has.
 pub fn commits_in(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Known>> {
     let sql = "SELECT id, repo, number, its.author, written FROM outside_commits AS its
                JOIN outside_code USING (repo, number)
-               WHERE session_id = ?1 AND (its.author IS NOT NULL OR repo <> '') ORDER BY id";
+               WHERE session_id = ?1 AND its.author IS NOT NULL ORDER BY id";
     rows(db, sql, [&id.0], known)
 }
 
-/// The ones of these commits that are kept as the owner's.
-pub fn owners_among(db: &Connection, ids: &[String]) -> anyhow::Result<HashSet<String>> {
-    let sql = "SELECT id FROM outside_commits
-               WHERE author IS NULL AND id IN (SELECT value FROM json_each(?1))";
-    let found = rows(db, sql, [serde_json::to_string(ids)?], |row| row.get(0))?;
-    Ok(found.into_iter().collect())
-}
-
-/// Why a commit is kept as a stranger's while GitHub cannot say whether it is the owner's.
+/// A pull request that a commit can have code of, which GitHub could not say as the commit was made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Undecided {
     pub id: String,
+    pub repo: String,
+    pub number: u32,
+    /// Empty when GitHub could not say.
+    pub author: String,
     /// The commits the stranger's code was at, as `Pull` has them.
     pub head: String,
-    /// What it has of each of the stranger's commits: paths, and ids of what is there. `None` while
-    /// it is not known what these change.
-    pub shared: Option<Vec<(String, Vec<String>)>>,
+    /// What it has of each of the stranger's commits: paths, and ids of what is there.
+    pub shared: Vec<(String, Vec<String>)>,
+    /// It can have more, of a printed diff of which it was not known what that changes.
+    pub is_unknown: bool,
+    /// The ones in `shared` that were undecided themselves.
+    pub open: Vec<String>,
 }
 
-pub fn keep_undecided(db: &Connection, commit: &Undecided) -> anyhow::Result<()> {
-    let sql = "INSERT OR REPLACE INTO outside_undecided (id, json) VALUES (?1, ?2)";
-    exec(db, sql, params![commit.id, serde_json::to_string(commit)?])
+pub fn keep_undecided(db: &Connection, one: &Undecided) -> anyhow::Result<()> {
+    let sql = "INSERT OR REPLACE INTO outside_undecided (id, repo, number, json)
+               VALUES (?1, ?2, ?3, ?4)";
+    let json = serde_json::to_string(one)?;
+    exec(db, sql, params![one.id, one.repo, one.number, json])
 }
 
 fn undecided(
     db: &Connection,
-    sql: &str,
+    which: &str,
     of: impl rusqlite::Params,
 ) -> anyhow::Result<Vec<Undecided>> {
-    let found = rows(db, sql, of, |row| row.get::<_, String>(0))?;
+    let sql = format!(
+        "SELECT json FROM outside_undecided WHERE id IN ({which}) ORDER BY id, repo, number"
+    );
+    let found = rows(db, &sql, of, |row| row.get::<_, String>(0))?;
     found
         .iter()
         .map(|json| Ok(serde_json::from_str(json)?))
         .collect()
 }
 
-/// The ones kept as the code of this pull request, or of others in the repository without one.
+/// Of the commits kept as the code of this pull request, or of others in the repository without one.
 pub fn undecided_of(db: &Connection, repo: &str, number: u32) -> anyhow::Result<Vec<Undecided>> {
-    let sql = "SELECT json FROM outside_undecided JOIN outside_commits USING (id)
-               WHERE repo = ?1 AND number = ?2 AND author IS NOT NULL ORDER BY id";
-    undecided(db, sql, params![repo, number])
+    let which = "SELECT id FROM outside_commits
+                 WHERE repo = ?1 AND number = ?2 AND author IS NOT NULL";
+    undecided(db, which, params![repo, number])
 }
 
-/// The ones among the code the session has.
+pub fn undecided_among(db: &Connection, ids: &[String]) -> anyhow::Result<Vec<Undecided>> {
+    let ids = serde_json::to_string(ids)?;
+    undecided(db, "SELECT value FROM json_each(?1)", [ids])
+}
+
+/// The ones of these that are a stranger's only by what is in them.
+pub fn put_together(db: &Connection, ids: &[String]) -> anyhow::Result<HashSet<String>> {
+    let sql = "SELECT id FROM outside_commits
+               WHERE written = '' AND id IN (SELECT value FROM json_each(?1))";
+    let found = rows(db, sql, [serde_json::to_string(ids)?], |row| row.get(0))?;
+    Ok(found.into_iter().collect())
+}
+
+/// The ones of these that are kept as a stranger's.
+pub fn kept_among(db: &Connection, ids: &[String]) -> anyhow::Result<HashSet<String>> {
+    let sql = "SELECT id FROM outside_commits
+               WHERE author IS NOT NULL AND id IN (SELECT value FROM json_each(?1))";
+    let found = rows(db, sql, [serde_json::to_string(ids)?], |row| row.get(0))?;
+    Ok(found.into_iter().collect())
+}
+
+/// Of the commits in the code the session has.
 pub fn undecided_in(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Undecided>> {
-    let sql = "SELECT json FROM outside_undecided JOIN outside_commits AS its USING (id)
-               JOIN outside_code USING (repo, number)
-               WHERE session_id = ?1 AND its.author IS NOT NULL ORDER BY id";
-    undecided(db, sql, [&id.0])
+    let which = "SELECT id FROM outside_commits JOIN outside_code USING (repo, number)
+                 WHERE session_id = ?1";
+    undecided(db, which, [&id.0])
 }
 
-/// GitHub told whose it is, and that stays: `None` for the owner's, and an empty name for whom it is
-/// kept as.
-pub fn decide(db: &Connection, id: &str, author: Option<&str>) -> anyhow::Result<()> {
-    let sql = "UPDATE outside_commits SET author = CASE ?2 WHEN '' THEN author ELSE ?2 END
-               WHERE id = ?1";
-    exec(db, sql, params![id, author])?;
+/// The commit has a stranger's code, whatever else it can have.
+pub fn is_theirs(db: &Connection, id: &str, whose: &Whose) -> anyhow::Result<()> {
+    let sql = "UPDATE outside_commits SET repo = ?2, number = ?3, author = ?4
+               WHERE id = ?1 AND id IN (SELECT id FROM outside_undecided)";
+    let Whose {
+        repo,
+        number,
+        author,
+    } = whose;
+    exec(db, sql, params![id, repo, number, author])?;
     exec(db, "DELETE FROM outside_undecided WHERE id = ?1", [id])
+}
+
+/// The commit has nothing of that pull request. Without another that it can have code of, it is as
+/// any commit that nobody asked about.
+pub fn rule_out(db: &Connection, one: &Undecided) -> anyhow::Result<()> {
+    let sql = "DELETE FROM outside_undecided WHERE id = ?1 AND repo = ?2 AND number = ?3";
+    exec(db, sql, params![one.id, one.repo, one.number])?;
+    let left = undecided_among(db, std::slice::from_ref(&one.id))?;
+    let Some(next) = left.first() else {
+        return exec(db, "DELETE FROM outside_commits WHERE id = ?1", [&one.id]);
+    };
+    let sql = "UPDATE outside_commits SET repo = ?2, number = ?3, author = ?4 WHERE id = ?1";
+    exec(
+        db,
+        sql,
+        params![next.id, next.repo, next.number, next.author],
+    )
+}
+
+/// Puts the commits of the pull request that one stands on in its place in every session, now that
+/// it has nothing of that pull request itself.
+pub fn stand_in(db: &Connection, one: &Undecided, below: &str) -> anyhow::Result<()> {
+    let sql = "SELECT session_id, head FROM outside_code WHERE repo = ?1 AND number = ?2";
+    let found = rows(db, sql, params![one.repo, one.number], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for (session, head) in found {
+        if !head.split(' ').any(|it| it == one.id) {
+            continue;
+        }
+        let mut heads: Vec<&str> = head.split(' ').filter(|it| *it != one.id).collect();
+        for it in below.split(' ').filter(|it| !it.is_empty()) {
+            if !heads.contains(&it) {
+                heads.push(it);
+            }
+        }
+        let sql = match heads.is_empty() {
+            true => {
+                "DELETE FROM outside_code
+                     WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND head <> ?4"
+            }
+            false => {
+                "UPDATE outside_code SET head = ?4
+                      WHERE session_id = ?1 AND repo = ?2 AND number = ?3"
+            }
+        };
+        exec(
+            db,
+            sql,
+            params![session, one.repo, one.number, heads.join(" ")],
+        )?;
+    }
+    Ok(())
+}
+
+/// Takes in what another device knows of commits. What is settled on one of the two stays so.
+pub fn take_commits(
+    db: &Connection,
+    commits: &[Known],
+    undecided: &[Undecided],
+) -> anyhow::Result<()> {
+    let ids: Vec<String> = commits.iter().map(|it| it.id.clone()).collect();
+    let open: HashSet<String> = undecided_among(db, &ids)?
+        .into_iter()
+        .map(|it| it.id)
+        .collect();
+    let sql = "SELECT id FROM outside_commits WHERE id IN (SELECT value FROM json_each(?1))";
+    let known = rows(db, sql, [serde_json::to_string(&ids)?], |row| row.get(0))?;
+    let known: HashSet<String> = known.into_iter().collect();
+    keep_commits(db, commits)?;
+    for one in undecided {
+        if open.contains(&one.id) || !known.contains(&one.id) {
+            keep_undecided(db, one)?;
+        }
+    }
+    for Known { id, whose, .. } in commits {
+        if let Some(whose) = whose
+            && !undecided.iter().any(|it| it.id == *id)
+        {
+            is_theirs(db, id, whose)?;
+        }
+    }
+    Ok(())
 }
 
 /// The ones that are known of these commits. One that was rebased or picked has another id by now,

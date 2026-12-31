@@ -335,18 +335,78 @@ async fn read_again(core: &Core, mut it: Printed, until: Instant) -> Option<Prin
 pub(super) async fn printed_now(
     core: &Core,
     id: &SessionId,
+    home: &Path,
     it: &Printed,
     until: Instant,
 ) -> anyhow::Result<Option<Printed>> {
-    if it.by.is_none() && it.pull.changes.is_some() {
+    if it.by.is_none() && (it.pull.changes.is_some() || it.pull.head.is_empty()) {
         return Ok(Some(it.clone()));
     }
-    let now = read_again(core, it.clone(), until).await;
+    let now = match it.by {
+        Some(_) => read_again(core, it.clone(), until).await,
+        None => with_changes(core, home, it.clone(), until).await,
+    };
     keep_printed(core, id, it.pull.clone(), now.clone()).await?;
     if now.is_none() {
         forget(core, id, &it.pull).await?;
     }
     Ok(now)
+}
+
+/// Fills in what a diff changes that is known by its commits.
+async fn with_changes(
+    core: &Core,
+    home: &Path,
+    mut it: Printed,
+    until: Instant,
+) -> Option<Printed> {
+    let Some(repo) = github_repo(&it.pull.repo).filter(|_| it.pull.number > 0) else {
+        return Some(it);
+    };
+    let own = commits::origin(home).await.as_ref().map(repo_key);
+    let is_own = own.as_ref() == Some(&it.pull.repo);
+    let (now, onto) = looked_up(core, &repo, it.pull.number, is_own, until).await?;
+    if !now.author.is_empty() {
+        let its = changes_at(core, home, &it.pull.head, &now, &onto, until).await;
+        it.pull.changes = its.map(|its| its.into_iter().flat_map(|(_, its)| its).collect());
+        it.pull.author = now.author;
+    }
+    Some(it)
+}
+
+/// What the pull request changed at each of these commits, `None` when GitHub does not tell of all.
+/// Where none is known it is taken for what it is `now`.
+pub(super) async fn changes_at(
+    core: &Core,
+    home: &Path,
+    heads: &str,
+    now: &Pull,
+    onto: &str,
+    until: Instant,
+) -> Option<Vec<(String, Vec<String>)>> {
+    let repo = github_repo(&now.repo)?;
+    let base = commits::base(home).await.ok().flatten();
+    let mut found = Vec::new();
+    for head in heads.split(' ') {
+        if head.is_empty() || head == now.head {
+            found.push((now.head.clone(), now.changes.clone()?));
+            continue;
+        }
+        if let Some(base) = &base
+            && commits::is_in(home, head, base).await
+        {
+            continue;
+        }
+        let look = github::changed_at(core, &repo, onto, head);
+        match timeout_at(until, look).await.ok()? {
+            Ok(files) => found.push((head.to_owned(), commits::changes_in(&files))),
+            Err(err) => {
+                tracing::warn!("what {head} changed is not known: {}", err.message);
+                return None;
+            }
+        }
+    }
+    Some(found)
 }
 
 async fn keep_printed(
@@ -985,10 +1045,7 @@ async fn has_made(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result<
             let (commit, undecided) = (made.commit, made.undecided);
             let keep = move |db: &mut rusqlite::Connection| {
                 let tx = db.transaction()?;
-                store::made_of(&tx, &session, &pull, &commit)?;
-                if let Some(undecided) = &undecided {
-                    store::keep_undecided(&tx, undecided)?;
-                }
+                store::made_of(&tx, &session, &pull, &commit, undecided.as_ref())?;
                 Ok(tx.commit()?)
             };
             core.store.call(keep).await?;
