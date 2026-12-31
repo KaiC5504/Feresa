@@ -34,13 +34,6 @@ struct Local {
 
 /// The files of the folder that git ignores or does not know yet.
 async fn local(folder: &Path) -> anyhow::Result<Local> {
-    let picked = ignored::pick_all(folder).await?;
-    let mut paths: Vec<String> = picked
-        .files
-        .iter()
-        .filter_map(|path| path.to_str().map(str::to_owned))
-        .chain(picked.keys)
-        .collect();
     let args = [
         "-c",
         "core.longpaths=true",
@@ -51,7 +44,16 @@ async fn local(folder: &Path) -> anyhow::Result<Local> {
         "--exclude-standard",
         "-z",
     ];
-    let listed = git::run_within(folder, &args, LIST_TIMEOUT).await?;
+    let (picked, listed) = tokio::try_join!(
+        ignored::pick_all(folder),
+        git::run_within(folder, &args, LIST_TIMEOUT)
+    )?;
+    let mut paths: Vec<String> = picked
+        .files
+        .iter()
+        .filter_map(|path| path.to_str().map(str::to_owned))
+        .chain(picked.keys)
+        .collect();
     let listed = String::from_utf8_lossy(&listed).into_owned();
     paths.extend(listed.split_terminator('\0').map(str::to_owned));
 
@@ -141,12 +143,17 @@ pub(crate) async fn compare(
         tracing::warn!("cannot tell a project's local files: {err:#}");
         because("Its files could not be read.".into())
     };
+    let (local, has_commits, marks) = tokio::join!(
+        local(&folder),
+        worktrees::commit_exists(&folder, "HEAD"),
+        marks(&project)
+    );
     let Local {
         files,
         keys,
         folders,
         left_out,
-    } = match local(&folder).await {
+    } = match local {
         Ok(local) => local,
         Err(err) => return unread(err),
     };
@@ -156,7 +163,7 @@ pub(crate) async fn compare(
         left_out,
         ..LocalFiles::default()
     };
-    match worktrees::commit_exists(&folder, "HEAD").await {
+    match has_commits {
         Ok(true) => {}
         // Nothing tells it apart on another device.
         Ok(false) => {
@@ -166,7 +173,7 @@ pub(crate) async fn compare(
         }
         Err(err) => return unread(err),
     }
-    let marks = match marks(&project).await {
+    let marks = match marks {
         Ok(marks) => marks,
         Err(err) => return unread(err),
     };
@@ -305,6 +312,19 @@ pub(crate) async fn answer(core: &Arc<Core>, from: DeviceId, asked: Compare) -> 
         return Answer::Refused("These files cannot be compared.".into());
     }
     let folder = PathBuf::from(&project.path);
+    let picked = asked.picked.clone().unwrap_or_default();
+    let hashing = {
+        let (core, folder) = (core.clone(), folder.clone());
+        let paths: Vec<String> = sent.keys().cloned().collect();
+        tokio::task::spawn_blocking(move || {
+            let inside = |path: &String| {
+                let file = folder.join(path);
+                (never_sent(&file).is_none() || picked.contains(path))
+                    && matches!(link_on_the_way(&folder, path), Ok(None))
+            };
+            hashes(&core, &folder, paths.into_iter().filter(inside))
+        })
+    };
     let others = match &asked.picked {
         None => None,
         Some(_) => match local(&folder).await {
@@ -324,19 +344,6 @@ pub(crate) async fn answer(core: &Arc<Core>, from: DeviceId, asked: Compare) -> 
                 return Answer::Refused(format!("Its files on {called} could not be read."));
             }
         },
-    };
-    let picked = asked.picked.unwrap_or_default();
-    let hashing = {
-        let core = core.clone();
-        let paths: Vec<String> = sent.keys().cloned().collect();
-        tokio::task::spawn_blocking(move || {
-            let inside = |path: &String| {
-                let file = folder.join(path);
-                (never_sent(&file).is_none() || picked.contains(path))
-                    && matches!(link_on_the_way(&folder, path), Ok(None))
-            };
-            hashes(&core, &folder, paths.into_iter().filter(inside))
-        })
     };
     let there = match hashing.await {
         Ok(there) => there,

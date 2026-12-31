@@ -89,6 +89,10 @@ async function openPage(
 }
 
 const rows = () => [...document.querySelectorAll(".send-row")].map((row) => row.textContent);
+const rowOf = (project: string) => rows().find((row) => row?.startsWith(project))?.slice(project.length);
+/** The projects a light still runs for. */
+const waiting = () =>
+  [...document.querySelectorAll(".send-row")].filter((row) => row.querySelector(".send-bar")).map((row) => row.querySelector(".send-name")!.textContent);
 
 describe("sending files to a device", () => {
   it("each_project_says_what_it_has_that_the_device_lacks", async () => {
@@ -169,32 +173,36 @@ describe("sending files to a device", () => {
     const page = await openPage(laptop(), { canvasalert: { ...NOTHING, ...local } }, [], { canvasalert: { here, there } });
     await openDevice("Laptop");
     await settle();
-    return { ...page, row: () => rows().find((row) => row?.startsWith("CanvasAlert"))?.slice("CanvasAlert".length) };
+    return { ...page, row: () => rowOf("CanvasAlert") };
   }
 
   it("up_to_date_takes_main_and_every_local_file_to_be_the_same", async () => {
     const said = async (...args: Parameters<typeof canvas>) => {
       const { row } = await canvas(...args);
-      const all = [row() ?? rest(), ...lines()];
+      const all = [row(), ...lines()];
       cleanup();
       return all;
     };
-    expect(await said({})).toEqual([`${fixtures.projects.length} projects up to date`]);
+    expect(await said({})).toEqual(["Up to date"]);
     expect(await said({ only_there: ["a", "b"] })).toEqual(["2 files only on LaptopSend"]);
     expect(await said({ left_out: ["shared (a link)"] })).toEqual(["Nothing to send. Never sent: shared (a link)"]);
     expect(await said({ files: [KEY] })).toEqual(["Up to date · app.key not comparedSend"]);
     const same = "Local files are the same";
-    expect(await said({}, SAME, branch({ type: "behind", commits: 591 }))).toEqual([
-      `${same}Update`,
+    const behind = branch({ type: "behind", commits: 591 });
+    expect(await said({}, SAME, behind)).toEqual(["main is 591 commits behind GitHub on LaptopUpdate"]);
+    expect(await said({}, behind, behind)).toEqual([
+      "main is 591 commits behind GitHub on LaptopUpdate",
+      "main is 591 commits behind GitHub on this PC",
+    ]);
+    expect(await said({ files: [KEY] }, SAME, behind)).toEqual([
+      `${same} · app.key not comparedUpdate`,
       "main is 591 commits behind GitHub on Laptop",
     ]);
     expect(await said({}, branch({ type: "behind", commits: 1, held: "D:\\app has uncommitted changes" }))).toEqual([
-      same,
       "main is 1 commit behind GitHub on this PC. It stays as it is: D:\\app has uncommitted changes",
     ]);
-    expect(await said({}, branch({ type: "ahead", commits: 2 }))).toEqual([same, "main on this PC has 2 commits that are not on GitHub"]);
+    expect(await said({}, branch({ type: "ahead", commits: 2 }))).toEqual(["main on this PC has 2 commits that are not on GitHub"]);
     expect(await said({}, SAME, branch({ type: "unchecked", why: "Update Feresa on Laptop first." }))).toEqual([
-      same,
       "main on Laptop could not be compared with GitHub: Update Feresa on Laptop first",
     ]);
     const many = "Git leaves out 3000 files here, too many to compare.";
@@ -203,7 +211,7 @@ describe("sending files to a device", () => {
       "main is 591 commits behind GitHub on Laptop",
     ]);
     const alone = branch({ type: "no_remote" });
-    expect(await said({}, alone, alone)).toEqual([same, "Not on GitHub, so its commits were not compared"]);
+    expect(await said({}, alone, alone)).toEqual(["Not on GitHub, so its commits were not compared"]);
   });
 
   it("nothing_is_up_to_date_before_main_was_compared", async () => {
@@ -214,15 +222,15 @@ describe("sending files to a device", () => {
       return request(method, params);
     };
     await openDevice("Laptop");
-    expect(rows()).toContain("CanvasAlertLocal files are the same");
-    expect(lines()).toContain("It went wrong.");
+    expect(rows()).toContain("CanvasAlertIt went wrong.");
     cleanup();
     const slow = await openPage(laptop(), { canvasalert: NOTHING });
     const ask = slow.conn.request.bind(slow.conn);
     conn.request = request;
     slow.conn.request = (method, params) => (method === "device.default_branch" ? new Promise(() => {}) : ask(method, params));
     await openDevice("Laptop");
-    expect(rest()).toBe(`Comparing ${fixtures.projects.length} projects…`);
+    expect(rest()).toBe(`Comparing, 0 of ${fixtures.projects.length} done`);
+    expect(waiting()).toEqual(fixtures.projects.map((project) => project.name));
   });
 
   it("files_do_not_wait_long_for_a_slow_github", async () => {
@@ -230,9 +238,100 @@ describe("sending files to a device", () => {
     const request = conn.request.bind(conn);
     conn.request = (method, params) => (method === "device.default_branch" ? new Promise(() => {}) : request(method, params));
     await openDevice("Laptop");
-    expect(rows()).toEqual(["Other filesChoose…"]);
-    await waitFor(() => expect(rows()[0]).toBe("Feresa2 files, 4 KB · 1 changed on bothSend"), { timeout: 10_000 });
-    expect(rest()).toMatch(/^Comparing \d+ projects?…$/);
+    expect(waiting()).toContain("Feresa");
+    await waitFor(() => expect(rowOf("Feresa")).toBe("2 files, 4 KB · 1 changed on bothSend"), { timeout: 10_000 });
+    // Nothing says yet that these are the same.
+    expect(waiting()).toEqual(fixtures.projects.map((project) => project.name).filter((name) => !["Feresa", "CanvasAlert"].includes(name)));
+    expect(rest()).toMatch(/^Comparing, 1 of \d+ done$/);
+  });
+
+  it("each_project_says_how_it_stands_as_soon_as_it_is_known", async () => {
+    const { conn } = await openPage();
+    const request = conn.request.bind(conn);
+    conn.request = (method, params) => {
+      const slow = method === "device.local_files" && (params as { project_id: string }).project_id === "canvasalert";
+      return slow ? new Promise(() => {}) : request(method, params);
+    };
+    await openDevice("Laptop");
+    expect(rows()).toHaveLength(fixtures.projects.length + 1);
+    expect(rowOf("Feresa")).toBe("2 files, 4 KB · 1 changed on bothSend");
+    expect(waiting()).toEqual(["CanvasAlert"]);
+  });
+
+  it("opened_again_it_shows_what_it_last_found_and_claims_nothing_before_it_checked", async () => {
+    const both = { canvasalert: { here: SAME, there: branch({ type: "behind", commits: 2 }) } };
+    const { conn, view, press } = await openPage(laptop(), { feresa: LOCAL.feresa!, canvasalert: NOTHING }, [], both);
+    await openDevice("Laptop");
+    const other = fixtures.projects.find((project) => !["Feresa", "CanvasAlert"].includes(project.name))!.name;
+    expect(rowOf(other)).toBe("Up to date");
+    await press("Close");
+    const request = conn.request.bind(conn);
+    const held: (() => void)[] = [];
+    conn.request = async (method, params) => {
+      if (method === "device.local_files" || method === "device.default_branch") await new Promise<void>((done) => held.push(done));
+      return request(method, params);
+    };
+    await openDevice("Laptop");
+    expect(waiting()).toEqual([]);
+    expect(rest()).toBe("Checking again…");
+    expect(rowOf(other)).toBe("Up to date when last checked");
+    const button = (name: string) => view.getByRole<HTMLButtonElement>("button", { name });
+    expect(rowOf("Feresa")).toBe("2 files, 4 KB · 1 changed on bothSend");
+    expect(button("Send Feresa's files").disabled).toBe(true);
+    expect(button("Update CanvasAlert").disabled).toBe(true);
+    await waitFor(() => {
+      for (const go of held.splice(0)) go();
+      expect(rest()).toBe(`${fixtures.projects.length - 2} project${fixtures.projects.length === 3 ? "" : "s"} up to date`);
+    });
+    expect(rowOf(other)).toBe("Up to date");
+    expect(button("Send Feresa's files").disabled).toBe(false);
+    expect(button("Update CanvasAlert").disabled).toBe(false);
+  });
+
+  /** Opens the box once, closes it, and opens it again with `answer` in the way of what it asks. */
+  async function again(page: Awaited<ReturnType<typeof openPage>>, answer: (method: string, project: string) => Promise<unknown> | undefined) {
+    await openDevice("Laptop");
+    await settle();
+    await page.press("Close");
+    const request = page.conn.request.bind(page.conn);
+    page.conn.request = (method, params) =>
+      (answer(method, (params as { project_id?: string }).project_id ?? "") as ReturnType<typeof request> | undefined) ?? request(method, params);
+    await openDevice("Laptop");
+    await settle();
+  }
+
+  it("a_check_that_failed_does_not_take_the_place_of_what_was_known", async () => {
+    const page = await openPage();
+    const failed = { ...NOTHING, problem: "Laptop did not answer." };
+    let isAway = true;
+    await again(page, (method) => (isAway && method === "device.local_files" ? Promise.resolve(failed) : undefined));
+    expect(rowOf("Feresa")).toBe("Laptop did not answer.");
+    await page.press("Close");
+    isAway = false;
+    const request = page.conn.request.bind(page.conn);
+    page.conn.request = (method, params) => (method.startsWith("device.") ? new Promise(() => {}) : request(method, params));
+    await openDevice("Laptop");
+    expect(rowOf("Feresa")).toBe("2 files, 4 KB · 1 changed on bothSend");
+    expect(rest()).toBe("Checking again…");
+  });
+
+  it("a_project_that_cannot_be_compared_is_known_when_opened_again", async () => {
+    const problem = "Git does not track this project.";
+    const page = await openPage(laptop(), { canvasalert: { ...NOTHING, problem } });
+    await again(page, (method) => (method.startsWith("device.") ? new Promise(() => {}) : undefined));
+    expect(rowOf("CanvasAlert")).toBe(problem);
+    expect(rest()).toBe("Checking again…");
+  });
+
+  it("an_old_answer_about_main_does_not_hold_the_files_back", async () => {
+    const files = [{ path: ".env", bytes: 1024, state: "new" as const }];
+    const both = { canvasalert: { here: SAME, there: branch({ type: "behind", commits: 591 }) } };
+    const page = await openPage(laptop(), { canvasalert: { ...NOTHING, files } }, [], both);
+    await again(page, (method) => (method === "device.default_branch" ? new Promise(() => {}) : undefined));
+    expect(page.view.getByRole<HTMLButtonElement>("button", { name: "Update CanvasAlert" }).disabled).toBe(true);
+    await waitFor(() => page.view.getByRole("button", { name: "Send CanvasAlert's files" }), { timeout: 10_000 });
+    await page.press("Send CanvasAlert's files");
+    expect(page.sent()).toMatchObject([{ files: [{ path: ".env" }] }]);
   });
 
   it("one_button_updates_main_and_sends_the_ticked_files", async () => {
@@ -243,7 +342,7 @@ describe("sending files to a device", () => {
     const asked = called(conn, "device.default_branch").map((call) => call.params);
     expect(asked.at(-1)).toEqual({ device_id: LAPTOP, project_id: "canvasalert", update: true });
     expect(sent()).toEqual([{ device_id: LAPTOP, to: { type: "project", project_id: "canvasalert" }, files: [{ path: ".env" }] }]);
-    await waitFor(() => expect(row()).toBeUndefined(), { timeout: 10_000 });
+    await waitFor(() => expect(row()).toBe("Up to date"), { timeout: 10_000 });
     expect(rest()).toBe(`${fixtures.projects.length} projects up to date`);
     expect(lines()).toEqual([]);
   });

@@ -10,6 +10,7 @@ use feresa_protocol::{
     Device, DeviceId, MissingProject, MoveCheck, Project, ProjectCheck, ProjectId, RpcError,
     RunningKind, RunningThing, Session, SessionId, SessionPlace, ThreadId,
 };
+use futures_util::stream::{self, StreamExt};
 
 use super::ignored;
 use super::plan::Target;
@@ -27,6 +28,8 @@ use crate::worktrees::path_key;
 const OLDEST_GIT: (u32, u32) = (2, 41);
 /// Reading a long history, or every file's size, takes longer than most of what git does.
 const LONG: Duration = Duration::from_secs(120);
+/// Projects looked at together for the one that another device means, each with a git at work.
+const LOOKS_AT_ONCE: usize = 4;
 /// The most commits told to the other device; beyond them a bundle only gets larger.
 const MOST_TIPS: usize = 50_000;
 const NO_PROJECT: &str = "A chat without a project stays on its device.";
@@ -550,12 +553,12 @@ async fn alike<'a>(
     marks: &ProjectMarks,
     folder: Option<&str>,
 ) -> Result<Option<&'a Project>, String> {
-    let mut same = Vec::new();
-    for project in all.iter().filter(|it| is_usable(it)) {
-        if is_same(project, marks).await {
-            same.push(project);
-        }
-    }
+    let usable = all.iter().filter(|it| is_usable(it));
+    let looks: Vec<_> = usable
+        .map(|it| async move { is_same(it, marks).await.then_some(it) })
+        .collect();
+    let looked: Vec<_> = stream::iter(looks).buffered(LOOKS_AT_ONCE).collect().await;
+    let same: Vec<_> = looked.into_iter().flatten().collect();
     if let [one] = same[..] {
         return Ok(Some(one));
     }
