@@ -99,6 +99,9 @@ final class HomeCheck: XCTestCase {
                 withVelocity: 700, thenHoldForDuration: 0.3)
         }
         XCTAssertFalse(folded.exists, "folded at the end of the chat")
+        drag(from: 0.4, to: 0.7)
+        drag(from: 0.6, to: 0.5)
+        XCTAssertFalse(folded.waitForExistence(timeout: 1), "folded although the end is near")
         for _ in 0..<4 { drag(from: 0.3, to: 0.7) }
         XCTAssertFalse(folded.exists, "folded on the way up")
         drag(from: 0.6, to: 0.35)
@@ -156,6 +159,12 @@ final class HomeCheck: XCTestCase {
         }
         try picture("empty")
         let narrow = field.frame
+        let row = app.descendants(matching: .any)["message box"].firstMatch.frame
+        for name in ["Add photos", "Stop"] {
+            let button = app.buttons[name].firstMatch.frame
+            print("BOX \(name) \(button.midY - row.midY) points below the middle of \(row.height)")
+            XCTAssertEqual(button.midY, row.midY, accuracy: 0.6, "\(name) is not in the middle of the box")
+        }
         field.tap()
         try picture("open")
         XCTAssertGreaterThan(field.frame.width, narrow.width + 60, "the text did not get the whole width")

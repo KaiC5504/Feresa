@@ -99,6 +99,56 @@ final class RulesCheck: XCTestCase {
         XCTAssertEqual("a字🙂é".map(Output.width), [1, 2, 2, 1])
     }
 
+    /// Goes on by `steps`, 20 points at a time, and says what became of the bar.
+    private func read(_ reading: Reading, _ at: inout Reading.At, by steps: Int) -> [Bool] {
+        (0..<abs(steps)).compactMap { _ in
+            at.offset += steps > 0 ? 20 : -20
+            at.below -= steps > 0 ? 20 : -20
+            return reading.folds(at: at, byHand: true)
+        }
+    }
+
+    func testTheBarFoldsOnlyWithMuchLeftToRead() {
+        let reading = Reading()
+        var at = Reading.At(offset: 2_000, below: 3_000, height: 5_600, room: 600)
+        _ = reading.folds(at: at, byHand: false)
+        XCTAssertEqual(Set(read(reading, &at, by: 10)), [true], "not folded on the way down")
+        XCTAssertEqual(Set(read(reading, &at, by: -10)), [false], "not unfolded on the way up")
+        _ = read(reading, &at, by: 150)
+        XCTAssertEqual(at.below, 0)
+        XCTAssertEqual(reading.folds(at: at, byHand: true), false, "not unfolded at the end")
+        XCTAssertFalse(read(reading, &at, by: -20).contains(true))
+        XCTAssertFalse(read(reading, &at, by: 20).contains(true), "folded although the end is near")
+    }
+
+    func testTheBarStaysWhileAReplyGrows() {
+        let reading = Reading()
+        var at = Reading.At(offset: 5_000, below: 0, height: 5_600, room: 600)
+        for _ in 0..<50 {
+            at.height += 90
+            at.below += 90
+            XCTAssertNotEqual(reading.folds(at: at, byHand: true), true)
+            // The page follows to its end, under a finger too.
+            at.offset += 90
+            at.below = 0
+            XCTAssertNotEqual(reading.folds(at: at, byHand: true), true)
+        }
+    }
+
+    func testTheBarStaysWhenOlderRowsComeInAbove() {
+        let reading = Reading()
+        var at = Reading.At(offset: 900, below: 5_000, height: 6_500, room: 600)
+        _ = reading.folds(at: at, byHand: false)
+        XCTAssertEqual(Set(read(reading, &at, by: -10)), [false])
+        at.height += 3_000
+        at.below += 3_000
+        XCTAssertNotEqual(reading.folds(at: at, byHand: true), true)
+        at.offset += 3_000
+        at.below -= 3_000
+        XCTAssertNotEqual(reading.folds(at: at, byHand: true), true, "the page's own jump folded it")
+        XCTAssertFalse(read(reading, &at, by: -10).contains(true))
+    }
+
     @MainActor
     func testTypingGoesInOrderAndTogether() async {
         var sent: [String] = []
