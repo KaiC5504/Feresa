@@ -49,17 +49,21 @@ pub fn updater(install: &Install, local_app_data: Option<&Path>) -> (PathBuf, Ve
     (install.exe.clone(), vec!["update".into()])
 }
 
-/// Runs the updater windowless with its output in `log`, and returns once it exits. It runs
-/// outside the core's job and is not ended with the core: an update cut off halfway could leave
-/// Claude Code unable to start.
 pub async fn update_claude(install: &Install, log: &Path) -> Result<(), String> {
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let (exe, args) = updater(install, local_app_data.as_deref());
+    run_to_log(&exe, &args, log).await
+}
+
+/// Runs an installer windowless with its output in `log`, and returns once it exits. It runs
+/// outside the core's job and is not ended with the core: one cut off halfway could leave a
+/// program unable to start.
+pub async fn run_to_log(exe: &Path, args: &[OsString], log: &Path) -> Result<(), String> {
     let out = take_log(log).await?;
     let err_out = out.try_clone().map_err(|err| err.to_string())?;
-    let mut command = tokio::process::Command::new(&exe);
+    let mut command = tokio::process::Command::new(exe);
     command
-        .args(&args)
+        .args(args)
         .current_dir(std::env::temp_dir())
         .env_clear()
         .envs(scrubbed_env(std::env::vars_os()))

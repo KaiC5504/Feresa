@@ -17,6 +17,7 @@ use feresa_core::next::{Next, Turn};
 use feresa_core::outside::ClaudeOutsideAdvisor;
 use feresa_core::skills::{ClaudeSkillReviewer, SystemSkillLock};
 use feresa_core::titles::ClaudeTitler;
+use feresa_core::trips::SystemInstaller;
 use feresa_core::{
     CoreConfig, DB_FILE, InstanceLock, PhoneNet, RunningCore, StartError, Stop, backup,
     base_router, load, lock_data_dir, mcp, open_host, paths, runs, start,
@@ -288,6 +289,9 @@ async fn begin(
     if !cfg!(debug_assertions) {
         let log = data_dir.join("logs").join("claude-update.log");
         config.claude_releases = Some(Arc::new(Releases::new(log)));
+        config.installer = Some(Arc::new(SystemInstaller {
+            logs: data_dir.join("logs"),
+        }));
     }
     config.link_bind = link_bind();
     config.links = Some(Arc::new(IrohLinks {

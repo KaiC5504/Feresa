@@ -19,6 +19,7 @@ import { writeStored } from "../state/stored";
 import { Button } from "../ui/Button";
 import { Constellation } from "../ui/Constellation";
 import { Icon } from "../ui/Icon";
+import { TripList, type TripPlace } from "./TripList";
 import "./StartPage.css";
 
 export const AGENT_KEY = "feresa.newSession.agent";
@@ -71,6 +72,8 @@ export function StartPage(props: {
   /** Changes each time a project's start settings are saved. */
   settingsSaved?: number;
   devices?: StartDevices;
+  /** Where to look for what Claude keeps failing on. */
+  trips?: TripPlace[];
   onStart(start: Start): void;
   onLeave(): void;
 }) {
@@ -367,6 +370,7 @@ export function StartPage(props: {
           </div>
         )}
       </Show>
+      <Show when={missing() === undefined && props.trips}>{(places) => <TripList places={places()} />}</Show>
     </section>
   );
 }

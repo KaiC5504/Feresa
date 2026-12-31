@@ -16,6 +16,7 @@ pub mod refused;
 pub mod sessions;
 pub mod terminals;
 pub mod threads;
+pub mod trips;
 pub(crate) mod turn;
 pub mod work_through;
 

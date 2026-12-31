@@ -279,6 +279,17 @@ const AREAS: &[Area] = &[
         refuses: &["it ends every program it finds by name"],
     },
     Area {
+        name: "missing tools",
+        tools: &[],
+        main: Main::Line(
+            When::Always,
+            "A program or library is missing: say so, or install it where the project's and the owner's rules allow it. Never quietly work around it.",
+        ),
+        agents: Agents::Line(When::Always, "Missing tool: say so in your report."),
+        guide: None,
+        refuses: &[],
+    },
+    Area {
         name: "skills",
         tools: &["propose_skill"],
         main: Main::Line(

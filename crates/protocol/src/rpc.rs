@@ -34,9 +34,9 @@ use crate::{
     SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
     SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
     SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WebImageParams,
-    WorkThrough, WorkThroughChanged, WorkThroughParams, WorkThroughPickParams,
-    WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, Trip, TripIdParams,
+    TripInstalled, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    WorkThroughPickParams, WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1076,6 +1076,12 @@ methods! {
     ProgramsWatch = "programs.watch": ProgramsWatchParams => Empty;
     /// Ends one and everything it started, and answers once each has ended or would not.
     ProgramStop = "programs.stop": ProgramStopParams => ProgramStopped;
+    /// What keeps failing on this device, the most frequent first.
+    TripsList = "trips.list": Empty => Vec<Trip>;
+    /// Installs what is missing and answers once it is there.
+    TripInstall = "trips.install": TripIdParams => TripInstalled;
+    /// Takes one off the list until it fails again.
+    TripClear = "trips.clear": TripIdParams => Empty;
     CoreShutdown = "core.shutdown": Empty => Empty;
     /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
     /// running in the helper for the next core. Requests after it answer `unavailable`. With

@@ -24,6 +24,7 @@ mod simulator;
 mod skills;
 mod ssh;
 mod terminal;
+mod trips;
 mod work_through;
 
 pub use agent_calls::*;
@@ -50,6 +51,7 @@ pub use simulator::*;
 pub use skills::*;
 pub use ssh::*;
 pub use terminal::*;
+pub use trips::*;
 pub use work_through::*;
 
 pub const PROTOCOL_VERSION: u32 = 6;
