@@ -100,11 +100,17 @@ class Terminal {
 
   async follow(core) {
     this.core = core;
+    // Output can come just before the answer or together with it, both before the `await` goes
+    // on; it follows the scrollback, so it waits for it.
+    let held = "";
     core.on("terminal.output", (data) => {
-      if (data.terminal_id === this.id) this.text += data.data;
+      if (data.terminal_id !== this.id) return;
+      if (held === undefined) this.text += data.data;
+      else held += data.data;
     });
     const { scrollback } = await core.request("terminal.attach", { terminal_id: this.id });
-    this.text = scrollback;
+    this.text = scrollback + held;
+    held = undefined;
   }
 
   lines() {
