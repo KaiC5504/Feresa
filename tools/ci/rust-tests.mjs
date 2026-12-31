@@ -15,11 +15,12 @@ import { changedTests } from "./changed-tests.mjs";
 // tests that write databases wait on one disk, so their programs are spread over the shards.
 // Shards with the same claims share its tests out, each taking the `part` it names.
 // `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
+const CHATS = ["threads", "work_through", "works_in", "rewind", "device_files"].map((it) => `feresa-core:${it}`);
 const SHARDS = {
   window: { claims: ["feresa-shell:*"], threads: 8 },
   github: { claims: ["feresa-core:github", "feresa-core:phone", "feresa-core:finish", "feresa-core:skills"], fakeClaude: true, threads: 8 },
-  "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
-  "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },
+  "chats-1": { claims: CHATS, part: "1/2", fakeClaude: true, threads: 8 },
+  "chats-2": { claims: CHATS, part: "2/2", fakeClaude: true, threads: 8 },
   // `outside` starts Git all the time, which the window tests in `core` are too slow beside.
   terminals: { claims: ["feresa-core:terminals", "feresa-core:outside"], threads: 8 },
   server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point", "feresa-core:runs"], threads: 8 },

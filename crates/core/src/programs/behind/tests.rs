@@ -128,12 +128,14 @@ impl Program {
     }
 
     fn ask(&mut self, line: &str) -> HWND {
+        let asked = line;
         writeln!(self.lines, "{line}").unwrap();
         let line = self
             .said
             .by_ref()
             .map(Result::unwrap)
             .find_map(|line| line.strip_prefix("window: ").map(str::to_owned));
+        tracing::info!(program = self.child.id(), asked, "ANSWERED");
         window_of(&line.expect("the program ended"))
     }
 }
@@ -248,6 +250,26 @@ fn is_above(upper: HWND, lower: HWND) -> bool {
     below.any(|it| it == lower)
 }
 
+/// Beside the others, where `tap` reaches it.
+fn put_where_taps_come(window: HWND) {
+    let how = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: any number may be given.
+    unsafe {
+        SetWindowPos(window, ptr::null_mut(), 600, 100, 200, 200, how);
+        // A run before can have left the mouse where the tap comes, which then moves nothing.
+        assert!(SetCursorPos(50, 50) != 0);
+    }
+}
+
+fn tap() {
+    // SAFETY: these take numbers only.
+    unsafe {
+        assert!(SetCursorPos(700, 200) != 0);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+}
+
 /// The screen, for one test at a time; `None` when the test must not run here.
 fn screen(test: &str) -> Option<MutexGuard<'static, ()>> {
     static SCREEN: Mutex<()> = Mutex::new(());
@@ -258,7 +280,13 @@ fn screen(test: &str) -> Option<MutexGuard<'static, ()>> {
         writeln!(io::stderr(), "{said}").unwrap();
         return None;
     }
-    Some(SCREEN.lock().unwrap_or_else(PoisonError::into_inner))
+    let lock = SCREEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(io::stderr)
+        .try_init();
+    tracing::info!(test, "HAS THE SCREEN");
+    Some(lock)
 }
 
 #[test]
@@ -713,14 +741,7 @@ fn a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab() {
     let mut free = Program::start();
     let terminals_window = terminal.take_front();
     free.open_tab_in(terminals_window);
-    // Beside the others, where a tap reaches it.
-    let how = SWP_NOZORDER | SWP_NOACTIVATE;
-    // SAFETY: any number may be given.
-    unsafe {
-        SetWindowPos(terminals_window, ptr::null_mut(), 600, 100, 200, 200, how);
-        // A run before can have left the mouse where the tap comes, which then moves nothing.
-        assert!(SetCursorPos(50, 50) != 0);
-    }
+    put_where_taps_come(terminals_window);
     let mut owners = Program::start();
     let owners_window = owners.take_front();
     let mut chats = Program::start();
@@ -738,12 +759,7 @@ fn a_tap_on_the_owners_terminal_keeps_it_in_front_after_a_chats_new_tab() {
         shared().from_tabs > before && is_front(owners_window)
     });
 
-    // SAFETY: these take numbers only.
-    unsafe {
-        assert!(SetCursorPos(700, 200) != 0);
-        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-    }
+    tap();
     until_blocking("the tap to bring it up", || is_front(terminals_window));
     pause_blocking(
         Duration::from_millis(500),
@@ -761,13 +777,19 @@ fn a_chats_tab_in_the_window_the_owner_is_in_is_noticed() {
     let mut free = Program::start();
     let terminals_window = terminal.take_front();
     free.open_tab_in(terminals_window);
+    put_where_taps_come(terminals_window);
+    let mut owners = Program::start();
+    owners.take_front();
     let mut chats = Program::start();
     let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
     let before = shared().in_home;
     until_blocking("the tab to be noticed", || {
+        // A chat of a test beside this one can have a new console too. The window would be taken to
+        // have come up for that if it did so by itself, and only after UNCLEAR_FOR to be the owner's.
         if !is_front(terminals_window) {
-            terminal.take_front();
+            tap();
+            until_blocking("the tap to bring it up", || is_front(terminals_window));
         }
         chats.open_tab_in(terminals_window);
         pause_blocking(
