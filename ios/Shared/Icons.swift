@@ -8,7 +8,7 @@ nonisolated enum IconName: CaseIterable {
     case attach
     /// back in apps/desktop/src/ui/Icon.tsx
     case back
-    /// own drawing in tools/phone-icons.mjs
+    /// drawn in apps/desktop/src/drafts/BatchCard.tsx
     case batch
     /// branch in apps/desktop/src/chat/icons.tsx
     case branch
@@ -38,7 +38,7 @@ nonisolated enum IconName: CaseIterable {
     case down
     /// download in apps/desktop/src/ui/Icon.tsx
     case download
-    /// own drawing in tools/phone-icons.mjs
+    /// drawn in apps/desktop/src/drafts/icons.tsx
     case draft
     /// edit in apps/desktop/src/chat/icons.tsx
     case edit
@@ -76,7 +76,7 @@ nonisolated enum IconName: CaseIterable {
     case more
     /// phone in apps/desktop/src/ui/Icon.tsx
     case phone
-    /// own drawing in tools/phone-icons.mjs
+    /// own drawing in tools/phone-icons.mjs, on phone in apps/desktop/src/ui/Icon.tsx
     case phoneOff
     /// pick in apps/desktop/src/ui/Icon.tsx
     case pick
@@ -86,9 +86,9 @@ nonisolated enum IconName: CaseIterable {
     case plus
     /// pr in apps/desktop/src/github/icons.tsx
     case pull
-    /// own drawing in tools/phone-icons.mjs
+    /// drawn in apps/desktop/src/drafts/icons.tsx
     case pullFailed
-    /// own drawing in tools/phone-icons.mjs
+    /// own drawing in tools/phone-icons.mjs, on circle in apps/desktop/src/chat/icons.tsx
     case question
     /// reload in apps/desktop/src/ui/Icon.tsx
     case reload
