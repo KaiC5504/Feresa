@@ -10,6 +10,7 @@ import type { OpenFile } from "./openFiles";
 import { createDrawing, type Drawing } from "./previewDrawing";
 import { PreviewFind } from "./previewFind";
 import { pathFrom, placeNamed } from "./previewHtml";
+import { topOf } from "./previewPlace";
 import "./FilePreview.css";
 
 /** Each file's preview, which stays as it is while another tab or the file's text shows. */
@@ -65,8 +66,6 @@ function wordsFor(img: HTMLImageElement): ChildNode {
   return link;
 }
 
-const topOf = (element: Element | undefined) => element?.getBoundingClientRect().top ?? 0;
-
 /** A Markdown file as it reads, from the text in its editor. */
 export function FilePreview(props: {
   file: OpenFile;
@@ -119,6 +118,14 @@ export function FilePreview(props: {
     );
   }
 
+  // Before the text is drawn anew: the place is one in the text from before.
+  onMount(() => {
+    const was = file.readTo;
+    const block = was && (root.children[was.piece]?.children[was.block] ?? root.children[was.piece]);
+    if (block) box.scrollTop += topOf(block) - topOf(box) + was.above;
+    if (file.focusNext) box.focus({ preventScroll: true });
+    file.focusNext = false;
+  });
   createEffect(
     on(
       () => props.text,
@@ -138,13 +145,6 @@ export function FilePreview(props: {
       { defer: true },
     ),
   );
-  onMount(() => {
-    const was = file.readTo;
-    const block = was && (root.children[was.piece]?.children[was.block] ?? root.children[was.piece]);
-    if (block) box.scrollTop += topOf(block) - topOf(box) + was.above;
-    if (file.focusNext) box.focus({ preventScroll: true });
-    file.focusNext = false;
-  });
   const goTo = (name: string) => {
     if (name === "" || name === "top") box.scrollTop = 0;
     else placeNamed(root, name)?.scrollIntoView({ block: "start" });
