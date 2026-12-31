@@ -12,7 +12,7 @@ mod reader;
 mod servers;
 mod strangers;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
@@ -22,7 +22,7 @@ use feresa_protocol::SessionId;
 use crate::Core;
 use crate::commands::{Shell, split};
 use crate::made::{CLAUDES_OWN, Kind, list, present};
-use crate::outside;
+use crate::outside::{self, Prints};
 use crate::store::{made as store, projects, refused, sessions, work_through};
 use crate::worktrees::path_key;
 pub(crate) use code::{By, Code, Named, Runs, Taken, github_repo, pull_ref, repo_at};
@@ -115,8 +115,10 @@ struct Protected {
     wanted: RefCell<Vec<PathBuf>>,
     instead: Instead,
     merges: Merges,
-    /// The command prints what strangers wrote in another repository on GitHub.
-    reads_strangers: Cell<bool>,
+    /// What the command prints that people wrote on GitHub.
+    prints: RefCell<Vec<Prints>>,
+    /// Feresa cannot ask GitHub CLI the same.
+    changes_gh: bool,
     code: Code,
 }
 
@@ -227,27 +229,32 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
     let shell = Shell::of(&ask.tool);
     let cwd = ask.cwd.to_string_lossy().into_owned();
     let judged = async {
-        let protected = Protected::read(core, id).await?;
+        let protected = Protected {
+            changes_gh: strangers::changes_gh(&command),
+            ..Protected::read(core, id).await?
+        };
         let judged = tokio::task::spawn_blocking(move || {
             let refusal = judge(&command, shell, &cwd, &protected);
-            let reads = protected.reads_strangers.get();
+            let prints = protected.prints.into_inner();
             let takes = (protected.instead.repo, protected.code);
             (
                 refusal,
                 protected.wanted.into_inner(),
                 protected.merges,
-                reads,
+                prints,
                 takes,
             )
         });
         anyhow::Ok(judged.await?)
     };
     match judged.await {
-        Ok((None, _, merges, reads, (repo, code))) => {
-            if reads {
-                outside::was_read(core, id).await;
-            }
-            match outside::takes(core, id, repo.as_deref(), code, ask).await {
+        Ok((None, _, merges, prints, (repo, code))) => {
+            // Side by side, as Claude Code does not wait long.
+            let (_, taken) = tokio::join!(
+                outside::prints(core, id, prints, ask),
+                outside::takes(core, id, repo.as_deref(), code, ask)
+            );
+            match taken {
                 Ok(None) => merge::held(core, id, merges).await,
                 Ok(refusal) => refusal,
                 Err(err) => {

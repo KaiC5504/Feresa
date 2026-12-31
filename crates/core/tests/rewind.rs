@@ -577,10 +577,12 @@ async fn a_fork_goes_on_from_the_reply_beside_the_chat_or_in_its_own_worktree() 
     );
 
     let db = rusqlite::Connection::open(lab.dir.path().join("feresa.db")).unwrap();
-    outside::has_read(&db, &chat.session.id).unwrap();
+    let strangers = ["issue #5 in o/app, by Mika".to_owned()];
+    outside::has_read(&db, &chat.session.id, &strangers).unwrap();
     let apart = chat.fork(&reply, true).await;
     assert_ne!(apart.session_id, chat.session.id);
-    assert!(outside::is_reader(&db, &apart.session_id).unwrap());
+    let known = outside::was_read(&db, &apart.session_id).unwrap();
+    assert_eq!(known.as_deref(), Some(&strangers[..]));
     drop(db);
     assert_eq!(said(&chat.shown(&apart.id).await), [first, reply]);
     let params = SessionListParams { project_id: None };

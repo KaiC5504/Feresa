@@ -74,16 +74,32 @@ pub fn keep_opinion(
     )
 }
 
-/// The session's agents were given a text of somebody else's.
-pub fn has_read(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
-    let sql = "INSERT OR IGNORE INTO outside_readers (session_id)
-               SELECT id FROM sessions WHERE id = ?1";
-    exec(db, sql, [&id.0])
+/// More of what one session read is not kept, as a card cannot name it all.
+const MOST_READ: usize = 20;
+
+/// The session's agents were given texts of somebody else's: `what` names each for the owner.
+pub fn has_read(db: &Connection, id: &SessionId, what: &[String]) -> anyhow::Result<()> {
+    let mut all = was_read(db, id)?.unwrap_or_default();
+    for one in what {
+        if !all.contains(one) && all.len() < MOST_READ {
+            all.push(one.clone());
+        }
+    }
+    let all = (!all.is_empty()).then(|| all.join("\n"));
+    let sql = "INSERT INTO outside_readers (session_id, what)
+               SELECT id, ?2 FROM sessions WHERE id = ?1
+               ON CONFLICT (session_id) DO UPDATE SET what = excluded.what";
+    exec(db, sql, params![id.0, all])
 }
 
-pub fn is_reader(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
-    let sql = "SELECT 1 FROM outside_readers WHERE session_id = ?1";
-    Ok(!rows(db, sql, [&id.0], |_| Ok(()))?.is_empty())
+/// What the session's agents read of somebody else's: `None` for nothing, and an empty list when
+/// it was not kept what.
+pub fn was_read(db: &Connection, id: &SessionId) -> anyhow::Result<Option<Vec<String>>> {
+    let sql = "SELECT what FROM outside_readers WHERE session_id = ?1";
+    let found = rows(db, sql, [&id.0], |row| row.get::<_, Option<String>>(0))?;
+    let lines = |what: String| what.lines().map(str::to_owned).collect();
+    let found = found.into_iter().next();
+    Ok(found.map(|what| what.map(lines).unwrap_or_default()))
 }
 
 /// The code of somebody else's pull request, or of a fork by its address, in a session.
@@ -105,9 +121,25 @@ pub struct Pull {
     pub allowed: bool,
 }
 
+impl Pull {
+    /// In words for the owner.
+    pub fn code_named(&self) -> String {
+        let by = match self.author.as_str() {
+            "" => "somebody Feresa could not look up",
+            author => author,
+        };
+        match (self.number, self.repo.as_str()) {
+            (0, "") => format!("code by {by}"),
+            (0, repo) => format!("code in {repo}, by {by}"),
+            (number, "") => format!("the code of pull request #{number}, by {by}"),
+            (number, repo) => format!("the code of pull request #{number} in {repo}, by {by}"),
+        }
+    }
+}
+
 /// Keeps that the session has the code, which counts as a text read too.
 pub fn take_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
-    has_read(db, id)?;
+    has_read(db, id, &[pull.code_named()])?;
     let files = pull.files.as_ref().map(serde_json::to_string).transpose()?;
     let sql = "INSERT INTO outside_code
                    (session_id, repo, number, author, head, files, here, allowed, came_at)
@@ -189,7 +221,7 @@ pub struct Printed {
 
 /// Keeps what was printed, which counts as a text read too.
 pub fn print_code(db: &Connection, id: &SessionId, printed: &Printed) -> anyhow::Result<()> {
-    has_read(db, id)?;
+    has_read(db, id, &[printed.pull.code_named()])?;
     let sql = "INSERT OR REPLACE INTO outside_printed (session_id, repo, number, json)
                SELECT id, ?2, ?3, ?4 FROM sessions WHERE id = ?1";
     let Pull { repo, number, .. } = &printed.pull;

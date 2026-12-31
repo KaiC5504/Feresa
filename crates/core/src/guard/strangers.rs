@@ -1,34 +1,108 @@
 //! Commands that would give an agent what strangers wrote on GitHub. In the project's repository
 //! `read_issue` gives it without what the owner has not allowed; elsewhere the command runs, and the
-//! session's risky ones wait for the owner from then on.
+//! session's risky ones wait for the owner from then on, unless GitHub says it is all the owner's.
 
 use super::instead::{field, full_name, given, method, subcommand};
 use super::reader::{Reader, UNKNOWN};
-use crate::commands::Word;
-use crate::outside::{self, Page};
+use crate::commands::{Shell, Word};
+use crate::outside::{self, Listed, Page, Prints};
 
 /// What `--json` gives of an issue or a pull request that holds texts of others.
 const TEXTS: [&str; 4] = ["body", "comments", "reviews", "latestreviews"];
 
+/// How often a loop may ask GitHub, each time with a look-up of its own.
+const MOST_TIMES: usize = 8;
+/// What GitHub CLI takes a value for, in a list or a search, that says which items it answers with.
+const PICKS: [&str; 41] = [
+    "-R",
+    "--repo",
+    "-s",
+    "--state",
+    "-l",
+    "--label",
+    "-L",
+    "--limit",
+    "-A",
+    "--author",
+    "-a",
+    "--assignee",
+    "-S",
+    "--search",
+    "-m",
+    "--milestone",
+    "--mention",
+    "-H",
+    "--head",
+    "-B",
+    "--base",
+    "--app",
+    "--owner",
+    "--match",
+    "--sort",
+    "--order",
+    "--created",
+    "--updated",
+    "--closed",
+    "--merged-at",
+    "--involves",
+    "--mentions",
+    "--commenter",
+    "--comments",
+    "--language",
+    "--visibility",
+    "--reactions",
+    "--interactions",
+    "--checks",
+    "--review",
+    "--reviewed-by",
+];
+/// The same without a value.
+const PICKS_ALONE: [&str; 9] = [
+    "-d",
+    "--draft",
+    "--archived",
+    "--locked",
+    "--merged",
+    "--include-prs",
+    "--no-assignee",
+    "--no-label",
+    "--no-milestone",
+];
+/// What only says how the answer is shown.
+const SHOWS: [&str; 5] = ["--json", "-q", "--jq", "-t", "--template"];
+
 impl Reader<'_> {
-    /// A stranger's text is what the command is about to print, of this repository or, when
-    /// `named` tells of none, of a repository the text does not tell.
-    fn strangers(&self, named: Option<&str>) -> Option<String> {
+    /// `named` is the repository the command tells, if any.
+    fn is_own(&self, named: Option<&str>) -> bool {
         let own = self.protected.instead.repo.as_deref();
-        let is_own = own.is_some_and(|own| {
+        own.is_some_and(|own| {
             named.is_none_or(|named| {
                 named.contains([UNKNOWN, '{', ':', '$']) || named.eq_ignore_ascii_case(own)
             })
-        });
-        if is_own {
+        })
+    }
+
+    /// People's texts are what the command is about to print, of this repository or, when `named`
+    /// tells of none, of a repository the text does not tell.
+    fn strangers(&self, named: Option<&str>) -> Option<String> {
+        if self.is_own(named) {
             return Some(outside::READ_ISSUE.into());
         }
-        self.protected.reads_strangers.set(true);
+        self.prints(Prints::Unknown(outside::texts_in_repo(
+            named.unwrap_or_default(),
+        )));
         None
     }
 
-    /// `texts` are what comes after `gh`.
-    pub(super) fn gh_reads(&self, texts: &[&str]) -> Option<String> {
+    fn prints(&self, it: Prints) {
+        let mut prints = self.protected.prints.borrow_mut();
+        if !prints.contains(&it) {
+            prints.push(it);
+        }
+    }
+
+    /// `words` are what comes after `gh`, and `texts` their values.
+    pub(super) fn gh_reads(&self, words: &[Word], texts: &[&str]) -> Option<String> {
         let (first, rest) = texts.split_first()?;
         let named = given(rest, "-R", "--repo").map(full_name);
         match *first {
@@ -38,27 +112,119 @@ impl Reader<'_> {
                     return None;
                 }
                 let fields = json_fields(rest);
-                let gives_texts = match fields.is_empty() {
+                let whole = match fields.is_empty() {
                     true => subcommand == "view",
-                    false => asks_for(&fields, &TEXTS),
+                    false => asks_for(&fields, &["body"]),
                 };
-                // A title alone is too useful to agents to refuse, but it is a stranger's text too.
-                if fields.is_empty() || asks_for(&fields, &["title"]) {
-                    self.protected.reads_strangers.set(true);
-                }
+                let is_view = subcommand == "view";
+                let comments = asks_for(&fields, &TEXTS[1..])
+                    || (is_view && rest.iter().any(|word| matches!(*word, "-c" | "--comments")));
                 // An address names the repository too.
                 let page = rest.iter().find_map(|word| outside::github_page(word));
                 let named = page.map(|page| page.repo).or(named);
-                gives_texts.then(|| self.strangers(named.as_deref()))?
+                if (whole || comments) && self.is_own(named.as_deref()) {
+                    return Some(outside::READ_ISSUE.into());
+                }
+                // A title alone is too useful to agents to refuse, but somebody wrote it too.
+                if whole || comments || fields.is_empty() || asks_for(&fields, &["title"]) {
+                    let kind = if *first == "issue" {
+                        "issue"
+                    } else {
+                        "pull request"
+                    };
+                    let what = match (is_view, named.as_deref()) {
+                        (false, None) => format!("a list of {kind}s"),
+                        (false, Some(repo)) => format!("a list of {kind}s in {repo}"),
+                        (true, repo) => {
+                            let number = rest.iter().find_map(|word| number_in(word));
+                            let one = match number {
+                                Some(number) => format!("{kind} #{number}"),
+                                None if *first == "issue" => "an issue".to_owned(),
+                                None => "a pull request".to_owned(),
+                            };
+                            repo.map_or(one.clone(), |repo| format!("{one} in {repo}"))
+                        }
+                    };
+                    let what = match what.contains([UNKNOWN, '$']) {
+                        true => outside::texts_in_repo(""),
+                        false => what,
+                    };
+                    self.prints_items(words, texts, what, whole, comments);
+                }
+                None
             }
             "search" if matches!(subcommand(rest)?, "issues" | "prs") => {
-                self.protected.reads_strangers.set(true);
-                let gives_texts = asks_for(&json_fields(rest), &TEXTS);
-                (gives_texts && self.is_own_search(rest)).then(|| outside::READ_ISSUE.into())
+                let fields = json_fields(rest);
+                let gives_texts = asks_for(&fields, &TEXTS);
+                if gives_texts && self.is_own_search(rest) {
+                    return Some(outside::READ_ISSUE.into());
+                }
+                let what = "a search of GitHub".to_owned();
+                self.prints_items(words, texts, what, gives_texts, false);
+                None
             }
             "api" => self.api_reads(rest),
             _ => None,
         }
+    }
+
+    /// Has whoever wrote the items looked up, where the text tells which they are. Who wrote the
+    /// comments is not looked up.
+    fn prints_items(
+        &self,
+        words: &[Word],
+        texts: &[&str],
+        what: String,
+        whole: bool,
+        comments: bool,
+    ) {
+        let can_ask = !comments && !self.protected.changes_gh;
+        let asked = can_ask.then(|| self.each_time(words, texts)).flatten();
+        let listed = asked.and_then(|asked| {
+            let each = asked.iter().map(|texts| {
+                let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+                let (args, names_repo) = asking_ids(&texts, self.shell)?;
+                let folder = match names_repo {
+                    true => None,
+                    false => Some(self.path_of(self.cwd())?),
+                };
+                let what = what.clone();
+                Some(Prints::Listed(Listed {
+                    args,
+                    folder,
+                    what,
+                    whole,
+                }))
+            });
+            each.collect::<Option<Vec<Prints>>>()
+        });
+        let listed = listed.unwrap_or_else(|| vec![Prints::Unknown(what)]);
+        listed.into_iter().for_each(|it| self.prints(it));
+    }
+
+    /// What the words are each time a loop over one variable runs them; `None` when the text does
+    /// not tell.
+    fn each_time(&self, words: &[Word], texts: &[&str]) -> Option<Vec<Vec<String>>> {
+        let values: Vec<_> = words.iter().map(|word| self.filled(word, &[])).collect();
+        if values.iter().flatten().any(|value| value.contains(UNKNOWN)) {
+            return None;
+        }
+        let mut varying = values.iter().filter(|values| values.len() != 1);
+        let Some(times) = varying.next().map(Vec::len) else {
+            return Some(vec![texts.iter().copied().map(str::to_owned).collect()]);
+        };
+        let is_plain = self.shell == Shell::Bash && (2..=MOST_TIMES).contains(&times);
+        if !is_plain || varying.next().is_some() {
+            return None;
+        }
+        let nth = |at: usize| {
+            let words = values.iter().map(move |values| match values.as_slice() {
+                [value] => value.clone(),
+                values => values[at].clone(),
+            });
+            words.collect()
+        };
+        Some((0..times).map(nth).collect())
     }
 
     fn api_reads(&self, words: &[&str]) -> Option<String> {
@@ -70,7 +236,7 @@ impl Reader<'_> {
             let query = words.join(" ");
             let query = query.to_lowercase();
             if query.contains("query=@") || words.iter().any(|word| word.starts_with("--input")) {
-                self.protected.reads_strangers.set(true);
+                self.prints(Prints::Unknown(outside::texts_in_repo("")));
                 return None;
             }
             let asks = query.contains("body") || query.contains("comments");
@@ -139,6 +305,72 @@ impl Reader<'_> {
     }
 }
 
+fn number_in(word: &str) -> Option<u32> {
+    let path = word.split(['?', '#']).next()?;
+    path.trim_end_matches('/').rsplit('/').next()?.parse().ok()
+}
+
+/// What makes GitHub CLI answer with the ids of the same items, and whether that names their
+/// repository. `None` when the words may mean something else.
+fn asking_ids(texts: &[&str], shell: Shell) -> Option<(Vec<String>, bool)> {
+    let (first, rest) = texts.split_first()?;
+    let (mut picks, mut named) = (Vec::new(), Vec::new());
+    let mut names_repo = *first == "search";
+    let mut words = rest.iter().copied().peekable();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            named.extend(words.by_ref());
+            break;
+        }
+        if !word.starts_with('-') {
+            named.push(word);
+            continue;
+        }
+        let (name, joined) = match word.starts_with("--") {
+            true => word
+                .split_once('=')
+                .map_or((word, None), |(name, value)| (name, Some(value))),
+            false => (word.get(..2)?, word.get(2..).filter(|it| !it.is_empty())),
+        };
+        if PICKS_ALONE.contains(&name) {
+            picks.push(word.to_owned());
+            continue;
+        }
+        let shows = SHOWS.contains(&name);
+        if !shows && !PICKS.contains(&name) {
+            return None;
+        }
+        let value = match joined {
+            Some(value) => value,
+            None => words.next()?,
+        };
+        if shows {
+            // PowerShell's words come split at their commas.
+            let split = shell == Shell::PowerShell && name == "--json";
+            while split && words.next_if(|word| !word.starts_with('-')).is_some() {}
+            continue;
+        }
+        names_repo |= matches!(name, "-R" | "--repo");
+        picks.extend([name.to_owned(), value.to_owned()]);
+    }
+    let (subcommand, named) = named.split_first()?;
+    let is_plain = match (*first, *subcommand) {
+        (_, "list" | "ls") => named.is_empty(),
+        ("pr", "view") => named.len() <= 1,
+        ("issue", "view") => named.len() == 1,
+        ("search", _) => shell != Shell::PowerShell,
+        _ => false,
+    };
+    names_repo |= named
+        .iter()
+        .any(|word| outside::github_page(word).is_some());
+    let start = [first, subcommand, "--json", "id"].map(str::to_owned);
+    let end = named.iter().map(|word| (*word).to_owned());
+    let args = start.into_iter().chain(picks);
+    let args = args.chain(["--".to_owned()]).chain(end);
+    is_plain.then(|| (args.collect(), names_repo))
+}
+
 fn json_fields(words: &[&str]) -> Vec<String> {
     let fields = given(words, "--json", "--json").unwrap_or_default();
     // PowerShell's words come split at their commas.
@@ -205,6 +437,30 @@ fn names_fields(filter: &str) -> bool {
             && last_name != "items")
 }
 
+/// Whether the command may have GitHub CLI answer for another account or repository than Feresa's
+/// own look does.
+pub(super) fn changes_gh(command: &str) -> bool {
+    let command = command.to_lowercase();
+    let signs = [
+        "gh_repo",
+        "gh_host",
+        "gh_token",
+        "github_token",
+        "gh_enterprise_token",
+        "gh_config_dir",
+        "gh_force_tty",
+        "set-default",
+        "auth switch",
+        "auth login",
+        "alias set",
+        "remote add",
+        "remote set-url",
+        "remote rename",
+        "gh-resolved",
+    ];
+    signs.iter().any(|sign| command.contains(sign))
+}
+
 /// The repository of a path of the API that gives texts of others.
 fn api_path(word: &str) -> Option<String> {
     if let Some(Page { repo }) = outside::github_page(word) {
@@ -229,7 +485,7 @@ fn api_path(word: &str) -> Option<String> {
 mod tests {
     use super::super::{Instead, Protected, judge};
     use crate::commands::Shell;
-    use crate::outside::READ_ISSUE;
+    use crate::outside::{Prints, READ_ISSUE};
 
     /// What Feresa says to the command, and whether it reads what strangers wrote elsewhere.
     fn read(command: &str, shell: Shell) -> (Option<String>, bool) {
@@ -241,7 +497,8 @@ mod tests {
             ..Protected::default()
         };
         let said = judge(command, shell, r"Q:\Repos\app", &protected);
-        (said, protected.reads_strangers.get())
+        let prints = !protected.prints.borrow().is_empty();
+        (said, prints)
     }
 
     #[test]
@@ -310,6 +567,131 @@ mod tests {
         ] {
             assert_eq!(read(command, Shell::Bash), (None, true), "{command}");
         }
+    }
+
+    fn asked(command: &str, shell: Shell) -> Vec<Prints> {
+        let protected = Protected {
+            instead: Instead {
+                browser: false,
+                repo: Some("Owner/App".into()),
+            },
+            changes_gh: super::changes_gh(command),
+            ..Protected::default()
+        };
+        assert_eq!(judge(command, shell, r"Q:\Repos\app", &protected), None);
+        protected.prints.into_inner()
+    }
+
+    #[test]
+    fn who_wrote_a_list_is_looked_up_with_the_same_question() {
+        let here = Some("q:/repos/app");
+        for (command, shell, args, folder) in [
+            (
+                "gh issue list",
+                Shell::Bash,
+                "issue list --json id --",
+                here,
+            ),
+            (
+                "gh issue list -L50 --state=all --label 'a b' --json number,title --jq '.[].title' | head",
+                Shell::Bash,
+                "issue list --json id -L 50 --state all --label a b --",
+                here,
+            ),
+            (
+                "gh pr list --json number,title,url --state open --draft",
+                Shell::PowerShell,
+                "pr list --json id --state open --draft --",
+                here,
+            ),
+            (
+                "R=owner/app; gh pr ls -R $R -S 'is:open x'",
+                Shell::Bash,
+                "pr ls --json id -R owner/app -S is:open x --",
+                None,
+            ),
+            (
+                "cd ../other && gh pr view --json title,state",
+                Shell::Bash,
+                "pr view --json id --",
+                Some("q:/repos/other"),
+            ),
+            (
+                "gh pr view 7 --json title",
+                Shell::Bash,
+                "pr view --json id -- 7",
+                here,
+            ),
+            (
+                "gh issue view https://github.com/other/thing/issues/5",
+                Shell::Bash,
+                "issue view --json id -- https://github.com/other/thing/issues/5",
+                None,
+            ),
+            (
+                "gh search issues --repo other/thing crash --json title -- -label:bug",
+                Shell::Bash,
+                "search issues --json id --repo other/thing -- crash -label:bug",
+                None,
+            ),
+        ] {
+            let prints = asked(command, shell);
+            let [Prints::Listed(it)] = &prints[..] else {
+                panic!("{command}: {prints:?}");
+            };
+            assert_eq!(it.args.join(" "), args, "{command}");
+            assert_eq!(it.folder.as_deref(), folder, "{command}");
+            assert_eq!(it.whole, command.starts_with("gh issue view"), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_short_loop_is_looked_up_each_time() {
+        let prints = asked(
+            "for n in 5 7; do gh pr view $n --json title; done",
+            Shell::Bash,
+        );
+        let args = prints.iter().map(|it| match it {
+            Prints::Listed(it) => it.args.join(" "),
+            Prints::Unknown(what) => panic!("{what}"),
+        });
+        let args: Vec<String> = args.collect();
+        assert_eq!(args, ["pr view --json id -- 5", "pr view --json id -- 7"]);
+    }
+
+    #[test]
+    fn what_cannot_be_looked_up_counts_as_a_strangers() {
+        for command in [
+            "gh issue view 5 -R other/thing --comments",
+            "gh pr view 5 -R other/thing --json title,reviews",
+            "gh pr status",
+            "gh issue list --search \"$(cat q.txt)\"",
+            "gh issue list $OPTIONS",
+            "for q in a b c d e f g h i; do gh search issues $q; done",
+            "for q in a b; do for r in o/a o/b; do gh search issues $q -R $r; done; done",
+            "for q in $(cat q.txt); do gh search issues $q; done",
+            "gh issue list --some-new-option x",
+            "gh issue list -R",
+            "GH_REPO=other/thing gh issue list",
+            "export GH_HOST=example.invalid; gh pr list",
+            "gh repo set-default other/thing && gh issue list",
+            "git remote add upstream https://github.com/other/thing && gh issue list",
+            "cd \"$(mktemp -d)\" && gh issue list",
+        ] {
+            let prints = asked(command, Shell::Bash);
+            assert!(
+                matches!(&prints[..], [Prints::Unknown(_)]),
+                "{command}: {prints:?}"
+            );
+        }
+        let named = |command| match &asked(command, Shell::Bash)[..] {
+            [Prints::Unknown(what)] => what.clone(),
+            prints => panic!("{prints:?}"),
+        };
+        let what = named("gh issue view 5 -R other/thing --comments");
+        assert_eq!(what, "issue #5 in other/thing");
+        let what = named("gh api repos/other/thing/issues/5");
+        assert_eq!(what, "what people wrote in other/thing");
     }
 
     #[test]

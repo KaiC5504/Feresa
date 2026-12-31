@@ -12,6 +12,7 @@ mod remembered;
 mod timeline;
 mod writes;
 
+use std::path::Path;
 use std::time::Duration;
 
 use feresa_protocol::FileChange;
@@ -31,6 +32,7 @@ pub use self::links::link_session_pull;
 pub(crate) use self::links::{
     PullLookups, link_listed_pulls, link_session_pull_or_log, session_pull_now,
 };
+pub(crate) use self::parse::Written;
 pub(crate) use self::parse::closed_words;
 use self::remembered::Key;
 use self::timeline::with_newest;
@@ -597,6 +599,59 @@ pub(crate) async fn pull_of_branch(core: &Core, repo: &GithubRepo, branch: &str)
         .ok()?;
     let said: Value = serde_json::from_slice(&said).ok()?;
     u32::try_from(said["number"].as_u64()?).ok()
+}
+
+/// As many as GitHub looks up at once.
+pub(crate) const IDS_AT_ONCE: usize = 100;
+
+/// The ids of the issues and pull requests that these arguments have GitHub CLI answer with.
+pub(crate) async fn listed_ids(
+    core: &Core,
+    folder: Option<&Path>,
+    args: Vec<String>,
+) -> Result<Vec<String>, RpcError> {
+    let output = match folder {
+        Some(folder) => core.config.gh.run_in(folder, args).await,
+        None => core.config.gh.run(args, None).await,
+    };
+    let output = output.map_err(|err| github_unavailable(err.to_string()))?;
+    if output.status != 0 {
+        // The command it is asked for says so too, and nothing else.
+        return match output
+            .stderr
+            .starts_with(b"no pull requests found for branch")
+        {
+            true => Ok(Vec::new()),
+            false => Err(failed(&output)),
+        };
+    }
+    let said: Value =
+        serde_json::from_slice(&output.stdout).map_err(|err| unreadable(err.into()))?;
+    let items = match &said {
+        Value::Array(items) => items.as_slice(),
+        one => std::slice::from_ref(one),
+    };
+    let is_id = |id: &&str| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-_=+/".contains(c);
+        !id.is_empty() && id.chars().all(plain)
+    };
+    let ids = items.iter().map(|it| it["id"].as_str().filter(is_id));
+    let ids: Option<Vec<String>> = ids.map(|id| id.map(str::to_owned)).collect();
+    ids.ok_or_else(|| unavailable("GitHub gave an item without its id."))
+}
+
+/// Who wrote each item. One that GitHub does not tell of fails them all.
+pub(crate) async fn written(
+    core: &Core,
+    ids: &[String],
+    whole: bool,
+) -> Result<Vec<Written>, RpcError> {
+    let data = gql(core, &queries::written(ids, whole), json!({})).await?;
+    let found = parse::written(data).map_err(unreadable)?;
+    match found.len() == ids.len() {
+        true => Ok(found),
+        false => Err(unavailable("GitHub left out some of the items.")),
+    }
 }
 
 /// A push to a branch, or another way it got to a commit.

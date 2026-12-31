@@ -43,6 +43,9 @@ pub struct Records {
     /// Its agents have read what a stranger wrote on GitHub.
     #[serde(default)]
     pub read_outside: bool,
+    /// What that was, for the owner.
+    #[serde(default)]
+    pub outside_read: Vec<String>,
     /// The code of others' pull requests in it.
     #[serde(default)]
     pub outside_code: Vec<outside::Pull>,
@@ -124,13 +127,15 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
             host: terminal.host,
         })
         .collect();
+    let read = outside::was_read(db, id)?;
     Ok(Records {
         branch_reused: sessions::reuses_branch(db, id)?,
         base: None,
         threads,
         terminals,
         drafts,
-        read_outside: outside::is_reader(db, id)?,
+        read_outside: read.is_some(),
+        outside_read: read.unwrap_or_default(),
         outside_code: outside::code_of(db, id)?,
         outside_commits: outside::commits_in(db, id)?,
         outside_printed: outside::printed(db, id)?,
@@ -250,7 +255,7 @@ pub fn write(
         epoch,
     )?;
     if records.read_outside {
-        outside::has_read(tx, &sent.id)?;
+        outside::has_read(tx, &sent.id, &records.outside_read)?;
     }
     for pull in &records.outside_code {
         outside::take_code(tx, &sent.id, pull)?;

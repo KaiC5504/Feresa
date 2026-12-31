@@ -73,6 +73,19 @@ pub(super) const PULL_SIZE: &str = include_str!("queries/pull_size.graphql");
 
 pub(super) const HEAD: &str = include_str!("queries/head.graphql");
 
+/// Who wrote the items with these ids, of any repository.
+pub(super) fn written(ids: &[String], whole: bool) -> String {
+    let ids: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+    let body = if whole { "body" } else { "" };
+    let fields = format!(
+        "number title {body} author {{ login __typename }} viewerDidAuthor repository {{ nameWithOwner }}"
+    );
+    format!(
+        "query Written {{ nodes(ids: [{}]) {{ __typename ... on Issue {{ {fields} }} ... on PullRequest {{ {fields} }} }} }}",
+        ids.join(", ")
+    )
+}
+
 pub(super) const MERGED: &str = include_str!("queries/merged.graphql");
 
 pub(super) const PREVIEW: &str = include_str!("queries/preview.graphql");

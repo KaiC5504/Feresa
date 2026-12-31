@@ -114,7 +114,7 @@ impl Reader<'_> {
         if opens {
             return self.protected.instead.browser.then(|| GH_PAGE.into());
         }
-        if let Some(refusal) = self.gh_reads(&texts) {
+        if let Some(refusal) = self.gh_reads(words, &texts) {
             return Some(refusal);
         }
         let repo = self.protected.instead.repo.as_deref()?.to_lowercase();

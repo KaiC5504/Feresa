@@ -376,6 +376,40 @@ fn by_others(node: Node) -> Option<OutsideState> {
     }
 }
 
+/// The title of an item, and its description where that was asked for.
+#[derive(Debug, Clone)]
+pub(crate) struct Written {
+    pub kind: GithubKind,
+    pub number: u32,
+    /// `owner/repo`.
+    pub repo: String,
+    pub author: String,
+    pub text: String,
+    /// `None` for the signed-in account.
+    pub by: Option<OutsideState>,
+}
+
+pub(super) fn written(data: Value) -> Result<Vec<Written>> {
+    let nodes = data["nodes"].as_array().context(ODD)?;
+    let read = nodes.iter().map(Node).map(|node| {
+        let kind = match node.get("__typename")? {
+            "Issue" => GithubKind::Issue,
+            "PullRequest" => GithubKind::Pull,
+            _ => anyhow::bail!("{ODD}, in `nodes`"),
+        };
+        let (title, body): (&str, String) = (node.get("title")?, node.asked("body")?);
+        Ok(Written {
+            kind,
+            number: node.get("number")?,
+            repo: node.needed("repository")?.get("nameWithOwner")?,
+            author: person(node.get("author")?).0,
+            text: format!("{title}\n\n{body}"),
+            by: by_others(node),
+        })
+    });
+    read.collect()
+}
+
 /// What others wrote of an item in a list.
 fn row_texts(node: Node) -> Result<Option<RowTexts>> {
     let kind = match node.get("__typename")? {

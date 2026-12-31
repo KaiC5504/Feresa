@@ -1036,6 +1036,8 @@ async fn records_round_trip() {
     assert_eq!(marked.outside_code, [code]);
     assert_eq!(marked.outside_commits, commits);
     (sent.read_outside, sent.outside_code) = (marked.read_outside, marked.outside_code);
+    assert!(!marked.outside_read.is_empty());
+    sent.outside_read = marked.outside_read;
     sent.outside_commits = marked.outside_commits;
     sent.outside_printed = marked.outside_printed;
     assert_eq!(sent.threads.len(), 2);
@@ -1085,6 +1087,7 @@ async fn records_round_trip() {
     assert_eq!(there.threads, sent.threads);
     assert_eq!(there.terminals, sent.terminals);
     assert!(there.read_outside, "it read a stranger's text before");
+    assert_eq!(there.outside_read, sent.outside_read);
     assert_eq!(there.outside_code, sent.outside_code);
     assert_eq!(there.outside_commits, commits);
     assert_eq!(there.outside_printed, [printed]);

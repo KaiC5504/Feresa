@@ -376,6 +376,10 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE thread_state ADD COLUMN in_background INTEGER NOT NULL DEFAULT 0;
     ",
+    // 28: what a session read of others' texts, a line for each, null when it was marked before
+    "
+    ALTER TABLE outside_readers ADD COLUMN what TEXT;
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -461,7 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25] {
+        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27] {
             moves_up_from(schema).await;
         }
     }

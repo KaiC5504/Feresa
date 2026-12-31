@@ -312,17 +312,22 @@ impl Reader<'_> {
     fn elsewhere(&self, folder: &str) -> Option<String> {
         match self.place(folder) {
             Place::At(at) if self.protected.own().any(|own| at.starts_with(&own)) => None,
-            Place::At(at) => {
-                let path = at.join("/");
-                Some(if path.contains(':') {
-                    path
-                } else {
-                    format!("/{path}")
-                })
-            }
-            // Its repository cannot be looked up.
-            Place::Somewhere(_) | Place::InTmp(_) => Some(String::new()),
+            // Without a path its repository cannot be looked up.
+            _ => Some(self.path_of(folder).unwrap_or_default()),
         }
+    }
+
+    /// Where a folder is, as far as the text tells.
+    pub(super) fn path_of(&self, folder: &str) -> Option<String> {
+        let Place::At(at) = self.place(folder) else {
+            return None;
+        };
+        let path = at.join("/");
+        Some(if path.contains(':') {
+            path
+        } else {
+            format!("/{path}")
+        })
     }
 
     fn takes(&self, folder: &str, mut taken: Taken) {

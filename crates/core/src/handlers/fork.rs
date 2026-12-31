@@ -191,8 +191,8 @@ async fn make(
                 let id = SessionId(new_id());
                 let made = sessions::create_as(db, id, &project, Some(title.clone()), place)?;
                 let made = made.ok_or_else(|| refuse(no_such_project()))?;
-                if outside::is_reader(db, &beside)? {
-                    outside::has_read(db, &made.id)?;
+                if let Some(read) = outside::was_read(db, &beside)? {
+                    outside::has_read(db, &made.id, &read)?;
                 }
                 for pull in outside::code_of(db, &beside)? {
                     outside::take_code(db, &made.id, &pull)?;

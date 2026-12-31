@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
@@ -53,6 +53,13 @@ pub trait GhRunner: Send + Sync {
         args: Vec<String>,
         stdin: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<GhOutput, GhError>>;
+
+    /// In a folder, whose repository `gh` takes when the arguments name none.
+    fn run_in(
+        &self,
+        folder: &Path,
+        args: Vec<String>,
+    ) -> BoxFuture<'static, Result<GhOutput, GhError>>;
 }
 
 /// The `gh` named by `FERESA_GH_EXE`, or the one on PATH.
@@ -87,7 +94,29 @@ impl GhRunner for SystemGh {
         args: Vec<String>,
         stdin: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<GhOutput, GhError>> {
+        self.start(None, args, stdin)
+    }
+
+    fn run_in(
+        &self,
+        folder: &Path,
+        args: Vec<String>,
+    ) -> BoxFuture<'static, Result<GhOutput, GhError>> {
+        self.start(Some(folder), args, None)
+    }
+}
+
+impl SystemGh {
+    fn start(
+        &self,
+        folder: Option<&Path>,
+        args: Vec<String>,
+        stdin: Option<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<GhOutput, GhError>> {
         let mut gh = tokio::process::Command::new(&self.program);
+        if let Some(folder) = folder {
+            gh.current_dir(folder);
+        }
         gh.args(&args)
             // Nobody is there to answer a prompt or read a notice about a newer gh.
             .env("GH_PROMPT_DISABLED", "1")
@@ -251,5 +280,9 @@ impl GhRunner for FakeGh {
                 stderr: format!("FakeGh has no reply for: gh {line}").into_bytes(),
             }))),
         }
+    }
+
+    fn run_in(&self, _: &Path, args: Vec<String>) -> BoxFuture<'static, Result<GhOutput, GhError>> {
+        self.run(args, None)
     }
 }

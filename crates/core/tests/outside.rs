@@ -523,11 +523,121 @@ async fn a_risky_command_waits_for_the_owner_once_a_strangers_text_was_read() {
     );
     desk.allow("C_1", OutsideChoice::Text).await;
     read(&mut tools).await;
-    assert!(is_held(&mut agent, RISKY).await);
+    let why = held(&mut agent, RISKY).await.unwrap();
+    assert!(
+        why.contains("a comment by Mika on issue #5 in o/app."),
+        "{why}"
+    );
     for command in ["cargo test", "git status", "npm ci"] {
         assert!(!is_held(&mut agent, command).await, "{command}");
     }
     assert!(!is_held(&mut other, RISKY).await, "another session's");
+    desk.lab.stop().await;
+}
+
+/// What GitHub CLI answers a list with, and who wrote the items: number, login and title.
+fn github_lists(items: &[(u32, &str, &str)]) {
+    let ids = items
+        .iter()
+        .map(|(number, ..)| json!({"id": format!("I_{number}")}));
+    let ids = Value::Array(ids.collect()).to_string();
+    for list in ["issue list --json id", "pr list --json id"] {
+        gh().reply(list, ids.clone());
+    }
+    let nodes = items.iter().map(|(number, by, title)| {
+        let kind = if *by == "github-actions" {
+            "Bot"
+        } else {
+            "User"
+        };
+        json!({
+            "__typename": "Issue",
+            "number": number,
+            "title": title,
+            "author": {"__typename": kind, "login": by},
+            "viewerDidAuthor": *by == "owner",
+            "repository": {"nameWithOwner": "o/app"},
+        })
+    });
+    let nodes: Vec<Value> = nodes.collect();
+    let answer = json!({"data": {"nodes": nodes}});
+    gh().reply("query Written", answer.to_string());
+}
+
+#[tokio::test]
+async fn a_list_holds_risky_commands_only_with_a_strangers_title_in_it() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    let nightly = (6, "github-actions", "The nightly run failed");
+    github_lists(&[(5, "owner", "It stops"), nightly]);
+    for list in [
+        "gh issue list",
+        "gh pr list --state all --json number,title | head",
+    ] {
+        agent.shell(list, || ()).await;
+        assert_eq!(held(&mut agent, RISKY).await, None, "{list}");
+    }
+    github_lists(&[]);
+    agent.shell("gh issue list --label x", || ()).await;
+    assert_eq!(held(&mut agent, RISKY).await, None, "nothing was listed");
+
+    github_lists(&[(5, "owner", "It stops"), nightly, (7, "Mika", "Mine too")]);
+    agent.shell("gh issue list", || ()).await;
+    let command = format!("cd app && cargo test; {RISKY} && echo done");
+    let why = held(&mut agent, &command).await.unwrap();
+    assert!(why.contains("issue #7 in o/app, by Mika."), "{why}");
+    assert!(why.ends_with(&format!("The risky part: {RISKY}")), "{why}");
+    assert!(!why.contains("#5") && !why.contains("#6"), "{why}");
+    assert_eq!(held(&mut agent, "cargo test").await, None);
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_list_that_github_cannot_tell_of_counts_as_a_strangers() {
+    let mut desk = Desk::new().await;
+    let signed_out = || gh().fail("issue list", GhError::Io("signed out".into()));
+    let half = || {
+        github_lists(&[(5, "owner", "It stops")]);
+        gh().reply("query Written", json!({"data": {"nodes": []}}).to_string());
+    };
+    let shady = || github_lists(&[(6, "github-actions", SHADY)]);
+    let cases: [(&str, &dyn Fn()); 3] = [
+        ("signed out", &signed_out),
+        ("one is left out", &half),
+        ("a workflow's shady title", &shady),
+    ];
+    for (case, github) in cases {
+        let (mut agent, _tools) = desk.chat().await;
+        github();
+        agent.shell("gh issue list", || ()).await;
+        assert!(is_held(&mut agent, RISKY).await, "{case}");
+    }
+    github_lists(&[(5, "owner", "It stops")]);
+    let (mut agent, _tools) = desk.chat().await;
+    let runs_on = json!({
+        "command": "while true; do gh issue list; sleep 60; done",
+        "description": "Watching the issues",
+        "run_in_background": true,
+    });
+    assert_eq!(agent.begin_as(runs_on).await.1, HookAnswer::Nothing);
+    let why = held(&mut agent, RISKY).await.unwrap();
+    assert!(why.contains("a command that runs on"), "{why}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_title_a_stranger_wrote_while_a_slow_command_ran_counts() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    github_lists(&[(5, "owner", "It stops")]);
+    let runs = || {
+        github_lists(&[(7, "Mika", "Mine too")]);
+        let slow = std::time::Duration::from_millis(3100);
+        feresa_testing::pause_blocking(slow, "the command only has to be slow, so slower is fine");
+    };
+    agent.shell("cargo test; gh issue list", runs).await;
+    let why = held(&mut agent, RISKY).await.unwrap();
+    assert!(why.contains("issue #7 in o/app, by Mika."), "{why}");
     desk.lab.stop().await;
 }
 
