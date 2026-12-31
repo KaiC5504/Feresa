@@ -1,7 +1,7 @@
 //! Reads from what a command printed whether it failed for a cause that can be fixed once.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use feresa_protocol::TripKind;
 
@@ -9,6 +9,9 @@ use crate::commands::{self, Shell, Word};
 
 const MAX_NAME: usize = 40;
 const MAX_PATH: usize = 160;
+/// How far below the session's folder its own Python modules are looked for, and in how many places.
+const MODULE_DEPTH: usize = 3;
+const MODULE_FOLDERS: usize = 500;
 
 /// They run the rest of the line on another machine, where nothing can be fixed from here.
 const ELSEWHERE: [&str; 7] = [
@@ -21,7 +24,7 @@ const ELSEWHERE: [&str; 7] = [
     "feresa-core",
 ];
 /// They print what is in a file, such as the log of a failure that was counted as it happened.
-const READERS: [&str; 24] = [
+const READERS: &[&str] = &[
     "cat",
     "head",
     "tail",
@@ -44,9 +47,48 @@ const READERS: [&str; 24] = [
     "git",
     "gh",
     "type",
+    "find",
+    "diff",
+    "tee",
+    "true",
+    "test",
+    "[",
+    "[[",
+    "date",
+    "pwd",
+    "mkdir",
+    "rm",
+    "cp",
+    "mv",
+    "export",
+    "set",
+    "exit",
+    "wait",
+    "cygpath",
+    "curl",
+    "findstr",
+    "gc",
+    "sls",
     "get-content",
+    "get-childitem",
     "select-string",
+    "select-object",
+    "foreach-object",
+    "where-object",
+    "sort-object",
+    "measure-object",
+    "out-string",
+    "write-output",
+    "write-host",
+    "start-sleep",
+    "set-location",
+    "push-location",
 ];
+/// Bash's words with a command after them.
+const BEFORE_COMMAND: [&str; 8] = ["do", "then", "else", "elif", "if", "while", "until", "!"];
+/// Bash's words with none.
+const NO_COMMAND: [&str; 6] = ["for", "case", "done", "fi", "esac", "in"];
+const TO_FOLDER: [&str; 5] = ["cd", "pushd", "set-location", "push-location", "sl"];
 /// They run the program that follows their own options.
 const WRAPPERS: [&str; 8] = [
     "timeout", "xargs", "time", "nohup", "env", "sudo", "command", "nice",
@@ -117,6 +159,7 @@ pub fn of(ran: &Ran) -> BTreeSet<Cause> {
     }
     let only_reads = names.iter().all(|name| READERS.contains(&name.as_str()));
     let look = Look {
+        folder: folder_of(ran),
         ran,
         only_reads,
         own_python: has_own_python(ran.command, &programs),
@@ -151,7 +194,10 @@ fn started(mut words: &[Word]) -> &[Word] {
         let sets = first.text.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
-        if sets {
+        if NO_COMMAND.contains(&first.text.as_str()) {
+            return &[];
+        }
+        if sets || BEFORE_COMMAND.contains(&first.text.as_str()) {
             words = &words[1..];
             continue;
         }
@@ -180,8 +226,37 @@ fn has_own_python(command: &str, programs: &[Word]) -> bool {
         })
 }
 
+/// Where the line works, when it says so: `None` once it goes to more than one folder, or to one
+/// only the shell knows.
+fn folder_of(ran: &Ran) -> Option<String> {
+    let cwd = forward(&ran.cwd.to_string_lossy());
+    let commands = commands::split(ran.command, ran.shell);
+    let mut goes = commands.iter().filter(|command| {
+        let program = started(&command.words).first().map(commands::program);
+        program.is_some_and(|name| TO_FOLDER.contains(&name.as_str()))
+    });
+    let Some(first) = goes.next() else {
+        return Some(cwd);
+    };
+    let [_, to] = started(&first.words) else {
+        return None;
+    };
+    if goes.next().is_some() || to.open || to.text.starts_with(['~', '-']) {
+        return None;
+    }
+    let to = forward(&to.text);
+    if is_absolute(&to) {
+        return Some(to);
+    }
+    // Claude Code can tell the folder that the command has left the shell in.
+    let went = plain(&to).is_some_and(|to| cwd.ends_with(&format!("/{to}")));
+    Some(if went { cwd } else { format!("{cwd}/{to}") })
+}
+
 struct Look<'a> {
     ran: &'a Ran<'a>,
+    /// Where a path without a folder of its own is.
+    folder: Option<String>,
     names: Vec<String>,
     only_reads: bool,
     own_python: bool,
@@ -230,11 +305,20 @@ impl Look<'_> {
     }
 
     fn is_own_module(&self, name: &str) -> bool {
-        [self.ran.cwd, self.ran.workdir].iter().any(|folder| {
-            [folder.to_path_buf(), folder.join("src")]
-                .iter()
-                .any(|at| at.join(name).is_dir() || at.join(format!("{name}.py")).is_file())
-        })
+        let file = format!("{name}.py");
+        let mut folders = vec![(self.ran.cwd.to_path_buf(), MODULE_DEPTH - 1)];
+        folders.push((self.ran.workdir.to_path_buf(), 0));
+        let mut looked = 0;
+        while let Some((folder, depth)) = folders.pop() {
+            looked += 1;
+            if folder.join(name).is_dir() || folder.join(&file).is_file() {
+                return true;
+            }
+            if depth < MODULE_DEPTH && looked < MODULE_FOLDERS {
+                folders.extend(below(&folder).map(|inner| (inner, depth + 1)));
+            }
+        }
+        false
     }
 
     fn not_in_bash(&self, line: &str) -> Option<Cause> {
@@ -300,7 +384,10 @@ impl Look<'_> {
                     let rest = rest.strip_prefix("line ").map_or(Some(rest), |rest| {
                         rest.split_once(": ").map(|(_, rest)| rest)
                     })?;
-                    rest.strip_prefix("cd: ").unwrap_or(rest)
+                    if let Some(to) = rest.strip_prefix("cd: ") {
+                        return self.missing(to, Some(&forward(&self.ran.cwd.to_string_lossy())));
+                    }
+                    rest
                 } else if self.runs(by) && !by.starts_with("py") && by != "node" {
                     rest
                 } else {
@@ -316,22 +403,24 @@ impl Look<'_> {
                 rest.split_once("' because it does not exist")?.0
             }
         };
-        let (path, inside) = self.placed(path)?;
-        cause(TripKind::Path, &path, inside)
+        self.missing(path, self.folder.as_deref())
     }
 
-    /// The path as every session of the project has it, and whether it is in the project.
-    fn placed(&self, path: &str) -> Option<(String, bool)> {
+    /// Named as every session of the project has it, when it is in the project.
+    fn missing(&self, path: &str, folder: Option<&str>) -> Option<Cause> {
         let path = forward(path);
         let odd = |c: char| c.is_control() || "*?[]{}$`\"<>|".contains(c);
-        if path.is_empty() || path.len() > MAX_PATH || path.contains(odd) {
+        let last = path.trim_end_matches('/').rsplit('/').next()?;
+        // What the command does not name is a line in a file it printed.
+        let is_asked = !last.is_empty() && self.ran.command.contains(last);
+        if !is_asked || path.len() > MAX_PATH || path.contains(odd) {
             return None;
         }
         let workdir = forward(&self.ran.workdir.to_string_lossy());
         let whole = if is_absolute(&path) {
             path
         } else {
-            format!("{}/{path}", forward(&self.ran.cwd.to_string_lossy()))
+            format!("{}/{path}", folder?)
         };
         let whole = plain(&whole)?;
         let (inside, name) = match within(&whole, &workdir) {
@@ -354,8 +443,25 @@ impl Look<'_> {
                 ]
                 .contains(&part.as_str())
         };
-        (!name.split('/').any(passing)).then_some((name, inside))
+        if name.split('/').any(passing) {
+            return None;
+        }
+        cause(TripKind::Path, &name, inside)
     }
+}
+
+/// The folders in `folder` that can hold a project's own code.
+fn below(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.')
+                && !["node_modules", "target", "venv", "site-packages"].contains(&name.as_ref())
+        })
+        .map(|entry| entry.path())
 }
 
 fn node(line: &str) -> Option<Cause> {
@@ -542,6 +648,12 @@ mod tests {
         assert_eq!(bash("cat a.json | jq .", printed), ["program jq"]);
         assert_eq!(bash("timeout 5 jq . a.json", printed), ["program jq"]);
         assert_eq!(bash("bash -c 'jq . a.json'", printed), ["program jq"]);
+        let in_loop = "for f in *.json; do jq . \"$f\"; done";
+        assert_eq!(bash(in_loop, printed), ["program jq"]);
+        assert_eq!(
+            bash("if jq -e . a.json; then echo ok; fi", printed),
+            ["program jq"]
+        );
         let in_script = "tools/pack.sh: line 3: jq: command not found";
         assert_eq!(bash("tools/pack.sh", in_script), ["program jq"]);
         let concise = "\u{1b}[31;1mjq: \u{1b}[31;1mThe term 'jq' is not recognized as a name of a cmdlet, function, script file, or executable program.\u{1b}[0m";
@@ -615,6 +727,38 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_looked_for_where_the_command_went() {
+        let printed = "cat: plan.md: No such file or directory";
+        let cases: [(&str, &[&str]); 5] = [
+            (
+                "cd docs && cat plan.md",
+                &["path docs/plan.md in the project"],
+            ),
+            (
+                "cd D:/work/other && cat plan.md",
+                &["path D:/work/other/plan.md"],
+            ),
+            ("cd a && ls; cd ../b && cat plan.md", &[]),
+            ("cd \"$DIR\" && cat plan.md", &[]),
+            (
+                "(cd docs; cat plan.md)",
+                &["path docs/plan.md in the project"],
+            ),
+        ];
+        for (command, found) in cases {
+            assert_eq!(bash(command, printed), found, "{command}");
+        }
+        let left_there = of(&Ran {
+            shell: Shell::Bash,
+            command: "cd docs && cat plan.md",
+            printed,
+            cwd: Path::new(r"D:\work\shop\docs"),
+            workdir: Path::new(r"D:\work\shop"),
+        });
+        assert_eq!(left_there.first().unwrap().name, "docs/plan.md");
+    }
+
+    #[test]
     fn what_comes_and_goes_with_the_work_is_no_missing_path() {
         for path in [
             "/tmp/a.lock",
@@ -633,8 +777,11 @@ mod tests {
     fn a_failure_of_the_work_itself_is_no_cause() {
         let dir = feresa_testing::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src/shop")).unwrap();
-        let own = "E   ModuleNotFoundError: No module named 'shop'";
-        assert_eq!(found_in(dir.path(), Shell::Bash, "pytest", own), NOTHING);
+        std::fs::create_dir_all(dir.path().join("server/api/app")).unwrap();
+        for name in ["shop", "app"] {
+            let own = format!("E   ModuleNotFoundError: No module named '{name}'");
+            assert_eq!(found_in(dir.path(), Shell::Bash, "pytest", &own), NOTHING);
+        }
         for (command, printed) in [
             (
                 "cargo test",
@@ -668,6 +815,20 @@ mod tests {
         assert_eq!(bash("cat server.log", shell), NOTHING);
         assert_eq!(bash("ssh mac 'jq . a.json'", shell), NOTHING);
         assert_eq!(bash("ssh mac jq . a.json", shell), NOTHING);
+        for command in [
+            "Get-Content server.log | Select-Object -Last 40",
+            "gc server.log | sls Error",
+        ] {
+            assert_eq!(powershell(command, python), NOTHING, "{command}");
+        }
+        for command in [
+            "cat server.log || true",
+            "for f in *.log; do tail -5 \"$f\"; done",
+        ] {
+            assert_eq!(bash(command, python), NOTHING, "{command}");
+        }
+        let in_a_file = "cat: docs/ui: No such file or directory";
+        assert_eq!(bash("cat notes.md", in_a_file), NOTHING);
         let quoted = "missing module | 2\ncommand not found | 1";
         assert_eq!(bash("node count.mjs", quoted), NOTHING);
     }

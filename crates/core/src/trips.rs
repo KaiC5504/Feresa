@@ -4,7 +4,7 @@
 mod causes;
 mod install;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{
@@ -13,7 +13,7 @@ use feresa_protocol::{
 use serde_json::Value;
 
 pub use self::causes::Cause;
-pub use self::install::{Installer, Package, SystemInstaller};
+pub use self::install::{Installer, Missing, Package, SystemInstaller};
 use crate::Core;
 use crate::commands::Shell;
 use crate::router::{bad_request, internal, not_found, unavailable};
@@ -39,14 +39,20 @@ pub(crate) async fn count(
     if !matches!(ask.tool.as_str(), "Bash" | "PowerShell") {
         return;
     }
-    let command = ask.input["command"].as_str().unwrap_or_default();
-    let causes = causes::of(&causes::Ran {
-        shell: Shell::of(&ask.tool),
-        command,
-        printed: &printed(ask),
-        cwd: &ask.cwd,
-        workdir: Path::new(workdir),
+    let command = ask.input["command"].as_str().unwrap_or_default().to_owned();
+    let (shell, printed) = (Shell::of(&ask.tool), printed(ask));
+    let (cwd, workdir) = (ask.cwd.clone(), PathBuf::from(workdir));
+    // It can look for the project's own modules on the disk.
+    let causes = tokio::task::spawn_blocking(move || {
+        causes::of(&causes::Ran {
+            shell,
+            command: &command,
+            printed: &printed,
+            cwd: &cwd,
+            workdir: &workdir,
+        })
     });
+    let causes = causes.await.unwrap_or_default();
     if causes.is_empty() {
         return;
     }
@@ -88,18 +94,24 @@ fn package(trip: &Kept) -> Option<&'static Package> {
     install::package(trip.kind, &trip.name)
 }
 
+/// What can be looked for on the device: a library or program that no project has to itself.
+fn on_device(trip: &Kept) -> Option<Missing> {
+    let is_one = matches!(trip.kind, TripKind::PythonLibrary | TripKind::Program);
+    (is_one && trip.project.is_none()).then(|| (trip.kind, trip.name.clone()))
+}
+
 /// The most frequent first, without those that are fixed by now.
 pub(crate) async fn list(core: &Core) -> Result<Vec<Trip>, RpcError> {
-    let kept = core.db(|db| store::listed(db)).await?;
-    let missing: Vec<_> = kept.iter().filter_map(package).collect();
+    let kept = core.db(|db| store::listed(db, now_ms())).await?;
+    let missing: Vec<Missing> = kept.iter().filter_map(on_device).collect();
     let installer = core.config.installer.clone();
     let here = match &installer {
         Some(installer) if !missing.is_empty() => installer.here(missing).await,
         _ => Vec::new(),
     };
     let (kept, fixed) = tokio::task::spawn_blocking(move || {
-        let is_fixed = |trip: &Kept| match package(trip) {
-            Some(package) => here.contains(&package.name),
+        let is_fixed = |trip: &Kept| match on_device(trip) {
+            Some(missing) => here.contains(&missing),
             None => trip.kind == TripKind::Path && is_there(trip),
         };
         kept.into_iter()
@@ -140,7 +152,7 @@ pub(crate) async fn install(core: &Core, id: TripId) -> Result<TripInstalled, Rp
     let _one = core.installs.0.lock().await;
     let found = {
         let id = id.clone();
-        core.db(move |db| store::get(db, &id)).await?
+        core.db(move |db| store::get(db, &id, now_ms())).await?
     };
     let trip = found.ok_or_else(|| not_found("That is no longer on the list."))?;
     let package =

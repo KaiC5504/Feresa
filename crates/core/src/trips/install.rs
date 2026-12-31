@@ -11,6 +11,8 @@ use feresa_protocol::TripKind;
 use futures_util::future::BoxFuture;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+/// An installer still at work after this goes on by itself.
+const INSTALL_MAX: Duration = Duration::from_secs(10 * 60);
 /// How long looking for libraries may keep the list waiting.
 const LOOK_MAX: Duration = Duration::from_secs(10);
 const FIND_LIBRARIES: &str = "import importlib.util, sys
@@ -118,10 +120,13 @@ impl Package {
     }
 }
 
+/// A library or program, by the name a command failed on.
+pub type Missing = (TripKind, String);
+
 /// Installs on this device; tests give their own.
 pub trait Installer: Send + Sync + 'static {
-    /// The names of those that are there.
-    fn here(&self, packages: Vec<&'static Package>) -> BoxFuture<'static, Vec<&'static str>>;
+    /// Those of these libraries and programs that are there. Their names can be anybody's.
+    fn here(&self, missing: Vec<Missing>) -> BoxFuture<'static, Vec<Missing>>;
     /// Whether chats find it only after a restart, once it is there, or why it is not.
     fn install(&self, package: &'static Package) -> BoxFuture<'static, Result<bool, String>>;
 }
@@ -132,9 +137,9 @@ pub struct SystemInstaller {
 }
 
 impl Installer for SystemInstaller {
-    fn here(&self, packages: Vec<&'static Package>) -> BoxFuture<'static, Vec<&'static str>> {
+    fn here(&self, missing: Vec<Missing>) -> BoxFuture<'static, Vec<Missing>> {
         let logs = self.logs.clone();
-        Box::pin(async move { here(&packages, &logs).await })
+        Box::pin(async move { here(missing, &logs).await })
     }
 
     fn install(&self, package: &'static Package) -> BoxFuture<'static, Result<bool, String>> {
@@ -144,37 +149,57 @@ impl Installer for SystemInstaller {
             let exe =
                 on_path(program).ok_or_else(|| format!("There is no {program} on this device."))?;
             let args: Vec<_> = args.into_iter().map(Into::into).collect();
-            run_to_log(&exe, &args, &logs.join("install.log")).await?;
-            let is_here = !here(&[package], &logs).await.is_empty();
-            match package.kind {
+            let log = logs.join("install.log");
+            let ran = tokio::time::timeout(INSTALL_MAX, run_to_log(&exe, &args, &log));
+            ran.await
+                .map_err(|_| "It takes too long, and goes on by itself.".to_owned())??;
+            if package.kind == TripKind::Program {
                 // Chats have the folders to look in from when Feresa's programs started.
-                TripKind::Program => Ok(!is_here),
-                _ if is_here => Ok(false),
-                _ => Err("Python still does not find it.".into()),
+                return Ok(on_path(package.name).is_none());
             }
+            let wanted = vec![(package.kind, package.name.to_owned())];
+            if here(wanted, &logs).await.is_empty() {
+                return Err("Python still does not find it.".into());
+            }
+            Ok(false)
         })
     }
 }
 
-async fn here(packages: &[&'static Package], folder: &Path) -> Vec<&'static str> {
-    let (libraries, programs): (Vec<_>, Vec<_>) = packages
+async fn here(missing: Vec<Missing>, folder: &Path) -> Vec<Missing> {
+    let libraries: Vec<&str> = missing
         .iter()
-        .partition(|package| package.kind == TripKind::PythonLibrary);
-    let mut here: Vec<_> = programs
-        .iter()
-        .map(|package| package.name)
-        .filter(|name| on_path(name).is_some())
+        .filter(|(kind, _)| *kind == TripKind::PythonLibrary)
+        .map(|(_, name)| name.as_str())
         .collect();
-    if !libraries.is_empty() {
-        let names: Vec<_> = libraries.iter().map(|package| package.name).collect();
-        let found = libraries_here(&names, folder).await.unwrap_or_default();
-        here.extend(
-            names
-                .into_iter()
-                .filter(|name| found.lines().any(|it| it == *name)),
-        );
-    }
-    here
+    let found = match libraries.is_empty() {
+        true => None,
+        false => libraries_here(&libraries, folder).await,
+    };
+    let found = found.unwrap_or_default();
+    let is_here = |(kind, name): &Missing| match kind {
+        TripKind::PythonLibrary => found.lines().any(|it| it == name),
+        TripKind::Program => on_path(name).is_some() || from_winget(name),
+        _ => false,
+    };
+    missing.into_iter().filter(is_here).collect()
+}
+
+/// Whether winget has put it on the device, where this core's `PATH` from before does not lead.
+fn from_winget(name: &str) -> bool {
+    let (Some(package), Some(local)) = (
+        package(TripKind::Program, name),
+        std::env::var_os("LOCALAPPDATA"),
+    ) else {
+        return false;
+    };
+    let packages = Path::new(&local).join(r"Microsoft\WinGet\Packages");
+    let begins = format!("{}_", package.id);
+    std::fs::read_dir(packages)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| entry.file_name().to_string_lossy().starts_with(&begins))
 }
 
 /// Asks in `folder`, as Python takes a file beside it for the library of that name.

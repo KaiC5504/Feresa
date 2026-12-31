@@ -6,7 +6,8 @@ mod lab;
 use std::sync::{Arc, Mutex};
 
 use feresa_core::store::outside;
-use feresa_core::trips::{Installer, Package};
+use feresa_core::store::trips;
+use feresa_core::trips::{Cause, Installer, Missing, Package};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use lab::{Agent, Client, Lab};
@@ -14,15 +15,15 @@ use lab::{Agent, Client, Lab};
 const NO_PILLOW: &str = "Exit code 1\nTraceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\nModuleNotFoundError: No module named 'PIL'";
 const NO_JQ: &str = "Exit code 127\n/usr/bin/bash: line 1: jq: command not found";
 
-/// Has what was installed with it, and cannot install jq.
+/// Has cmake and what was installed with it, finds rg only after a restart, and cannot install jq.
 #[derive(Default)]
 struct Shelf(Arc<Mutex<Vec<&'static str>>>);
 
 impl Installer for Shelf {
-    fn here(&self, packages: Vec<&'static Package>) -> BoxFuture<'static, Vec<&'static str>> {
+    fn here(&self, missing: Vec<Missing>) -> BoxFuture<'static, Vec<Missing>> {
         let there = self.0.lock().unwrap().clone();
-        let names = packages.into_iter().map(|package| package.name);
-        let here = names.filter(|name| there.contains(name)).collect();
+        let is_here = |(_, name): &Missing| name == "cmake" || there.contains(&name.as_str());
+        let here = missing.into_iter().filter(is_here).collect();
         Box::pin(async move { here })
     }
 
@@ -33,7 +34,7 @@ impl Installer for Shelf {
                 return Err("The network is down.".into());
             }
             there.lock().unwrap().push(package.name);
-            Ok(false)
+            Ok(package.name == "rg")
         })
     }
 }
@@ -185,6 +186,52 @@ async fn nothing_is_counted_where_a_strangers_text_was_read() {
     read.await.unwrap();
     chats.first.failed("a", "python shot.py", NO_PILLOW).await;
     chats.second.failed("b", "python shot.py", NO_PILLOW).await;
+    assert_eq!(chats.list().await, []);
+    chats.lab.stop().await;
+}
+
+#[tokio::test]
+async fn what_the_device_has_by_now_leaves_the_list_by_itself() {
+    let mut chats = chats().await;
+    for (name, error) in [
+        ("cmake .", "/usr/bin/bash: line 1: cmake: command not found"),
+        ("rg total", "/usr/bin/bash: line 1: rg: command not found"),
+    ] {
+        chats.first.failed(name, name, error).await;
+        chats.second.failed(name, name, error).await;
+    }
+    let list = chats.list().await;
+    assert_eq!(list.len(), 1, "cmake is there: {list:?}");
+    let installed = chats.install(&list[0]).await.unwrap();
+    assert!(installed.after_restart);
+    assert_eq!(chats.list().await, []);
+    chats.lab.stop().await;
+}
+
+#[tokio::test]
+async fn what_has_not_failed_for_two_weeks_is_forgotten() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let mut chats = chats().await;
+    let project = chats.session.project_id.clone();
+    let kept = chats.lab.core().store.call(move |db| {
+        let cause = |name: &str| Cause {
+            kind: TripKind::Program,
+            name: name.into(),
+            in_project: false,
+        };
+        for thread in ["one", "two"] {
+            let thread = ThreadId(thread.into());
+            trips::add(db, &cause("old"), &project, &thread, 0)?;
+            trips::add(db, &cause("newer"), &project, &thread, 5 * DAY)?;
+        }
+        let names = |now| -> anyhow::Result<Vec<String>> {
+            let listed = trips::listed(db, now)?;
+            Ok(listed.into_iter().map(|it| it.name).collect())
+        };
+        Ok((names(6 * DAY)?, names(15 * DAY)?))
+    });
+    let (soon, later) = kept.await.unwrap();
+    assert_eq!((soon.len(), later), (2, vec!["newer".to_owned()]));
     assert_eq!(chats.list().await, []);
     chats.lab.stop().await;
 }

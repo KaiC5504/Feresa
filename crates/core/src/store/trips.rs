@@ -7,8 +7,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use super::{exec, from_sql_name, rows, sql_name};
 use crate::trips::Cause;
 
-/// A cause nothing failed on for this long is forgotten.
-const FORGOTTEN_AFTER_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// A cause nothing failed on for this long is taken for fixed, and forgotten.
+const FORGOTTEN_AFTER_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// One chat's wrong guess is no cause to fix.
 const CHATS_TO_LIST: u32 = 2;
 
@@ -53,7 +53,7 @@ const LISTED: &str = "SELECT t.id, t.kind, t.name, p.name, p.path, t.times, t.ch
      FROM (SELECT *, (SELECT count(*) FROM trip_chats WHERE trip_id = trips.id) AS chats
            FROM trips) t
      LEFT JOIN projects p ON p.id = t.project_id
-     WHERE t.times > 0 AND (t.chats >= ?1 OR t.was_listed)
+     WHERE t.times > 0 AND t.last_ms >= ?2 AND (t.chats >= ?1 OR t.was_listed)
        AND (t.project_id = '' OR p.id IS NOT NULL)";
 
 fn read(row: &Row) -> rusqlite::Result<Kept> {
@@ -71,14 +71,23 @@ fn read(row: &Row) -> rusqlite::Result<Kept> {
 }
 
 /// The most frequent first.
-pub fn listed(db: &Connection) -> anyhow::Result<Vec<Kept>> {
+pub fn listed(db: &Connection, now_ms: i64) -> anyhow::Result<Vec<Kept>> {
     let sql = format!("{LISTED} ORDER BY t.times DESC, t.last_ms DESC, t.id");
-    rows(db, &sql, [CHATS_TO_LIST], read)
+    rows(
+        db,
+        &sql,
+        params![CHATS_TO_LIST, now_ms - FORGOTTEN_AFTER_MS],
+        read,
+    )
 }
 
-pub fn get(db: &Connection, id: &TripId) -> anyhow::Result<Option<Kept>> {
-    let sql = format!("{LISTED} AND t.id = ?2");
-    let found = db.query_row(&sql, params![CHATS_TO_LIST, id.0], read);
+pub fn get(db: &Connection, id: &TripId, now_ms: i64) -> anyhow::Result<Option<Kept>> {
+    let sql = format!("{LISTED} AND t.id = ?3");
+    let found = db.query_row(
+        &sql,
+        params![CHATS_TO_LIST, now_ms - FORGOTTEN_AFTER_MS, id.0],
+        read,
+    );
     Ok(found.optional()?)
 }
 

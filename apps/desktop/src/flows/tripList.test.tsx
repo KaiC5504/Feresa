@@ -67,6 +67,19 @@ describe("what Claude keeps failing on", () => {
     expect((screen.getByRole("button", { name: "Install Pillow" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("says when chats find it only after a restart", async () => {
+    const conn = fakeWith([jq]);
+    const request = conn.request;
+    conn.request = (async (method: never, params: never) => {
+      const reply = await request(method, params);
+      return method === "trips.install" ? { after_restart: true } : reply;
+    }) as typeof request;
+    await show([{ id: "l", name: "Laptop", conn }]);
+    fireEvent.click(screen.getByRole("button", { name: "Install jq" }));
+    await vi.waitFor(() => expect(names()).toEqual([]));
+    screen.getByText("jq is installed. Chats find it once Laptop has restarted.");
+  });
+
   it("takes one off, and shows nothing at all without any", async () => {
     await show([{ id: "here", conn: fakeWith([pgrep]) }]);
     fireEvent.click(screen.getByRole("button", { name: "Take pgrep off the list" }));

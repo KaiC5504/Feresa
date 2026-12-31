@@ -380,7 +380,7 @@ pub const MIGRATIONS: &[&str] = &[
     // device, and the chats each happened in, which it goes on counting once they are deleted
     "
     CREATE TABLE trips (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         kind TEXT NOT NULL,
         name TEXT NOT NULL,
         project_id TEXT NOT NULL,
