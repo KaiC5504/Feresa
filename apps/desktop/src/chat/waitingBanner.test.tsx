@@ -8,6 +8,7 @@ import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Item } from "../protocol/Item";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import type { SkillProposal } from "../protocol/SkillProposal";
+import type { Worked } from "../protocol/Worked";
 import { makeItem, renderChat, settle, stubLayout } from "./testing";
 
 beforeAll(stubLayout);
@@ -146,6 +147,26 @@ describe("the banner of what waits in a chat", () => {
     emit({ type: "upsert", item: asks("clean", "expired") });
     await settle();
     expect(banner()).toBeNull();
+  });
+
+  it("leaves out a step still in sight above one that is answered", async () => {
+    const { emit, banner } = await show([asks("deploy"), asks("clean")], []);
+    emit({ type: "upsert", item: asks("clean", "denied") });
+    await settle();
+    expect(banner()).toBeNull();
+  });
+
+  it("does not count the chat as working while only a background agent's step waits", async () => {
+    const sent = (worked: Worked) =>
+      makeItem("sent", { type: "user_message", text: "Go", images: [], mentions: [], attachments: [], queued: false, held_back: false, worked });
+    const { container, emit } = await show([sent({ ms: 0, since_ms: 1 }), say("a"), asks("deploy")], [], [], { status: "needs_approval" });
+    const has = (label: string) => container.querySelector(`[aria-label="${label}"]`) !== null;
+    expect([has("Stop"), has("Send")]).toEqual([true, false]);
+    emit({ type: "upsert", item: sent({ ms: 5000, outcome: "completed" }) });
+    await settle();
+    expect([has("Stop"), has("Send")]).toEqual([false, true]);
+    expect(container.querySelector(".turn-line")?.textContent).toBe("Worked for 5s");
+    expect(container.querySelector('[data-item-id="deploy"]')?.textContent).toContain("Allow once");
   });
 
   it("names a step that waits from before the loaded messages, until it is answered elsewhere", async () => {

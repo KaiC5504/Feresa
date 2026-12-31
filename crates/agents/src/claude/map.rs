@@ -122,6 +122,8 @@ pub(super) struct Pending {
     pub suggestions: Vec<Value>,
     pub can_allow_for_session: bool,
     pub tool_use_id: Option<String>,
+    /// The agent that asks, none for the main one. It is also the id of the agent's task.
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -400,10 +402,51 @@ impl Mapper {
         }
     }
 
-    /// Whether an item is the work of an agent that `is_it`, or of one that agent started.
-    fn made_by(&self, item: &Item, is_it: impl Fn(&Item) -> bool) -> bool {
+    /// The background agent an item is the work of, the nearest one when that was started by
+    /// another. `or` is an agent that counts as one whatever its item says.
+    fn background_agent(&self, item: &Item, or: &str) -> Option<&Item> {
         let parent = |item: &Item| self.known(&item.parent_id.as_ref()?.0);
-        std::iter::successors(parent(item), |item| parent(item)).any(is_it)
+        std::iter::successors(parent(item), |item| parent(item))
+            .find(|item| item.id.0 == or || works_in_background(item))
+    }
+
+    /// Whether what asks the owner goes on once a turn has ended so.
+    fn asks_on(&self, asks: &Pending, outcome: TurnOutcome) -> bool {
+        if let Some(agent) = &asks.agent {
+            // The turn waits for the agents it did not leave in the background.
+            let mut live = self.meta.background_tasks.iter();
+            if outcome == TurnOutcome::Completed
+                || live.any(|task| task.id == *agent && task.ended.is_none())
+            {
+                return true;
+            }
+        }
+        let step = asks.tool_use_id.as_ref().and_then(|id| self.known(id));
+        step.is_some_and(|step| self.background_agent(step, "").is_some())
+    }
+
+    /// Takes back what `which` asked the owner, as nobody is left to hear the answer.
+    fn withdraw(&mut self, which: impl Fn(&Mapper, &Pending) -> bool) {
+        let gone: Vec<(ItemId, Pending)> = self
+            .pending
+            .iter()
+            .filter(|(_, asks)| which(self, asks))
+            .cloned()
+            .collect();
+        for (item_id, asks) in gone {
+            self.pending.retain(|(id, _)| *id != item_id);
+            let step = asks.tool_use_id.clone();
+            self.settle(&item_id, asks.tool_use_id, Decision::Expired, None);
+            self.end_carried(|item| step.as_ref() == Some(&item.id.0));
+        }
+    }
+
+    /// An agent woken by a message ends as a task, not as the item that first started it.
+    fn withdraw_ended(&mut self) {
+        self.withdraw(|mapper, asks| {
+            let mut tasks = mapper.meta.background_tasks.iter();
+            tasks.any(|task| asks.agent.as_ref() == Some(&task.id) && task.ended.is_some())
+        });
     }
 
     /// Changes an item of the running turn and sends it again if it changed.
@@ -845,21 +888,21 @@ impl Mapper {
             }
         });
         if agent && ended.is_some() {
-            let is_it = |item: &Item| item.id.0 == tool_use_id;
-            let own = |id: &String| self.known(id).is_some_and(|it| self.made_by(it, is_it));
-            // What it asked the owner has no one left to hear the answer.
-            let asked = |(_, p): &&(ItemId, Pending)| p.tool_use_id.as_ref().is_some_and(own);
-            let asked: Vec<_> = self.pending.iter().filter(asked).cloned().collect();
+            let own = |mapper: &Mapper, id: &String| {
+                let by = mapper
+                    .known(id)
+                    .and_then(|item| mapper.background_agent(item, tool_use_id));
+                by.is_some_and(|agent| agent.id.0 == tool_use_id)
+            };
+            self.withdraw(|mapper, asks| {
+                asks.tool_use_id.as_ref().is_some_and(|id| own(mapper, id))
+            });
             let steps: BTreeSet<String> = self
                 .background
                 .keys()
-                .filter(|id| own(id))
+                .filter(|id| own(self, id))
                 .cloned()
                 .collect();
-            for (item_id, pending) in asked {
-                self.pending.retain(|(id, _)| *id != item_id);
-                self.settle(&item_id, pending.tool_use_id, Decision::Expired, None);
-            }
             self.background.remove(tool_use_id);
             self.end_carried(|item| steps.contains(&item.id.0));
         }
@@ -1168,16 +1211,14 @@ impl Mapper {
         // Compacting runs inside a turn; one that ended without its figures was cut short.
         self.meta.compacting = None;
         let in_background =
-            |item: &Item| works_in_background(item) || self.made_by(item, works_in_background);
-        let asks_on: Vec<ItemId> = self
-            .pending
-            .iter()
-            .filter(|(_, p)| {
-                let step = p.tool_use_id.as_ref().and_then(|id| self.known(id));
-                step.is_some_and(in_background)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+            |item: &Item| works_in_background(item) || self.background_agent(item, "").is_some();
+        let mut asks_on: Vec<ItemId> = Vec::new();
+        for (id, asks) in &self.pending {
+            if self.asks_on(asks, outcome) {
+                asks_on.push(id.clone());
+                asks_on.extend(asks.tool_use_id.clone().map(ItemId));
+            }
+        }
         let ids: Vec<(ItemId, bool)> = self
             .items
             .iter()
@@ -1314,6 +1355,7 @@ impl Mapper {
             System::BackgroundTasks(line) => {
                 self.tasks
                     .live(&mut self.meta.background_tasks, line, self.at_ms);
+                self.withdraw_ended();
             }
             System::CompactBoundary(raw) => {
                 let number = |name: &str| raw["compact_metadata"][name].as_u64();
@@ -1479,6 +1521,7 @@ impl Mapper {
                 suggestions: ask.permission_suggestions,
                 can_allow_for_session,
                 tool_use_id: ask.tool_use_id,
+                agent: ask.agent_id,
             },
         ));
         self.sync_status();

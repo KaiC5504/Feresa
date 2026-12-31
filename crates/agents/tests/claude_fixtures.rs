@@ -1029,6 +1029,38 @@ fn what_a_background_agent_asks_waits_on_past_the_turn() {
     }
 }
 
+/// Woken by a message, it works under that call, and only its task says that it runs.
+#[test]
+fn what_a_woken_agent_asks_waits_on_past_the_turn() {
+    let live = |tasks: Value| json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks});
+    let running = json!([{"task_id": "a1", "task_type": "local_agent", "description": "Build it"}]);
+    let sent = json!({"type": "assistant", "message": {"id": "m1", "content": [
+        {"type": "tool_use", "id": "toolu_send", "name": "SendMessage", "input": {"to": "a1", "message": "Go on"}},
+    ]}});
+    let taken = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_send", "content": "Resumed."},
+    ]}});
+    let [call, mut ask] = asks_in("toolu_send", "toolu_deploy");
+    ask["request"]["agent_id"] = "a1".into();
+    let stopped = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "terminal_reason": "aborted_streaming"});
+    let completed = json!({"type": "result", "subtype": "success", "is_error": false});
+    for result in [completed, stopped] {
+        let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+        let mut replay = Replay::default();
+        let lines = [&sent, &live(running.clone()), &taken, &call, &ask, &result];
+        for line in lines {
+            feed(&mut mapper, &mut replay, line.clone(), 5);
+        }
+        assert_eq!(card_states(&replay), [Decision::Pending]);
+        assert_eq!(replay.statuses().last(), Some(&ThreadStatus::NeedsApproval));
+        feed(&mut mapper, &mut replay, live(json!([])), 6);
+        assert_eq!(card_states(&replay), [Decision::Expired]);
+        assert_eq!(replay.statuses().last(), Some(&ThreadStatus::Idle));
+        let (_, deploy) = *steps(&replay).last().unwrap();
+        assert_eq!(deploy.status, StepStatus::Stopped);
+    }
+}
+
 #[test]
 fn a_background_agents_question_from_a_later_turn_still_names_its_step() {
     let mut mapper = Mapper::new(&ThreadStart::default(), "t");

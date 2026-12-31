@@ -47,8 +47,8 @@ export function createWaitingCards(
     if (covered()) return at;
     for (const id of store.ids().toReversed()) {
       const { body } = store.item(id)();
-      if (body.type !== "approval" || body.state !== "pending") break;
-      at.add(id);
+      if (body.type !== "approval") break;
+      if (body.state === "pending") at.add(id);
     }
     return at;
   });
