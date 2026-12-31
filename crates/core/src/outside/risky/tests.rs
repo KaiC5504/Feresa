@@ -708,6 +708,8 @@ fn a_long_or_broken_text_costs_little() {
         "exec('",
         "'''",
         "a = '\\",
+        "-c 'a b' ",
+        "bash 'a b' ",
         "x = f(",
         "'a b' + ",
         "{\n.",

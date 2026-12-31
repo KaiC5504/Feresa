@@ -1223,21 +1223,25 @@ struct Value {
 }
 
 /// Where a command has the programs that run its texts, and where it stands itself.
-struct Place {
+struct Place<'a> {
     shell_at: Option<usize>,
+    /// The script that the shell runs, which gets what comes after it.
+    script_at: Option<usize>,
     interpreter_at: Option<usize>,
+    /// The interpreter that reads what the command is given.
+    interpreter: Option<&'a str>,
     depth: usize,
     sure: bool,
 }
 
-impl Place {
+impl Place<'_> {
     fn has_reader(&self) -> bool {
         self.shell_at.is_some() || self.interpreter_at.is_some()
     }
 
-    fn is_after_shell(&self, command: &Command, at: usize) -> bool {
-        self.shell_at
-            .is_some_and(|shell| shell < at && !gives_to_script(command, shell, at))
+    fn is_after_shell(&self, at: usize) -> bool {
+        self.shell_at.is_some_and(|shell| shell < at)
+            && self.script_at.is_none_or(|file| file >= at)
     }
 
     /// Whether what stands at `at` is code of an interpreter's own language.
@@ -1247,7 +1251,7 @@ impl Place {
     }
 
     fn is_code(&self, command: &Command, at: usize) -> bool {
-        self.is_after_shell(command, at) || self.is_script(command, at)
+        self.is_after_shell(at) || self.is_script(command, at)
     }
 }
 
@@ -1257,6 +1261,8 @@ struct Command<'a> {
     words: Vec<Option<&'a Word>>,
     /// The words that can name a program, by their place.
     names: Vec<(usize, &'a str)>,
+    /// Those of them that are a shell or an interpreter.
+    readers: Vec<(usize, &'a str)>,
     first: usize,
     name: &'a str,
     called: bool,
@@ -1272,8 +1278,12 @@ impl<'a> Command<'a> {
             let names = !word.quoted || !word.cuts.is_empty() || at == first;
             (names && !word.text.contains(' ')).then(|| (at, name_of(&word.text)))
         });
+        let names: Vec<_> = names.collect();
+        let is_reader = |name: &str| INTERPRETERS.contains(&name) || SHELLS.contains(&name);
+        let readers = names.iter().filter(|(_, name)| is_reader(name));
         Self {
-            names: names.collect(),
+            readers: readers.copied().collect(),
+            names,
             name: name_of(text_at(&words, first)),
             items,
             first,
@@ -1572,9 +1582,12 @@ impl Study {
         });
         let mut names = command.names.iter();
         let interpreter_at = names.find(|(_, name)| INTERPRETERS.contains(name));
+        let shell_at = shell_at.map(|(at, _)| *at);
         let place = Place {
-            shell_at: shell_at.map(|(at, _)| *at),
+            shell_at,
+            script_at: shell_at.and_then(|at| script_of(command, at)),
             interpreter_at: interpreter_at.map(|(at, _)| *at),
+            interpreter: script::interpreter(command),
             depth,
             sure,
         };
@@ -1583,15 +1596,20 @@ impl Study {
         if self.in_script {
             self.script_texts(command, &mut given, depth);
         }
+        let takes_bodies = !command.speaks()
+            && command
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Body(_)))
+            && (place.has_reader()
+                || command.known().any(|word| is_program(&word.text))
+                || script::reader(command).is_some());
         for (at, item) in command.items.iter().enumerate() {
             match item {
                 Item::Group(sub) => self.bracket(command, at, sub, &place, stdin, &mut given),
                 Item::Body(body) => {
-                    let is_code = place.has_reader()
-                        || command.known().any(|word| is_program(&word.text))
-                        || script::reader(command).is_some();
-                    if is_code && !command.speaks() {
-                        let holds = self.code(command, script::interpreter(command), body, depth);
+                    if takes_bodies {
+                        let holds = self.code(command, place.interpreter, body, depth);
                         given.holds.add(holds);
                     }
                 }
@@ -1705,7 +1723,7 @@ impl Study {
                 && !matches!(command.items.get(at + 1), Some(Item::Group(_)));
             given.fetched |= is_bare && self.goes_online(command, at, None);
         } else if is_variable(&word.text)
-            && place.is_after_shell(command, at)
+            && place.is_after_shell(at)
             && is_after_code_flag(command, at)
         {
             let name = variables(&word.text).next().unwrap_or("");
@@ -1727,7 +1745,7 @@ impl Study {
         given: &mut Flow,
     ) {
         let depth = place.depth;
-        let is_after_shell = place.is_after_shell(command, at);
+        let is_after_shell = place.is_after_shell(at);
         // `ssh|python` is a pattern: a command gives its programs something to work on.
         let is_pattern = !place.is_code(command, at)
             && !word.text.contains(char::is_whitespace)
@@ -1752,7 +1770,7 @@ impl Study {
         };
         let interpreter = match command.name {
             "awk" | "gawk" => Some(command.name),
-            _ => script::interpreter(command).filter(|_| place.is_script(command, at)),
+            _ => place.interpreter.filter(|_| place.is_script(command, at)),
         };
         if let Some(name) = interpreter {
             let body = Body {
@@ -2299,13 +2317,16 @@ fn runs_lines(command: &Command) -> bool {
         })
 }
 
-/// Whether what stands at `at` goes to a script that the shell at `shell` runs.
-fn gives_to_script(command: &Command, shell: usize, at: usize) -> bool {
+/// Where the script stands that the shell at `shell` runs, unless it runs code from its flags.
+fn script_of(command: &Command, shell: usize) -> Option<usize> {
     let name = name_of(text_at(&command.words, shell));
     let is_file = |text: &str| is_program(text) || SCRIPT_FILES.contains(&ending(text));
-    let mut between = command.words[shell + 1..at].iter().flatten();
-    let first = between.find(|word| is_code_flag(name, &word.text) || is_file(&word.text));
-    SHELLS.contains(&name) && first.is_some_and(|word| is_file(&word.text))
+    let is_end = |at: &usize| {
+        let text = text_at(&command.words, *at);
+        is_code_flag(name, text) || is_file(text)
+    };
+    let end = (shell + 1..command.words.len()).find(is_end)?;
+    (SHELLS.contains(&name) && is_file(text_at(&command.words, end))).then_some(end)
 }
 
 /// Whether `program` takes what comes after `flag` for code, as in `bash -lc` and `node --print`.
@@ -2325,9 +2346,8 @@ fn is_code_flag(program: &str, flag: &str) -> bool {
 
 /// Whether the word before `at` says that code comes, by the last program before that.
 fn is_after_code_flag(command: &Command, at: usize) -> bool {
-    let mut before = command.names.iter().rev().filter(|(by, _)| *by + 1 < at);
-    let is_reader = |name: &str| INTERPRETERS.contains(&name) || SHELLS.contains(&name);
-    let program = before.find(|(_, name)| is_reader(name));
+    let before = command.readers.partition_point(|(by, _)| *by + 1 < at);
+    let program = command.readers[..before].last();
     let program = program.map_or(command.name, |(_, name)| *name);
     at > 0 && is_code_flag(program, text_at(&command.words, at - 1))
 }
