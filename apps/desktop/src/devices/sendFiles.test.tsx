@@ -288,6 +288,52 @@ describe("sending files to a device", () => {
     expect(button("Update CanvasAlert").disabled).toBe(false);
   });
 
+  /** Opens the box once, closes it, and opens it again with `answer` in the way of what it asks. */
+  async function again(page: Awaited<ReturnType<typeof openPage>>, answer: (method: string, project: string) => Promise<unknown> | undefined) {
+    await openDevice("Laptop");
+    await settle();
+    await page.press("Close");
+    const request = page.conn.request.bind(page.conn);
+    page.conn.request = (method, params) =>
+      (answer(method, (params as { project_id?: string }).project_id ?? "") as ReturnType<typeof request> | undefined) ?? request(method, params);
+    await openDevice("Laptop");
+    await settle();
+  }
+
+  it("a_check_that_failed_does_not_take_the_place_of_what_was_known", async () => {
+    const page = await openPage();
+    const failed = { ...NOTHING, problem: "Laptop did not answer." };
+    let isAway = true;
+    await again(page, (method) => (isAway && method === "device.local_files" ? Promise.resolve(failed) : undefined));
+    expect(rowOf("Feresa")).toBe("Laptop did not answer.");
+    await page.press("Close");
+    isAway = false;
+    const request = page.conn.request.bind(page.conn);
+    page.conn.request = (method, params) => (method.startsWith("device.") ? new Promise(() => {}) : request(method, params));
+    await openDevice("Laptop");
+    expect(rowOf("Feresa")).toBe("2 files, 4 KB · 1 changed on bothSend");
+    expect(rest()).toBe("Checking again…");
+  });
+
+  it("a_project_that_cannot_be_compared_is_known_when_opened_again", async () => {
+    const problem = "Git does not track this project.";
+    const page = await openPage(laptop(), { canvasalert: { ...NOTHING, problem } });
+    await again(page, (method) => (method.startsWith("device.") ? new Promise(() => {}) : undefined));
+    expect(rowOf("CanvasAlert")).toBe(problem);
+    expect(rest()).toBe("Checking again…");
+  });
+
+  it("an_old_answer_about_main_does_not_hold_the_files_back", async () => {
+    const files = [{ path: ".env", bytes: 1024, state: "new" as const }];
+    const both = { canvasalert: { here: SAME, there: branch({ type: "behind", commits: 591 }) } };
+    const page = await openPage(laptop(), { canvasalert: { ...NOTHING, files } }, [], both);
+    await again(page, (method) => (method === "device.default_branch" ? new Promise(() => {}) : undefined));
+    expect(page.view.getByRole<HTMLButtonElement>("button", { name: "Update CanvasAlert" }).disabled).toBe(true);
+    await waitFor(() => page.view.getByRole("button", { name: "Send CanvasAlert's files" }), { timeout: 10_000 });
+    await page.press("Send CanvasAlert's files");
+    expect(page.sent()).toMatchObject([{ files: [{ path: ".env" }] }]);
+  });
+
   it("one_button_updates_main_and_sends_the_ticked_files", async () => {
     const files = [{ path: ".env", bytes: 1024, state: "new" as const }];
     const { conn, press, sent, row } = await canvas({ files }, SAME, branch({ type: "behind", commits: 591 }));

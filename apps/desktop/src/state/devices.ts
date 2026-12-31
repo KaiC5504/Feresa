@@ -20,10 +20,10 @@ const GONE_ON_KEY = "feresa.moves.done";
 const AGAIN_MS = 1_000;
 const AGAIN_MOST_MS = 60_000;
 
-/** How a project stood on a device when it was last compared. */
+/** How a project stood on a device when it was last compared, as `SendFiles` found it. */
 export interface Compared {
   files: LocalFiles;
-  branches?: DefaultBranches;
+  branches?: DefaultBranches | string;
 }
 
 export type Reach = "on" | "off" | "unpaired";

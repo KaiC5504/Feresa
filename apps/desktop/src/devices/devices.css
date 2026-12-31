@@ -363,8 +363,13 @@
   animation: send-light 1.4s ease-in-out infinite;
 }
 
-.send-row[data-waited] :is(.send-about, .btn) {
+.send-row[data-waited] .send-about {
+  overflow: hidden;
   animation: send-words 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.send-row[data-waited] .btn {
+  animation: send-button 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .send-row ~ .send-row {
@@ -472,7 +477,17 @@
   }
 }
 
+/* Words of more than one line push the rows below down gently. */
 @keyframes send-words {
+  from {
+    height: calc(12.5px * var(--lh));
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+
+/* From the 8px that its row gives up for it. */
+@keyframes send-button {
   from {
     opacity: 0;
     filter: blur(4px);
@@ -481,7 +496,7 @@
 
 @keyframes send-line {
   from {
-    height: 0;
+    height: 8px;
     padding-bottom: 0;
     opacity: 0;
   }

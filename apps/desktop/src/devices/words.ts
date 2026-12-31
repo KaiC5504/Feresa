@@ -131,6 +131,14 @@ export function staysWords({ folders, left_out, only_there }: LocalFiles, device
 export const saysNothing = ({ files, only_there, problem, missing_project, left_out }: LocalFiles) =>
   files.length + only_there.length + left_out.length === 0 && problem === undefined && missing_project === undefined;
 
+/** Whether the files alone already tell something, before the default branch was compared. */
+export const saysMore = ({ files, only_there, problem }: LocalFiles) =>
+  problem !== undefined || only_there.length > 0 || files.some(isCompared);
+
+/** Whether both devices could tell how the default branch stands. */
+export const isTold = (branches: DefaultBranches | string | undefined) =>
+  typeof branches === "object" && [branches.here, branches.there].every(({ state }) => state.type !== "unchecked");
+
 const isSame = (branches: DefaultBranches | string | undefined) =>
   typeof branches === "object" && [branches.here, branches.there].every(({ state }) => state.type === "same");
 
@@ -158,7 +166,6 @@ function filesStand(
     ...(only_there.length === 0 ? [] : [`${count(only_there.length, "file")} only on ${device}`]),
   ];
   if (parts.length === 0) {
-    if (branches === undefined) return "Comparing…";
     if (left_out.length > 0) parts.push(`Nothing to send. Never sent: ${some(left_out)}`);
     else parts.push(!isSame(branches) ? "Local files are the same" : isChecked ? "Up to date" : "Up to date when last checked");
   }

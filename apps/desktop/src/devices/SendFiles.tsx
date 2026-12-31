@@ -30,12 +30,13 @@ import {
   filesWords,
   isAtOdds,
   isHeld,
+  isTold,
   isUpToDate,
   megabytes,
   onTheWay,
   partOf,
   projectWords,
-  saysNothing,
+  saysMore,
   staysWords,
 } from "./words";
 import "../picker/FilePicker.css";
@@ -95,12 +96,13 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
     asking.set(what, mine.catch(() => {}));
     return mine;
   }
-  /** Keeps what was found for the next time the box opens; a failure is none of it. */
+  /** Keeps what was found for the next time the box opens. A failure never takes the place of an answer. */
   function keep(project: string) {
     const [files, now] = [found()[project], branches()[project]];
     const known = props.state.lastCompared(id());
-    if (files === undefined || files.problem !== undefined) known.delete(project);
-    else known.set(project, { files, branches: typeof now === "string" ? undefined : now });
+    const before = known.get(project);
+    if (files === undefined || (files.problem !== undefined && before !== undefined && before.files.problem === undefined)) return;
+    known.set(project, { files, branches: isTold(before?.branches) && now !== undefined && !isTold(now) ? before!.branches : now });
   }
   const compare = (projectId: string, picked?: string) =>
     inTurn(`files ${projectId}`, async () => {
@@ -108,6 +110,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
       const asked = props.state.localFiles(id(), projectId, picked);
       const files = await asked.catch((error: unknown): LocalFiles => ({ ...nothing, problem: messageOf(error) }));
       if (gone) return;
+      const wasMissing = isMissing(projectId);
       batch(() => {
         setFound((all) => ({ ...all, [projectId]: files }));
         if (files.missing_project !== undefined) {
@@ -117,6 +120,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
         setAnswered((all) => withMember(all, `files ${projectId}`, true));
       });
       keep(projectId);
+      if (wasMissing && !isMissing(projectId)) void askBranch(projectId);
     });
   const askBranch = (projectId: string, update = false) =>
     inTurn(`branch ${projectId}`, async () => {
@@ -134,16 +138,14 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
   async function compareAll(all: string[]) {
     if (all.length === 0) return;
     for (const one of all) met.add(one);
-    const wereMissing = new Set(all.filter(isMissing));
     // Only an update that was tried knows some of the reasons to stay behind, so those are kept.
     const isKept = (one: string) => hasAnswered("branch", one) && isHeld(branches()[one]);
-    const askable = all.filter((one) => !wereMissing.has(one) && !isKept(one));
+    const askable = all.filter((one) => !isMissing(one) && !isKept(one));
     const files = each([...all], async (one) => {
       if (gone) return;
       await compare(one);
       // GitHub can be slow, and no file waits long for it.
       setTimeout(() => gone || setLate((late) => withMember(late, one, true)), LONGEST_HOLD_MS);
-      if (wereMissing.has(one) && !gone && !isMissing(one)) await askBranch(one);
     });
     const branch = each(askable, async (one) => {
       if (!gone) await askBranch(one);
@@ -178,7 +180,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
     act(async () => {
       setUpdating((all) => withMember(all, project.id, true));
       try {
-        if (canUpdate(branches()[project.id])) await askBranch(project.id, true);
+        if (hasAnswered("branch", project.id) && canUpdate(branches()[project.id])) await askBranch(project.id, true);
         if (files.length > 0) await sendProject(project, files);
         else await compare(project.id);
       } finally {
@@ -215,7 +217,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
   const isKnown = ({ id }: Project) => {
     const local = found()[id];
     if (local === undefined) return false;
-    return isMissing(id) || branches()[id] !== undefined || (late().has(id) && !saysNothing(local));
+    return isMissing(id) || branches()[id] !== undefined || (late().has(id) && saysMore(local));
   };
   const isChecked = ({ id }: Project) => hasAnswered("files", id) && (isMissing(id) || hasAnswered("branch", id));
   /** Whether what the row offers goes by the files as they are now. */
@@ -256,13 +258,16 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
               {(said) => <span class="send-about">{said().about}</span>}
             </Show>
           );
-          const behind = () => isKnown(project) && canUpdate(branches()[project.id]);
+          const isAnswered = () => hasAnswered("branch", project.id);
+          /** With files to send, an old answer about the branch does not hold them back. */
+          const behind = () =>
+            isKnown(project) && canUpdate(branches()[project.id]) && (isAnswered() || !isReady(project) || ticked().length === 0);
           const isUpdating = () => updating().has(project.id);
           const Bring = () => (
             <Button
               size="sm"
               label={behind() ? `Update ${project.name}` : `Send ${project.name}'s files`}
-              disabled={!isReady(project) || (!behind() && ticked().length === 0) || updating().size > 0 || onTheWay(props.device.files)}
+              disabled={!isReady(project) || (behind() ? !isAnswered() : ticked().length === 0) || updating().size > 0 || onTheWay(props.device.files)}
               onClick={() => void bringUp(project, ticked())}
             >
               {isUpdating() ? "Updating…" : behind() ? "Update" : "Send"}
