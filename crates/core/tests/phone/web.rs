@@ -39,6 +39,7 @@ fn page(id: &str) -> LookedPage {
         taken: false,
         pointer: None,
         field: None,
+        ask: None,
         trouble: None,
     }
 }

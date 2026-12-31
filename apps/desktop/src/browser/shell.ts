@@ -1,3 +1,4 @@
+import type { LookedAsk } from "../protocol/LookedAsk";
 import type { OwnerDeed } from "../protocol/OwnerDeed";
 import type { PageFieldKind } from "../protocol/PageFieldKind";
 import type { PageSpot } from "../protocol/PageSpot";
@@ -90,9 +91,9 @@ export type LiveView = { width: number; height: number; scale: number };
 /** How much larger than that size the page is drawn in its element, and how much smaller that shows in the window. */
 export type LiveDrawn = { scale: number; shrinks: number };
 /** What a picture does not say of the page. `pointer` is where Claude points. */
-export type LiveTold = { id: string; field?: PageFieldKind; pointer?: PageSpot };
+export type LiveTold = { id: string; field?: PageFieldKind; pointer?: PageSpot; ask?: LookedAsk };
 /** What the owner does with their finger and keys on the phone. */
-export type OwnerTouch = Extract<OwnerDeed, { deed: "tap" | "scroll" | "type" | "press" }>;
+export type OwnerTouch = Extract<OwnerDeed, { deed: "tap" | "scroll" | "type" | "press" | "answer" }>;
 
 /** How many of Chrome's cookies are in the browser now, and how many are not. */
 export type Copied = { came: number; missed: number };

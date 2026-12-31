@@ -247,6 +247,15 @@ pub enum Request {
         page_id: String,
         act: PageAct,
     },
+    /// A part of a file for a page that asked for one, from byte `at` on; 0 starts it over. Its
+    /// `file_id`, a UUID, goes into the answer once all parts are there. Answers `Done`.
+    PageFilePart {
+        file_id: String,
+        name: String,
+        at: u64,
+        /// Base64.
+        data: String,
+    },
     /// The picture with this number has come: the PC sends the next only then. Answers `Done`.
     PictureSeen {
         page_id: String,
