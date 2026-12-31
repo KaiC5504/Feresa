@@ -26,6 +26,8 @@ struct Gathering: Identifiable {
 /// Files that go to the devices and come from them, from the app's side.
 @Observable final class Files {
     private(set) var transfers: [Transfer] = []
+    /// Those of the Files page; a message's videos show in its chat.
+    var listed: [Transfer] { transfers.filter { $0.chat == nil } }
     private(set) var gathering: [Gathering] = []
     /// What the owner should know about files that are on no card.
     private(set) var notices: [String] = []
@@ -137,10 +139,24 @@ struct Gathering: Identifiable {
         landing = []
         carry.stop()
         Shares.forget()
+        Stills.forget()
         try? FileManager.default.removeItem(at: Self.outgoing)
     }
 
     // MARK: Sending
+
+    func videos(of message: String) -> Transfer? { transfers.first { $0.id == message && $0.chat != nil } }
+
+    /// A message's videos are on their way, also with the app off the screen.
+    func moves(for thread: String) -> Bool { carry.isOn && transfers.contains { $0.chat == thread && $0.state == .moving } }
+
+    /// Nil when it could not be read.
+    static func video(_ item: PhotosPickerItem) async -> Video? {
+        let time = MoreTime()
+        defer { time.end() }
+        guard let taken = try? await item.loadTransferable(type: Original.self)?.item else { return nil }
+        return await Video(NewFile(path: outgoing.appending(path: taken.file).path, name: taken.name, modifiedMs: taken.modifiedMs))
+    }
 
     func send(_ photos: [PhotosPickerItem], to device: String) {
         let still = photos.allSatisfy { $0.supportedContentTypes.contains { $0.conforms(to: .image) } }
@@ -409,6 +425,7 @@ struct Gathering: Identifiable {
 
     func show(_ demo: Demo) { transfers = demo.transfers }
     func showNothing() { transfers = [] }
+    func show(_ transfer: Transfer) { transfers.append(transfer) }
 
     /// A picture that just came from the PC.
     func showLanded() {
@@ -471,6 +488,7 @@ private nonisolated extension URL {
 extension Transfer {
     /// Not over yet.
     var isOpen: Bool { state == .waiting || state == .moving }
+    var progress: Double { bytes == 0 ? 0 : Double(moved) / Double(bytes) }
     var title: String { count > 1 ? "\(first) and \(count - 1) more" : first }
 }
 

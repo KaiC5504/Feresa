@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, Event, Failure, Look, MAX_FRAME, MOST_FILES, NotifyTrouble,
-    OfferedFiles, OtherDevice, PcFrame, Reply, Request, VERSION, decode_request,
+    AppInfo, CLOSE_NOT_PAIRED, Event, Failure, Look, MAX_FRAME, MOST_FILES, MOST_VIDEOS,
+    NotifyTrouble, OfferedFiles, OtherDevice, PcFrame, Reply, Request, VERSION, decode_request,
 };
 use feresa_protocol::{
     ItemId, PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
@@ -346,9 +346,12 @@ impl Talk {
                 thread_id,
                 text,
                 pictures,
+                videos,
             } => {
                 let held = &mut self.pictures;
-                let sent = acts::send(&self.core, held, send_id, thread_id, text, &pictures);
+                let sent = acts::send(
+                    &self.core, held, send_id, thread_id, text, &pictures, videos,
+                );
                 self.work(id, sent);
             }
             Request::Start {
@@ -356,13 +359,18 @@ impl Talk {
                 session,
                 text,
                 pictures,
-            } => match self.pictures.of_message(&send_id, &text, &pictures) {
+                videos,
+            } => match self
+                .pictures
+                .of_message(&send_id, &text, &pictures, &videos)
+            {
                 Ok(images) => {
                     let starting = Starting {
                         send_id,
                         session: *session,
                         text,
                         images,
+                        videos,
                     };
                     let conn = &self.client.conn;
                     let started = starts::start(&self.core, conn, &self.phone, starting);
@@ -819,8 +827,10 @@ fn is_brief(request: &Request) -> bool {
         | Request::Retry { thread_id }
         | Request::RewindUndo { thread_id }
         | Request::Changes { thread_id }
-        | Request::Send { thread_id, .. }
         | Request::Diff { thread_id, .. } => are_short([thread_id]),
+        Request::Send {
+            thread_id, videos, ..
+        } => videos.len() <= MOST_VIDEOS && are_short([thread_id].into_iter().chain(videos)),
         Request::PicturePart { picture_id, .. } => are_short([picture_id]),
         Request::SendNow { thread_id, item_id }
         | Request::RewindCheck { thread_id, item_id }
@@ -862,15 +872,19 @@ fn is_brief(request: &Request) -> bool {
         }
         Request::Log { lines } => log::is_brief(lines),
         Request::Issues { project_id, query } => are_short([project_id, query]),
-        Request::Start { session, .. } => {
+        Request::Start {
+            session, videos, ..
+        } => {
             let issue = session.issue.iter();
             let picks = [&session.model, &session.effort, &session.mode];
-            are_short(
-                [&session.session_id, &session.thread_id, &session.project_id]
-                    .into_iter()
-                    .chain(picks.into_iter().flatten())
-                    .chain(issue.flat_map(|issue| [&issue.title, &issue.url])),
-            )
+            videos.len() <= MOST_VIDEOS
+                && are_short(videos)
+                && are_short(
+                    [&session.session_id, &session.thread_id, &session.project_id]
+                        .into_iter()
+                        .chain(picks.into_iter().flatten())
+                        .chain(issue.flat_map(|issue| [&issue.title, &issue.url])),
+                )
         }
         Request::Folders { path } => are_short(path),
         Request::BringFiles {
@@ -880,6 +894,15 @@ fn is_brief(request: &Request) -> bool {
         } => {
             files.len() <= MOST_FILES
                 && are_short([batch_id].into_iter().chain(folder))
+                && are_short(files.iter().map(|file| &file.name))
+        }
+        Request::BringVideos {
+            send_id,
+            thread_id,
+            files,
+        } => {
+            files.len() <= MOST_VIDEOS
+                && are_short([send_id, thread_id])
                 && are_short(files.iter().map(|file| &file.name))
         }
         Request::FilePart { batch_id, .. }

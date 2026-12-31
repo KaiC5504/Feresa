@@ -55,6 +55,10 @@ struct WaitingEntry: View {
                         Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", icon: .image, size: 17)
                             .type(14).foregroundStyle(Color.text3)
                     }
+                    if message.videos > 0 {
+                        Label(message.videos == 1 ? "1 video" : "\(message.videos) videos", icon: .file, size: 17)
+                            .type(14).foregroundStyle(Color.text3)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

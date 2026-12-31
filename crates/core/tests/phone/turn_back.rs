@@ -127,7 +127,7 @@ impl Desk {
     async fn say(&mut self, text: &str) -> String {
         let sent = self
             .phone
-            .send(self.id.clone(), text.into(), Vec::new(), 60_000);
+            .send(self.id.clone(), text.into(), Vec::new(), None, 60_000);
         within("the message", sent).await.unwrap();
         let mut agent = match self.agent.take() {
             Some(agent) => agent,

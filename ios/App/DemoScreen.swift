@@ -6,7 +6,7 @@ import SwiftUI
 enum DemoScreen: String {
     case home, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, chats, new, issues
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
-    case turns, thinking, compacting, rewound, rewind
+    case turns, thinking, compacting, rewound, rewind, videos
     case nonotify, nonotifydevices
     case laptopoff, files, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
@@ -22,6 +22,7 @@ enum DemoScreen: String {
         case .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .rewind: "turns"
+        case .videos: "quiet"
         case .folded: "turns"
         case .sheet, .browser, .terminal, .changes, .diff, .new, .issues, .files, .nofiles, .folders, .landed: "working"
         case .home, .waits, .devices, .pair, .joined, .card, .chats, .share, .sharecopying, .shareunpaired: "needs_you"
@@ -53,6 +54,9 @@ enum DemoScreen: String {
             if self == .diff, let file = demo.files.first { model.path.append(.file(thread: thread, path: file.path)) }
         case .chat, .unsent, .cards, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind:
             model.path = [.chat(thread: thread)]
+        case .videos:
+            model.path = [.chat(thread: thread)]
+            model.showVideos(in: thread)
         case .question, .plan:
             let item = demo.chat.rows.compactMap { row in
                 if case .ask(let ask) = row.body { ask.itemId } else { nil }

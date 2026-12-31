@@ -53,7 +53,7 @@ private struct RowView: View {
         switch row.body {
         case .you(let text, let pictures, let pictureIds, let files, let queued, _):
             YouRow(
-                text: text, pictures: Int(pictures), links: pictureIds.map { PictureLink(thread: thread, id: $0) },
+                id: row.id, text: text, pictures: Int(pictures), links: pictureIds.map { PictureLink(thread: thread, id: $0) },
                 files: files, queued: queued, isNext: model.sentNow[thread]?.contains(row.id) ?? false,
                 away: model.isAway(thread), sendNow: { Task { await model.sendNow(row.id, in: thread) } },
                 rewind: can.rewind && !queued ? { turnBack(.rewind) } : nil)
@@ -160,6 +160,7 @@ struct RetryButton: View {
 }
 
 private struct YouRow: View {
+    let id: String
     let text: String
     let pictures: Int
     let links: [PictureLink]
@@ -172,11 +173,15 @@ private struct YouRow: View {
     let sendNow: () -> Void
     let rewind: (() -> Void)?
 
+    /// All the files of a message from this phone are videos it has the stills of.
+    private var showsVideos: Bool { !files.isEmpty && files.indices.allSatisfy { Stills.of(id, $0).still != nil } }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
             if !links.isEmpty { PictureLines(links: links).contextMenu { rewindButton } }
             if !text.isEmpty { Bubble(text: text) { rewindButton } }
-            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
+            if showsVideos { VideoLines(message: id, count: files.count).contextMenu { rewindButton } }
+            ForEach(Array((showsVideos ? [] : files).enumerated()), id: \.offset) { _, file in
                 Label(String(file.split(whereSeparator: { "/\\".contains($0) }).last ?? ""), icon: .file, size: 17)
                     .contextMenu { rewindButton }
             }

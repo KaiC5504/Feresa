@@ -40,6 +40,7 @@ fn start(session: &NewSession) -> Request {
         session: Box::new(session.clone()),
         text: "go".into(),
         pictures: Vec::new(),
+        videos: Vec::new(),
     }
 }
 
@@ -261,7 +262,7 @@ async fn a_session_starts_from_an_issue_picked_on_the_phone() {
         effort: None,
         mode: options.mode.clone(),
     };
-    let started = phone.start(picks, issue.message.clone(), Vec::new());
+    let started = phone.start(picks, issue.message.clone(), Vec::new(), None);
     let thread_id = within("starting", started).await.unwrap();
     until("the session is made", || phone.home().waiting.is_empty()).await;
     let made = sessions(&mut lab).await;
@@ -322,7 +323,7 @@ async fn a_session_starts_from_an_issue_kept_on_the_pc() {
         effort: None,
         mode: None,
     };
-    let started = phone.start(picks, issue.message, Vec::new());
+    let started = phone.start(picks, issue.message, Vec::new(), None);
     within("starting", started).await.unwrap();
     until("the session is made", || phone.home().waiting.is_empty()).await;
     let made = sessions(&mut lab).await;

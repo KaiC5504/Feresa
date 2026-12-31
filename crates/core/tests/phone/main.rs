@@ -26,6 +26,7 @@ mod terminals;
 mod tools;
 mod troubles;
 mod turn_back;
+mod videos;
 mod web;
 
 use std::net::UdpSocket;

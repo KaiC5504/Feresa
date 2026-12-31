@@ -210,7 +210,7 @@ struct NewSessionPage: View {
 
     /// As many as the page has room for, so that the words and the buttons stay in view.
     private func lines(in room: CGFloat) -> Int {
-        let photos: CGFloat = written.photos.isEmpty && loading == 0 ? 0 : 86
+        let photos: CGFloat = written.photos.isEmpty && written.videos.isEmpty && loading == 0 ? 0 : 86
         return max(3, Int((room - above - photos - 110) / line))
     }
 }
