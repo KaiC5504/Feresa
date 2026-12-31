@@ -8,6 +8,7 @@ pub mod policy;
 mod runtime;
 mod steps;
 mod store;
+mod waits;
 
 use std::collections::HashMap;
 use std::future::Future;

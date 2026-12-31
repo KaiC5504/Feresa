@@ -1,6 +1,6 @@
 //! Tells from its text whether a command would keep a PC busy.
 
-use crate::commands::{Command, Shell, Word, is_shell, program, split};
+use crate::commands::{Command, Shell, Word, given_to_shell, program, split};
 
 /// Takes a command from the ones that may go to another device, as a comment in it.
 pub(super) const STAYS: &str = "# stays here";
@@ -128,7 +128,7 @@ fn parts(line: &str, shell: Shell) -> Vec<Vec<Word>> {
 
 fn run_by(command: Command) -> Vec<Vec<Word>> {
     let words = unwrapped(command.words);
-    match inner(&words) {
+    match given_to_shell(&words) {
         Some((line, shell)) => parts(&line, shell),
         None if words.is_empty() => Vec::new(),
         None => vec![words],
@@ -155,30 +155,6 @@ fn unwrapped(mut words: Vec<Word>) -> Vec<Word> {
         }
         words.remove(0);
     }
-}
-
-/// The line a shell is given to run, as in `bash -c '…'`.
-fn inner(words: &[Word]) -> Option<(String, Shell)> {
-    let name = program(words.first()?);
-    if !is_shell(&name) {
-        return None;
-    }
-    let powershell = matches!(name.as_str(), "pwsh" | "powershell");
-    let gives = |word: &Word| {
-        let option = word.text.to_lowercase();
-        matches!(
-            option.as_str(),
-            "-c" | "-lc" | "/c" | "//c" | "-command" | "/d/c"
-        )
-    };
-    let at = words.iter().position(gives)?;
-    let rest: Vec<&str> = words[at + 1..].iter().map(|it| it.text.as_str()).collect();
-    let shell = if powershell {
-        Shell::PowerShell
-    } else {
-        Shell::Bash
-    };
-    Some((rest.join(" "), shell))
 }
 
 fn is_light(words: &[Word]) -> bool {

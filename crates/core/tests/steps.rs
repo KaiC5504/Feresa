@@ -166,3 +166,43 @@ async fn a_command_that_runs_on_needs_a_name() {
     }
     lab.stop().await;
 }
+
+#[tokio::test]
+async fn a_long_wait_goes_to_the_background() {
+    let mut lab = Lab::new().await;
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    let session = client.session(&project, false).await;
+    let (_chat, mut agent) = lab.chat(&mut client, &session).await;
+    let loops = "until grep -q done log; do sleep 5; done";
+    for (tool, command) in [
+        ("Bash", loops),
+        ("Bash", "sleep 60"),
+        ("PowerShell", "Start-Sleep -Seconds 90"),
+        ("Bash", "gh pr checks 5 --watch"),
+    ] {
+        let input = serde_json::json!({"command": command, "timeout": 600_000});
+        let (_, answer) = agent.begin_in(tool, None, input).await;
+        assert!(
+            matches!(&answer, HookAnswer::Refuse(why) if why.contains("run_in_background")),
+            "{command}: {answer:?}"
+        );
+    }
+    let on = serde_json::json!({
+        "command": loops, "run_in_background": true, "description": "Wait for the log"
+    });
+    let limited = serde_json::json!({"command": loops, "timeout": 50_000});
+    let whole = serde_json::json!({"command": loops});
+    let short = serde_json::json!({"command": "sleep 5; ls"});
+    for (tool, subagent, input) in [
+        ("Bash", None, on),
+        ("Bash", None, limited),
+        ("Bash", None, short),
+        ("Monitor", None, whole.clone()),
+        ("Bash", Some("agent-1"), whole),
+    ] {
+        let (_, answer) = agent.begin_in(tool, subagent, input.clone()).await;
+        assert_eq!(answer, HookAnswer::Nothing, "{input}");
+    }
+    lab.stop().await;
+}

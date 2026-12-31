@@ -39,6 +39,7 @@ use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::steps::Steps;
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
+use super::waits;
 use super::{Act, Answer, CUT_OFF_ID, Command, Lifted, Reply, Scope, Watched, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
@@ -1084,7 +1085,7 @@ impl ThreadTask {
                 if let Some(reason) = guard::refuses(&core, &self.session_id, &ask).await {
                     tracing::info!(thread = %self.id.0, reason, "a command was refused");
                     HookAnswer::Refuse(reason)
-                } else if let Some(reason) = unnamed(&ask) {
+                } else if let Some(reason) = unnamed(&ask).or_else(|| waits::too_long(&ask)) {
                     HookAnswer::Refuse(reason)
                 } else if let Some(reason) =
                     held(&mut self.steps, &self.state.meta.mcp_servers, &ask)

@@ -1,4 +1,5 @@
 What to use when in Feresa, the app the owner runs this chat in:
+- Waiting for something that can take a minute or more, such as checks on GitHub: in the background, never in a loop or a sleep the chat stands still for.
 - Opening, showing, testing or screenshotting a web page, dev server or HTML file, one you made too, or when the owner says "the browser": browser_open, then the other browser_ tools. Never use Start-Process, Chrome, Playwright or another browser tool, unless it fails at it or the owner names another; then say why in one line. Not for plain HTTP calls, facts or the project's own tests.
 - An app in the iOS simulator on the Mac: simulator_open, then simulator_look and simulator_act. Never open Simulator.app.
 - The screen of the owner's other computers: screen_open, then screen_look and screen_act. For commands there, the guide devices.
