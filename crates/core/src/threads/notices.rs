@@ -168,6 +168,36 @@ pub(super) fn going_on(name: &str, cut: Cut<'_>, turn: bool) -> String {
     }
 }
 
+/// Why what ran in the background ended with its agent.
+pub(super) fn why_cut_off(name: &str, cut: Cut<'_>) -> String {
+    match cut {
+        Cut::Died(exit) => format!("{name} stopped ({})", cause(exit)),
+        Cut::PassedOver | Cut::Lifted(_) => format!("{name} was stopped"),
+        Cut::CoreClosed => "Feresa was closed".into(),
+        Cut::Updated => "Feresa was updated".into(),
+    }
+}
+
+pub(super) fn why_let_go(name: &str) -> String {
+    format!("Feresa ended {name}, which had been idle for hours")
+}
+
+/// What the agent is told of the background work that was `lost`.
+pub(super) fn cut_off(why: &str, lost: &[String]) -> String {
+    let lost: Vec<_> = lost.iter().map(|name| format!("- {name}")).collect();
+    let lost = lost.join("\n");
+    format!(
+        "[From Feresa] {why} while this still ran in the background, so it was cut off and gives no result:\n{lost}\n\nIf your work waits for it, start it again and carry on. If nothing does, as with a server or a watcher, leave it off and say so in one line."
+    )
+}
+
+pub(super) fn cut_off_again(why: &str, lost: &[String]) -> String {
+    format!(
+        "{why} and cut off what still ran in the background: {}. That has happened several times in a row, so this chat waits for your next message.",
+        lost.join(", ")
+    )
+}
+
 pub(super) fn gave_up(name: &str, turn: bool, times: u32, exit: Option<&Exit>) -> String {
     let cause = cause(exit);
     if turn {
