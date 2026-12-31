@@ -109,7 +109,7 @@ export function createThreadStore(
       setQuestions(open.map((item) => item.id));
     }
 
-    const isCard = (item: Item) => item.body.type === "issue_draft" || item.body.type === "skill_card";
+    const isCard = (item: Item) => ["issue_draft", "skill_card", "approval"].includes(item.body.type);
     function listCards() {
       setCards(state.items.filter(isCard).map((item) => item.id));
     }
@@ -313,7 +313,7 @@ export function createThreadStore(
       queued,
       /** The questions waiting for an answer, a subagent's too, oldest first. */
       questions,
-      /** The drafted issues and proposed skills loaded so far, an agent's too, oldest first. */
+      /** The drafted issues, proposed skills and permissions asked for that are loaded, an agent's too, oldest first. */
       cards,
       /** The item's own signal: it fires for that item's updates and no other's. */
       item: (id: string) => signals.get(id)?.[0] ?? missing,

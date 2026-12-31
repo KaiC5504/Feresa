@@ -318,6 +318,7 @@ impl Mapper {
             _ => TurnOutcome::Failed,
         };
         self.close_turn(outcome, None);
+        self.pending.clear();
         self.waiting.clear();
         self.end_carried(|_| true);
         self.flush_meta();
@@ -379,6 +380,7 @@ impl Mapper {
             }
             _ => {}
         });
+        self.background.remove(&item_id.0);
         if let Some(step) = tool_use_id {
             let status = if decision == Decision::Denied {
                 StepStatus::Denied
@@ -388,6 +390,20 @@ impl Mapper {
             self.set_step_status(&step, status);
         }
         self.sync_status();
+    }
+
+    /// An item of the running turn, or one kept past its own.
+    fn known(&self, id: &str) -> Option<&Item> {
+        match self.index.get(id) {
+            Some(&at) => self.items.get(at),
+            None => self.background.get(id),
+        }
+    }
+
+    /// Whether an item is the work of an agent that `is_it`, or of one that agent started.
+    fn made_by(&self, item: &Item, is_it: impl Fn(&Item) -> bool) -> bool {
+        let parent = |item: &Item| self.known(&item.parent_id.as_ref()?.0);
+        std::iter::successors(parent(item), |item| parent(item)).any(is_it)
     }
 
     /// Changes an item of the running turn and sends it again if it changed.
@@ -829,9 +845,23 @@ impl Mapper {
             }
         });
         if agent && ended.is_some() {
+            let is_it = |item: &Item| item.id.0 == tool_use_id;
+            let own = |id: &String| self.known(id).is_some_and(|it| self.made_by(it, is_it));
+            // What it asked the owner has no one left to hear the answer.
+            let asked = |(_, p): &&(ItemId, Pending)| p.tool_use_id.as_ref().is_some_and(own);
+            let asked: Vec<_> = self.pending.iter().filter(asked).cloned().collect();
+            let steps: BTreeSet<String> = self
+                .background
+                .keys()
+                .filter(|id| own(id))
+                .cloned()
+                .collect();
+            for (item_id, pending) in asked {
+                self.pending.retain(|(id, _)| *id != item_id);
+                self.settle(&item_id, pending.tool_use_id, Decision::Expired, None);
+            }
             self.background.remove(tool_use_id);
-            let own = |item: &Item| item.parent_id.as_ref().is_some_and(|p| p.0 == tool_use_id);
-            self.end_carried(own);
+            self.end_carried(|item| steps.contains(&item.id.0));
         }
     }
 
@@ -1132,28 +1162,33 @@ impl Mapper {
     }
 
     /// Closes what the turn left open and ends it. Nothing the turn made changes after this,
-    /// except background agents and their steps still running, which carry on past it.
+    /// except background agents, their steps still running and what those wait for the owner's
+    /// word on, which carry on past it.
     fn close_turn(&mut self, outcome: TurnOutcome, usage: Option<Usage>) {
         // Compacting runs inside a turn; one that ended without its figures was cut short.
         self.meta.compacting = None;
-        let mut agents: BTreeSet<&str> = self.background.keys().map(String::as_str).collect();
-        agents.extend(
-            self.items
-                .iter()
-                .filter(|item| works_in_background(item))
-                .map(|item| item.id.0.as_str()),
-        );
+        let in_background =
+            |item: &Item| works_in_background(item) || self.made_by(item, works_in_background);
+        let asks_on: Vec<ItemId> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| {
+                let step = p.tool_use_id.as_ref().and_then(|id| self.known(id));
+                step.is_some_and(in_background)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         let ids: Vec<(ItemId, bool)> = self
             .items
             .iter()
             .map(|item| {
-                let agent = agents.contains(item.id.0.as_str());
-                let agents_step = item
-                    .parent_id
-                    .as_ref()
-                    .is_some_and(|parent| agents.contains(parent.0.as_str()))
-                    && matches!(&item.body, ItemBody::ToolStep(step) if is_open(step.status));
-                (item.id.clone(), agent || agents_step)
+                let open = match &item.body {
+                    ItemBody::ToolStep(step) => is_open(step.status),
+                    ItemBody::Subagent { status, .. } => is_open(*status),
+                    _ => false,
+                };
+                let carried = open && in_background(item) || asks_on.contains(&item.id);
+                (item.id.clone(), carried)
             })
             .collect();
         for (id, carried) in ids {
@@ -1164,7 +1199,7 @@ impl Mapper {
                 self.update(&id.0, close_open);
             }
         }
-        self.pending.clear();
+        self.pending.retain(|(id, _)| asks_on.contains(id));
         if let Some(turn) = self.turn.take() {
             self.out.push(Effect::Event(ThreadEvent::TurnEnded {
                 turn_id: turn.id,
@@ -1352,7 +1387,7 @@ impl Mapper {
             }
         };
         let step = ask.tool_use_id.clone();
-        let step = step.filter(|id| self.index.contains_key(id));
+        let step = step.filter(|id| self.known(id).is_some());
         let its = |(call, _): &mut (String, String)| ask.tool_use_id.as_ref() == Some(call);
         let held = self.held.extract_if(.., its).next().map(|(_, why)| why);
         let can_allow_for_session = held.is_none()

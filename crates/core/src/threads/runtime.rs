@@ -1991,6 +1991,7 @@ impl ThreadTask {
                 ItemBody::IssueDraft { .. }
                     | ItemBody::SkillCard { .. }
                     | ItemBody::ProjectCard { .. }
+                    | ItemBody::Approval(_)
             )
         };
         self.state.items.iter().filter(is_card).cloned().collect()

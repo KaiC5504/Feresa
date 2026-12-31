@@ -13,7 +13,10 @@ use feresa_agents::{
     AgentDriver, ClaudeDriver, Input, Reattach, Running, ThreadStart, find_claude,
 };
 use feresa_helper_protocol::{Record, RecordBody, read_tape};
-use feresa_protocol::{Decision, ItemBody, ItemId, StepStatus, ThreadEvent, TurnOutcome};
+use feresa_protocol::{
+    Approval, Decision, ItemBody, ItemId, StepStatus, ThreadEvent, ThreadState, ThreadStatus,
+    TurnOutcome,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -532,6 +535,64 @@ async fn a_held_command_waits_for_the_owner_who_sees_why() {
             feresa_testing::until("the command ran", || made.exists()).await;
         } else {
             assert!(!made.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agents_held_command_can_be_answered_after_the_turn_that_started_the_agent() {
+    for (decision, ended) in [
+        (Decision::Allowed, StepStatus::Done),
+        (Decision::Denied, StepStatus::Denied),
+    ] {
+        let s = Setup::new().await;
+        let (mut running, _) = s.told("let an agent run deploy").await;
+        let mut thread = ThreadState::default();
+        let mut turn_over = false;
+        let mut answered = false;
+        loop {
+            match next(&mut running.output).await.expect("claude runs on") {
+                Output::Hook(ask) if ask.point == HookPoint::BeforeShell => {
+                    reply(&running, &ask, HookAnswer::Ask("Look first.".into())).await;
+                }
+                Output::Event(event) => {
+                    turn_over |= matches!(event, ThreadEvent::TurnEnded { .. });
+                    thread.apply(thread.seq + 1, &event).unwrap();
+                }
+                _ => {}
+            }
+            let cards: Vec<(ItemId, Approval)> = thread
+                .items
+                .iter()
+                .filter_map(|item| match &item.body {
+                    ItemBody::Approval(card) => Some((item.id.clone(), card.clone())),
+                    _ => None,
+                })
+                .collect();
+            if turn_over && !answered {
+                let [(_, cut_off), (item_id, open)] = &cards[..] else {
+                    panic!("{cards:?}");
+                };
+                assert_eq!(cut_off.state, Decision::Expired);
+                assert_eq!(open.state, Decision::Pending);
+                assert_eq!(open.detail.as_deref(), Some("Look first.\n\ndeploy"));
+                let input = Input::Approval {
+                    item_id: item_id.clone(),
+                    decision,
+                };
+                running.input.send(input).await.unwrap();
+                answered = true;
+            }
+            let step = thread.items.iter().rev().find_map(|item| match &item.body {
+                ItemBody::ToolStep(step) => Some(step),
+                _ => None,
+            });
+            if answered && step.is_some_and(|step| step.result.is_some()) {
+                assert_eq!(step.unwrap().status, ended);
+                assert_eq!(cards[1].1.state, decision);
+                assert_eq!(thread.status, ThreadStatus::Idle);
+                break;
+            }
         }
     }
 }
