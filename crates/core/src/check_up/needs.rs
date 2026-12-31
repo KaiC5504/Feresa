@@ -81,6 +81,10 @@ fn needed_by(name: &str, file: &Path, root: &Path) -> Option<(Tool, Option<Strin
         "cargo.toml" if has(&["rust-toolchain.toml", "rust-toolchain"]) => (Tool::Rust, None),
         "cargo.toml" => (Tool::Rust, setting(&text(), "rust-version", '=')),
         "package.json" => (Tool::Node, node(&text())),
+        // `uv` and `pyenv` get the Python of such a project.
+        "pyproject.toml" | "requirements.txt" if has(&["uv.lock", ".python-version"]) => {
+            return None;
+        }
         "pyproject.toml" => (Tool::Python, setting(&text(), "requires-python", '=')),
         "requirements.txt" => (Tool::Python, None),
         // The project keeps a Flutter of its own, which `fvm` gets.
@@ -93,10 +97,8 @@ fn needed_by(name: &str, file: &Path, root: &Path) -> Option<(Tool, Option<Strin
             (Tool::Flutter, setting(&text, "flutter", ':'))
         }
         "go.mod" => (Tool::Go, None),
-        _ if [".sln", ".slnx", ".csproj"]
-            .iter()
-            .any(|end| name.ends_with(end)) =>
-        {
+        // The older kind is built by Visual Studio, and Unity writes both kinds for its editor.
+        _ if name.ends_with(".csproj") && !has(&["ProjectSettings"]) && text().contains("Sdk=") => {
             (Tool::DotNet, None)
         }
         _ => return None,
@@ -212,7 +214,17 @@ mod tests {
         write("pinned/rust-toolchain.toml", "");
         write("own/pubspec.yaml", "flutter: \">=9.0\"\nsdk: flutter\n");
         write("own/.fvmrc", "{}");
-        let projects = ["one", "two", "three", "dart", "pinned", "own", "gone"];
+        write("own/tool/pyproject.toml", "requires-python = \">=3.99\"\n");
+        write("own/tool/uv.lock", "");
+        let sdk = r#"<Project Sdk="Microsoft.NET.Sdk">"#;
+        write("game/Game.csproj", sdk);
+        write("game/ProjectSettings/ProjectVersion.txt", "");
+        write("old/Old.sln", "");
+        write("old/Old.csproj", r#"<Project ToolsVersion="15.0">"#);
+        write("net/src/Net/Net.csproj", sdk);
+        let projects = [
+            "one", "two", "three", "dart", "pinned", "own", "game", "old", "net", "gone",
+        ];
         let needs = of(&projects.map(|it| (it.to_owned(), dir.path().join(it))));
         let needs: Vec<_> = needs
             .iter()
@@ -224,6 +236,7 @@ mod tests {
                 ("Rust", "two", Some("1.100")),
                 ("Node", "two", Some("22")),
                 ("Flutter", "three", Some("3.41.0")),
+                (".NET", "net", None),
             ]
         );
     }

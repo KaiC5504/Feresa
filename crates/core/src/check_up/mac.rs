@@ -97,9 +97,11 @@ fn read(said: &str) -> Vec<CheckLine> {
         (Some(version), Some(_)) => fine("Xcode", version),
         (Some(_), None) => unknown("Xcode", "It did not say whether it is set up."),
     });
-    lines.push(match of("git") {
-        Some(version) => fine("Git", version),
-        None => with(
+    lines.push(match (of("git"), of("xcode"), of("set_up")) {
+        (Some(version), ..) => fine("Git", version),
+        // Apple's git refuses to run until Xcode's licence is accepted.
+        (None, Some(_), Some("no")) => unknown("Git", "It does not run until Xcode is set up."),
+        (None, ..) => with(
             problem(
                 "Git",
                 "Git is missing",
@@ -175,6 +177,8 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(lines[4].0, "It goes to sleep after 10 minutes");
+        let waits = ("Git could not be checked".into(), Unknown);
+        assert!(states("xcode=27.2\nset_up=no\ngit=\n").contains(&waits));
         assert!(states("power=battery\n").contains(&("It runs on battery".into(), Problem)));
         assert_eq!(
             states("")

@@ -280,9 +280,11 @@ async fn findings(core: &Arc<Core>) -> Findings {
     let looked = folders.clone();
     let tools = async {
         let needs = match projects {
-            Ok(_) => blocking(move || needs::of(&looked))
-                .await
-                .map_err(|_| NO_ANSWER),
+            // A project's drive can be on the network, and gone.
+            Ok(_) => match timeout(LIMIT, blocking(move || needs::of(&looked))).await {
+                Ok(needs) => needs.map_err(|_| NO_ANSWER),
+                Err(_) => Err(TOO_LONG),
+            },
             Err(why) => Err(why),
         };
         match needs {
@@ -348,12 +350,19 @@ async fn claude(core: &Core) -> (CheckLine, Option<String>) {
 }
 
 async fn github(core: &Core) -> CheckLine {
-    use crate::github::GhError;
+    use crate::github::{GhError, GhOutput};
 
-    let args = ["auth", "status", "--hostname", "github.com"].map(str::to_owned);
-    let said = match core.config.gh.run(args.into(), None).await {
+    let ask = |args: &[&str]| {
+        let args = args.iter().map(|it| (*it).to_owned()).collect();
+        core.config.gh.run(args, None)
+    };
+    let text = |said: GhOutput| {
+        let said = [said.stdout, said.stderr].concat();
+        String::from_utf8_lossy(&said).to_lowercase()
+    };
+    let said = match ask(&["auth", "status", "--hostname", "github.com"]).await {
         Ok(said) if said.status == 0 => return fine(GITHUB, "Signed in"),
-        Ok(said) => [said.stdout, said.stderr].concat(),
+        Ok(said) => text(said),
         Err(GhError::Missing) => return problem(GITHUB, "GitHub CLI is missing", INSTALL),
         Err(GhError::TimedOut) => return unknown(GITHUB, TOO_LONG),
         Err(err) => {
@@ -361,12 +370,13 @@ async fn github(core: &Core) -> CheckLine {
             return unknown(GITHUB, NO_ANSWER);
         }
     };
-    let said = String::from_utf8_lossy(&said).to_lowercase();
-    // `gh` asks GitHub itself, and fails the same way when it gets no answer.
-    if ["timeout", "error connecting", "dial tcp"]
-        .iter()
-        .any(|it| said.contains(it))
-    {
+    // Without internet `gh` calls a good sign-in invalid too, so only GitHub's own refusal counts.
+    let signed_out = said.contains("not logged in")
+        || match ask(&["api", "user", "--hostname", "github.com", "--silent"]).await {
+            Ok(said) => said.status != 0 && text(said).contains("http 401"),
+            Err(_) => false,
+        };
+    if !signed_out {
         return unknown(GITHUB, "GitHub did not answer.");
     }
     let out = problem(GITHUB, "GitHub CLI is signed out", "Sign in with");

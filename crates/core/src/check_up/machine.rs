@@ -95,7 +95,7 @@ impl Machine for ThisPc {
             let (programs, how) = tool.asked();
             // The one that the work itself gets: a tool installed since Feresa started is not on it.
             let path = std::env::var_os("PATH");
-            let mut found = Ok(None);
+            let mut found: io::Result<Option<String>> = Ok(None);
             for program in programs {
                 let Ok(exe) = search(program, path.as_deref(), &[]) else {
                     continue;
@@ -139,6 +139,7 @@ async fn ask(exe: &Path, how: &str) -> io::Result<Option<String>> {
         .current_dir(std::env::temp_dir())
         .env("RUSTUP_AUTO_INSTALL", "0")
         .env("GOTOOLCHAIN", "local")
+        .env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false")
         .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

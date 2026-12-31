@@ -216,6 +216,20 @@ async fn a_check_that_could_not_run_is_unknown_and_not_fine() {
         let told = found.iter().any(|it| it.1.starts_with(what));
         assert!(told, "{what}: {found:?}");
     }
+
+    // What `gh` says of a good sign-in when there is no internet, and then of a revoked one.
+    for (says, state) in [
+        ("The token in keyring is invalid.", Unknown),
+        (
+            "The token is invalid. gh: Bad credentials (HTTP 401)",
+            Problem,
+        ),
+    ] {
+        *pc.gh_says.lock().unwrap() = (1, says);
+        let found = wrong(&mut desk).await;
+        let gh = found.iter().find(|it| it.1.starts_with("GitHub CLI"));
+        assert_eq!(gh.unwrap().0, state, "{says}");
+    }
 }
 
 #[tokio::test]
