@@ -9,7 +9,7 @@ import UserNotifications
     private(set) var home = HomeView(
         sessions: [], on: [:], devices: [], link: .unpaired, pcName: "", seenMs: nil, current: false, waiting: []
     ) { didSet { noteOff() } }
-    /// The devices that could not be reached and were not since. Kept, as after a start it takes a while to find out,
+    /// The devices that could not be reached and have not told of their sessions since. Kept, as after a start it takes a while to find out,
     /// and trying again says nothing yet.
     private(set) var off = Set(UserDefaults.standard.stringArray(forKey: "off") ?? []) {
         didSet { UserDefaults.standard.set(Array(off), forKey: "off") }
@@ -416,11 +416,8 @@ import UserNotifications
     private func noteOff() {
         var now = off.intersection(home.devices.map(\.id))
         for device in home.devices {
-            switch device.link {
-            case .away: now.insert(device.id)
-            case .connected: now.remove(device.id)
-            case .connecting, .unpaired: break
-            }
+            // Connected alone is too early: what it says of its sessions comes a moment later.
+            if device.isAway { now.insert(device.id) } else if device.current { now.remove(device.id) }
         }
         if now != off { off = now }
     }

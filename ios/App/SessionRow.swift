@@ -57,7 +57,7 @@ struct SessionRow: View {
         if let place = session.movedTo {
             Icon(model.home.devices.first { $0.name == place }?.icon ?? .desktop, size: 20).foregroundStyle(Color.text3)
         } else if isOff {
-            StatusMark(kind: session.mark == .running ? .idle : session.mark.kind).grayscale(1).opacity(0.6)
+            StatusMark(kind: session.mark == .running ? .idle : session.mark.kind).grayscale(1).compositingGroup().opacity(0.6)
         } else if session.mark == .running {
             WorkRing(plan: session.plan)
         } else {

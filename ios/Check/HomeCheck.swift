@@ -92,6 +92,18 @@ final class HomeCheck: XCTestCase {
         swipeBack(app)
         line.tap()
         XCTAssert(working.waitForNonExistence(timeout: 5), "a second tap did not close it")
+
+        app.terminate()
+        app.launchArguments = ["-Screen", "home"]
+        app.launch()
+        XCTAssert(working.waitForExistence(timeout: 20), "its sessions did not go back once it was on")
+        XCTAssertFalse(line.exists, "still off although it is connected")
+
+        app.terminate()
+        app.launchArguments = ["-Screen", "away"]
+        app.launch()
+        XCTAssert(app.staticTexts["Lighthouse · Was working"].firstMatch.waitForExistence(timeout: 20), "closed although all are off")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working' AND NOT label CONTAINS 'Was'")).firstMatch.exists)
     }
 
     @MainActor

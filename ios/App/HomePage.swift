@@ -133,12 +133,13 @@ private struct OffLine: View {
 
     var body: some View {
         let count = "\(group.sessions.count) session\(group.sessions.count == 1 ? "" : "s")"
+        // The card above says it of an only device, but not while the app tries to reach it.
+        let isSaid = model.away && !model.hasSeveral
         HStack(spacing: 14) {
             Icon(group.device.icon, size: 20).frame(width: 34)
             VStack(alignment: .leading, spacing: 2) {
-                // With one device, the card above says that it can't be reached and since when.
-                Text(model.hasSeveral ? "\(group.device.name) is off" : count).type(17, .medium).lineLimit(1)
-                Text(!model.hasSeveral ? "As last seen" : group.device.seenMs.map { "\(count), last seen \(lastSeen($0))" } ?? count)
+                Text(isSaid ? count : "\(model.name(group.device).leading) is off").type(17, .medium).lineLimit(1)
+                Text(isSaid ? "As last seen" : group.device.seenMs.map { "\(count), last seen \(lastSeen($0))" } ?? count)
                     .type(15).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -201,10 +202,10 @@ extension Model {
 
     var allOff: Bool { home.devices.allSatisfy { off.contains($0.id) } }
 
-    /// The device of a session that is not on the one most of them are on.
+    /// The device of a session that is not on the one most of them are on, of the devices that are not off.
     func unusualDevice(of session: HomeSession) -> PairedDevice? {
         guard hasSeveral, let own = home.on[session.sessionId] else { return nil }
-        let counts = Dictionary(home.on.values.map { ($0, 1) }, uniquingKeysWith: +)
+        let counts = Dictionary(home.on.values.filter { !off.contains($0) }.map { ($0, 1) }, uniquingKeysWith: +)
         let most = home.devices.max { (counts[$0.id] ?? 0) < (counts[$1.id] ?? 0) }
         return own == most?.id ? nil : device(own)
     }

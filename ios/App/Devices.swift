@@ -76,7 +76,7 @@ struct DeviceLabel: View {
     var body: some View {
         HStack(spacing: 5) {
             Icon(device.icon, size: 16)
-            Text(device.isAway ? "\(device.name), off" : device.name).lineLimit(1)
+            Text(device.name).lineLimit(1)
         }
     }
 }
