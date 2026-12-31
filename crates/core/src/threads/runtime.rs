@@ -1350,7 +1350,7 @@ impl ThreadTask {
             let point = self.agent_point();
             self.storage.schedule(self.state.seq, &point);
         }
-        if self.tape_full() && self.quiet() {
+        if self.tape_full() && self.has_reported() {
             tracing::info!(thread = %self.id.0, "the agent's tape is past its limit; letting the agent go");
             self.drop_agent().await;
         }
@@ -1364,7 +1364,12 @@ impl ThreadTask {
 
     /// The agent has nothing left to do, and ending it loses nothing.
     fn quiet(&self) -> bool {
-        !self.holds_messages() && self.resting() && self.reports_until.is_none()
+        !self.holds_messages() && self.resting()
+    }
+
+    /// Quiet, with nothing that has just ended in the background left to report.
+    fn has_reported(&self) -> bool {
+        self.quiet() && self.reports_until.is_none()
     }
 
     /// A message is on its way to the agent, or waits for more than the end of its turn.
@@ -1863,7 +1868,7 @@ impl ThreadTask {
         };
         let driver = self.core.config.drivers.get(self.kind);
         let installed = driver.as_ref().and_then(|driver| driver.install());
-        installed.is_some_and(|it| newer(&it.version, running)) && self.quiet()
+        installed.is_some_and(|it| newer(&it.version, running)) && self.has_reported()
     }
 
     /// Starts the agent again on the updated program, as its next message would have.
@@ -2293,7 +2298,7 @@ impl ThreadTask {
             self.background_changed().await;
         }
         let running = self.tasks_running().count();
-        if running < running_before {
+        if running < running_before && self.agent.is_some() {
             self.reports_until = Some(Instant::now() + REPORT_WAIT);
         }
         if (running == 0) != (running_before == 0) {
