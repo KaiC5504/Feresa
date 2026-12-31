@@ -62,11 +62,12 @@ pub(super) async fn is_merged(
     pull: &Pull,
     until: Instant,
 ) -> anyhow::Result<bool> {
-    if pull.head.is_empty() {
+    // Of several states, one at most was merged.
+    if pull.head.is_empty() || pull.head.contains(' ') {
         return Ok(false);
     }
     let merge = merge_of(core, home, pull, until).await?;
-    Ok(merge.is_some_and(|merge| pull.head.split(' ').all(|head| head == merge.head)))
+    Ok(merge.is_some_and(|merge| pull.head == merge.head))
 }
 
 /// The paths a commit has, and the ids of what is there.

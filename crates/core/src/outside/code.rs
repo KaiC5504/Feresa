@@ -589,11 +589,13 @@ fn has_head(pull: &Pull, head: &str) -> bool {
     !head.is_empty() && pull.head.split(' ').any(|it| it == head)
 }
 
-/// Whether the session is known to have this code, or a newer state of it.
+/// Whether the session is known to have this code, or a newer state of it that the owner let run.
+/// Without their OK each state counts by itself, as only the newest may be what is merged later.
 async fn is_covered(folder: &Path, had: &[Pull], pull: &Pull) -> bool {
     let its = had.iter().find(|it| it.here && is_same(it, pull));
     match its {
-        Some(it) => stands_on(folder, it, pull).await,
+        Some(it) if it.allowed => stands_on(folder, it, pull).await,
+        Some(it) => pull.head.split(' ').all(|head| has_head(it, head)),
         None => false,
     }
 }
@@ -650,10 +652,10 @@ async fn take(
     let mut had = had.await?.into_iter();
     let had = had.find(|it| it.here && !it.head.is_empty() && is_same(it, &pull));
     if let Some(had) = had {
-        if !pull.allowed && stands_on(folder, &had, &pull).await {
+        if !pull.allowed && is_covered(folder, std::slice::from_ref(&had), &pull).await {
             return Ok(());
         }
-        if !stands_on(folder, &pull, &had).await {
+        if !(pull.allowed || had.allowed) || !stands_on(folder, &pull, &had).await {
             pull.allowed &= had.allowed;
             join(&mut pull, had);
         }
@@ -968,6 +970,11 @@ async fn home(core: &Core, id: &SessionId) -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(session.workdir))
 }
 
+async fn is_merged_in(core: &Core, id: &SessionId, pull: &Pull) -> anyhow::Result<bool> {
+    let until = Instant::now() + LOOK_AROUND;
+    merged::is_merged(core, &home(core, id).await?, pull, until).await
+}
+
 /// The code of others in the session that the owner has not let run, by what is in its folders now.
 /// What is about to come with the command `call` is left out, and so is what the project merged.
 async fn waiting_in(
@@ -990,10 +997,8 @@ async fn waiting_in(
         }
     }
     let mut unsure = Vec::new();
-    let mut at_head = Vec::new();
     for folder in folders {
         for pull in commits::whose(core, folder, "HEAD", Some(until)).await? {
-            at_head.push(pull.clone());
             if is_covered(folder, &had, &pull).await {
                 continue;
             }
@@ -1015,13 +1020,8 @@ async fn waiting_in(
     let home = home(core, id).await?;
     let mut left = Vec::new();
     for pull in waiting {
-        // The folder can be at an older state than the newest that came.
-        let here = at_head.iter().filter(|it| is_same(it, &pull));
-        for it in std::iter::once(&pull).chain(here) {
-            if !merged::is_merged(core, &home, it, until).await? {
-                left.push(pull);
-                break;
-            }
+        if !merged::is_merged(core, &home, &pull, until).await? {
+            left.push(pull);
         }
     }
     Ok(left)
@@ -1173,7 +1173,9 @@ async fn would_run(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result
         let its = had.iter().find(|it| is_same(it, &pull));
         let is_allowed =
             its.is_some_and(|it| it.allowed && pull.head.split(' ').all(|head| has_head(it, head)));
-        if !is_allowed {
+        // What a fetch brings is known only by its end.
+        let is_named = matches!(one.how, How::Named { .. });
+        if !is_allowed && !(is_named && is_merged_in(core, id, &pull).await?) {
             code.push(pull);
         }
     }
