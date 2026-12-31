@@ -57,6 +57,56 @@ final class HomeCheck: XCTestCase {
     }
 
     @MainActor
+    func testTheSessionsOfADeviceThatIsOffFoldBelow() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "home"]
+        app.launch()
+        let line = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Travel laptop is off'")).firstMatch
+        let working = app.staticTexts["New icon set"].firstMatch
+        XCTAssert(working.waitForExistence(timeout: 20), "Home did not show")
+        XCTAssertFalse(line.exists, "off although it is connected")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working'")).count, 2)
+
+        app.terminate()
+        app.launchArguments = ["-Screen", "laptopoff"]
+        app.launch()
+        XCTAssert(line.waitForExistence(timeout: 20), "nothing says that the laptop is off")
+        XCTAssertFalse(working.exists, "its session still shows")
+        XCTAssertFalse(app.staticTexts["Harbor"].exists, "its project still shows")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working'")).count, 1)
+        XCTAssertEqual(app.buttons["Home"].firstMatch.value as? String, "1 waiting for you")
+        XCTAssertGreaterThan(line.frame.minY, app.staticTexts["Tide warnings"].firstMatch.frame.maxY, "not below what works")
+
+        app.swipeUp()
+        line.tap()
+        XCTAssert(working.waitForExistence(timeout: 5), "a tap did not open it")
+        let words = app.staticTexts["Harbor · Was working"].firstMatch
+        XCTAssert(words.exists)
+        XCTAssert(app.staticTexts["Harbor · Needs you"].exists)
+        for _ in 0..<3 where !working.isHittable { app.swipeUp() }
+        sleep(1)
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "off-open.png"))
+        working.tap()
+        XCTAssert(app.buttons["Back"].firstMatch.waitForExistence(timeout: 5), "its chat did not open")
+        swipeBack(app)
+        line.tap()
+        XCTAssert(working.waitForNonExistence(timeout: 5), "a second tap did not close it")
+
+        app.terminate()
+        app.launchArguments = ["-Screen", "home"]
+        app.launch()
+        XCTAssert(working.waitForExistence(timeout: 20), "its sessions did not go back once it was on")
+        XCTAssertFalse(line.exists, "still off although it is connected")
+
+        app.terminate()
+        app.launchArguments = ["-Screen", "away"]
+        app.launch()
+        XCTAssert(app.staticTexts["Lighthouse · Was working"].firstMatch.waitForExistence(timeout: 20), "closed although all are off")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working' AND NOT label CONTAINS 'Was'")).firstMatch.exists)
+    }
+
+    @MainActor
     func testWhatWaitsComesUpOnce() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-Screen", "waits"]
@@ -160,7 +210,7 @@ final class HomeCheck: XCTestCase {
         try picture("empty")
         let narrow = field.frame
         let row = app.descendants(matching: .any)["message box"].firstMatch.frame
-        for name in ["Add photos", "Stop"] {
+        for name in ["Add photos or videos", "Stop"] {
             let button = app.buttons[name].firstMatch.frame
             print("BOX \(name) \(button.midY - row.midY) points below the middle of \(row.height)")
             XCTAssertEqual(button.midY, row.midY, accuracy: 0.6, "\(name) is not in the middle of the box")

@@ -40,6 +40,11 @@ extension Model {
         return phone?.deviceOf(threadId: thread) ?? home.devices.first
     }
 
+    func isOff(_ session: HomeSession) -> Bool {
+        guard let id = hasSeveral ? home.on[session.sessionId] : home.devices.first?.id else { return false }
+        return off.contains(id)
+    }
+
     func isAway(_ thread: String) -> Bool { device(of: thread)?.isAway ?? away }
 
     /// What is shown of the chat is how it is now.
@@ -71,7 +76,7 @@ struct DeviceLabel: View {
     var body: some View {
         HStack(spacing: 5) {
             Icon(device.icon, size: 16)
-            Text(device.isAway ? "\(device.name), off" : device.name).lineLimit(1)
+            Text(device.name).lineLimit(1)
         }
     }
 }

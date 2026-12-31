@@ -25,12 +25,13 @@ struct AwayCard: View {
         .surface()
         .padding(.init(top: 8, leading: 16, bottom: 0, trailing: 16))
     }
+}
 
-    private func lastSeen(_ ms: Int64) -> String {
-        let at = Date(timeIntervalSince1970: Double(ms) / 1000)
-        return Calendar.current.isDateInToday(at)
-            ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.dateTime.day().month())
-    }
+/// The time today, or else the day.
+func lastSeen(_ ms: Int64) -> String {
+    let at = Date(timeIntervalSince1970: Double(ms) / 1000)
+    return Calendar.current.isDateInToday(at)
+        ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.dateTime.day().month())
 }
 
 /// A message that is not with the PC yet.
