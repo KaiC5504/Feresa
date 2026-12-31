@@ -110,6 +110,8 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 
 `watch.sh` runs there while a session's command is connected to the Mac, and says which simulator each connection uses (`crates/core/src/programs/mac.rs` finds the connections). Claude's tools go the way of the browser's: `simulator.use`, `simulator.asked`, then `apps/desktop/src/simulator/claude.ts`, over what it shares with the browser in `browser/works.ts`.
 
+`claude.ts` knows when Claude has finished with a simulator and tells the window's program, which counts the five minutes and then sends `finish.sh`: that shuts it down unless something else on the Mac uses it. `users.sh`, which `watch.sh` has too, finds what does.
+
 By hand, in a dev app: + menu, "Simulator", pick one, and wait until its home screen has icons. Tap an app, scroll, swipe up from the bottom, type in the search, turn it, and close the tab; `xcrun simctl list devices booted` on the Mac then no longer lists it. After a new Xcode, do this first.
 
 ## App tabs

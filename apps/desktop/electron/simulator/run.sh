@@ -42,7 +42,8 @@ elif [ -e "$mine" ]; then
   echo __TOKEN__ > "$mine"
 fi
 xcrun simctl bootstatus __UDID__ > /dev/null
-"$program" __UDID__ __LONGEST__
+# The name tells finish.sh whose it is.
+(exec -a "simulator-__TOKEN__" "$program" __UDID__ __LONGEST__)
 code=$?
 # A command still works with it, and nobody is left to shut it down after that.
 [ $code = 4 ] && rm -f "$mine" && exit 0

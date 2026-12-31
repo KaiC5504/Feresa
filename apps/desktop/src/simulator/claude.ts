@@ -1,5 +1,6 @@
-import { batch, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { doing, notPut, pointIn, settled } from "../browser/asked";
+import { createDone } from "../browser/done";
 import { createPreviewed, createPreviews } from "../browser/previews";
 import { createUnseen } from "../browser/unseen";
 import { type Ask, createWorks, wordsFor } from "../browser/works";
@@ -72,6 +73,12 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
 
   const [commands, setCommands] = createSignal<MacCommand[]>([]);
   const [uses, setUses] = createSignal<Use[]>([]);
+
+  /** The chats whose Claude used each since it was started. */
+  const [users, setUsers] = createSignal<Record<string, Record<string, string>>>(carry("simulators users", (): Record<string, Record<string, string>> => users()) ?? {});
+  const usedBy = (udid: string, thread: string, session: string) => {
+    if (users()[udid]?.[thread] === undefined) setUsers((all) => ({ ...all, [udid]: { ...all[udid], [thread]: session } }));
+  };
 
   const projectOf = (session: string) => {
     const project = state.sessions().find(({ id }) => id === session)?.project_id;
@@ -252,6 +259,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     works.goOn(ask);
     return works.inTurn(udid, ask, async () => {
       works.use(udid, thread, session, doingIn(task, one.name));
+      usedBy(udid, thread, session);
       const screen = await ready(udid, ask, session);
       let text = "";
       let before = screen.changes();
@@ -272,7 +280,10 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     shell.onState((now) => {
       if (now.state === "starting" && now.step === "starting") started.set(now.udid, Infinity);
       else if (now.state === "running" && started.get(now.udid) === Infinity) started.set(now.udid, performance.now());
-      else if (now.state === "off") started.delete(now.udid);
+      else if (now.state === "off") {
+        started.delete(now.udid);
+        setUsers(({ [now.udid]: _, ...rest }) => rest);
+      }
     }),
   );
 
@@ -297,7 +308,8 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
         if (one === undefined || command === undefined) return;
         // At once: a tab that nothing uses yet would close, as the turn may be over.
         batch(() => {
-          if (!put(command.session_id, command.thread_id, one)) return;
+          put(command.session_id, command.thread_id, one);
+          usedBy(udid, command.thread_id, command.session_id);
           setUses((all) => [...all.filter((use) => use.port !== port || use.udid !== udid), { ...command, udid }]);
         });
       })().catch((error: unknown) => console.warn("a simulator in use was not shown", error));
@@ -336,7 +348,28 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   });
   onCleanup(() => screens.forEach((screen) => screen.close()));
 
-  const unseen = createUnseen("simulator", conn, state, state.hasSimulator, (session) => atWork(session) !== undefined);
+  const done = createDone(conn);
+  createEffect(
+    on(conn.state, (now) => {
+      if (now === "open") for (const thread of new Set(Object.values(users()).flatMap(Object.keys))) void done.ask(thread);
+    }),
+  );
+  const isGone = (session: string) => state.lists().state === "ready" && !state.sessions().some(({ id }) => id === session);
+  const finished = createMemo(() =>
+    Object.entries(users()).flatMap(([udid, chats]) => {
+      const isUsed = simulators.isPicked(udid) || works.workIn(udid)?.taken || uses().some((use) => use.udid === udid);
+      return !isUsed && Object.entries(chats).every(([thread, session]) => done.has(thread) || isGone(session)) ? [udid] : [];
+    }),
+  );
+  // Before a tab closes by itself, which would shut down what has no count yet.
+  createEffect(
+    on(finished, (now, before = Object.keys(users())) => {
+      for (const udid of now) if (!before.includes(udid)) void shell.finish(udid, true).catch(() => {});
+      for (const udid of before) if (!now.includes(udid)) void shell.finish(udid, false).catch(() => {});
+    }),
+  );
+
+  const unseen = createUnseen("simulator", conn, state, state.hasSimulator, (session) => atWork(session) !== undefined, undefined, done);
 
   const previewed = createPreviewed(state, (session) => atWork(session)?.work);
   const previews = createPreviews(

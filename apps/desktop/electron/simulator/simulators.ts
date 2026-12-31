@@ -9,8 +9,10 @@ import type { Commands, Shell } from "../shell";
 import { PartReader } from "./parts";
 import copySource from "./copy.m?raw";
 import copying from "./copy.sh?raw";
+import finishing from "./finish.sh?raw";
 import script from "./run.sh?raw";
 import source from "./simulator.m?raw";
+import users from "./users.sh?raw";
 import watching from "./watch.sh?raw";
 
 const HOST = "mac";
@@ -21,13 +23,15 @@ const TRIES = 5;
 const LONGEST = 1600;
 const HERE_EVERY = 20_000;
 const RESTS_FOR = 30 * 60_000;
+/** A quick follow-up does not wait for it to start again. */
+const FINISHED_FOR = 5 * 60_000;
 /** A script connects several times, and the next one may come soon. */
 const WATCHES_ON = 30_000;
 const WATCHES_AGAIN = 5_000;
 const versionOf = (source: string) => createHash("sha256").update(source).digest("hex").slice(0, 12);
 const VERSION = versionOf(source);
 
-type Running = Pick<Simulating, "ssh" | "tries" | "begun" | "resting" | "leaving" | "restsUntil" | "said"> & { reader: PartReader; rests?: () => void };
+type Running = Pick<Simulating, "ssh" | "tries" | "token" | "begun" | "resting" | "leaving" | "restsUntil" | "said"> & { reader: PartReader; rests?: () => void };
 
 const isUdid = (udid: unknown): udid is string => typeof udid === "string" && /^[0-9A-F-]{36}$/.test(udid);
 const lines = (text: string) => text.replace(/\r/g, "").trim();
@@ -104,6 +108,8 @@ export class Simulators {
   private front: string | undefined;
   /** Those Claude uses, whose picture goes on out of view. */
   private readonly claudes: Set<string>;
+  /** Those Claude has finished with, until they are shut down. */
+  private readonly finished = new Map<string, { until: number; stop(): void }>();
   /** The commands' connections to the Mac, by this PC's port, and the simulators each was seen to use. */
   private readonly commandsUse: Map<number, Set<string>>;
   /** All that the watch has said, which it says once: also of a port the core has not told of yet, or tells of again. */
@@ -124,6 +130,7 @@ export class Simulators {
       this.attend(udid, { ...one, restsUntil: undefined, reader: this.reader(udid, { rest, words, begun: one.begun }) });
       if (restsUntil !== undefined) this.restFor(udid, restsUntil - Date.now());
     }
+    for (const [udid, until] of kept?.finished ?? []) this.shutIn(udid, until - Date.now());
     if (kept?.watch !== undefined) this.hearWatch(kept.watch);
     if (kept?.isFollowed && shell.window !== undefined) this.follow(shell.window);
     if (kept !== undefined) this.watchOrNot();
@@ -137,7 +144,8 @@ export class Simulators {
   keep(): KeptSimulators {
     const running = [...this.running].map(([udid, { reader, rests: _, ...one }]): [string, Simulating] => [udid, { ...one, rest: reader.rest, words: reader.words }]);
     const { front, claudes, commandsUse, watched, watch, followed } = this;
-    return { running: new Map(running), front, claudes, commandsUse, watched, watch, isFollowed: followed !== undefined };
+    const finished = new Map([...this.finished].map(([udid, { until }]) => [udid, until]));
+    return { running: new Map(running), front, claudes, finished, commandsUse, watched, watch, isFollowed: followed !== undefined };
   }
 
   private say(state: SimulatorState) {
@@ -151,9 +159,10 @@ export class Simulators {
   private start(udid: string, tries = 1, before?: Running) {
     if (tries === 1) this.say({ udid, state: "starting", step: "reaching" });
     const ssh = connect("sim");
+    const token = randomUUID();
     const { resting = false, leaving = false, restsUntil, rests } = before ?? {};
-    this.attend(udid, { ssh, tries, begun: false, resting, leaving, restsUntil, said: "", reader: this.reader(udid), ...(rests === undefined ? {} : { rests }) });
-    ssh.stdin.write(filled(script, { UDID: udid, VERSION, TOKEN: randomUUID(), LONGEST: String(LONGEST), SOURCE: source }));
+    this.attend(udid, { ssh, tries, token, begun: false, resting, leaving, restsUntil, said: "", reader: this.reader(udid), ...(rests === undefined ? {} : { rests }) });
+    ssh.stdin.write(filled(script, { UDID: udid, VERSION, TOKEN: token, LONGEST: String(LONGEST), SOURCE: source }));
   }
 
   private reader(udid: string, from?: ConstructorParameters<typeof PartReader>[1]) {
@@ -226,7 +235,7 @@ export class Simulators {
     const ssh = connect("plain");
     this.hearWatch({ ssh, rest: "" });
     ssh.stderr.resume();
-    ssh.stdin.end(watching.replace(/\r/g, ""));
+    ssh.stdin.end(filled(watching, { USERS: users }));
   }
 
   private hearWatch(watch: NonNullable<KeptSimulators["watch"]>) {
@@ -296,10 +305,38 @@ export class Simulators {
     });
   }
 
-  /** Its tab is closed. A command that uses it has it until it ends. */
+  /** Claude has finished with it, or not after all. */
+  private finish(udid: string, isFinished: boolean) {
+    this.finished.get(udid)?.stop();
+    this.finished.delete(udid);
+    if (isFinished) this.shutIn(udid, FINISHED_FOR);
+  }
+
+  private shutIn(udid: string, ms: number) {
+    const stop = this.shell.life.after(Math.max(0, ms), () => void this.shutFinished(udid));
+    this.finished.set(udid, { until: Date.now() + ms, stop });
+  }
+
+  private async shutFinished(udid: string) {
+    const count = this.finished.get(udid);
+    const one = this.running.get(udid);
+    const said = this.isUsed(udid) ? "used" : await ask(filled(finishing, { USERS: users, UDID: udid, TOKEN: one?.token ?? randomUUID() })).then((out) => lines(out.toString()), () => undefined);
+    const isSame = this.running.get(udid) === one;
+    if (said === "off" && isSame) {
+      this.finish(udid, false);
+      this.leave(udid);
+      return this.say({ udid, state: "off", why: "Claude finished with it five minutes ago." });
+    }
+    if (this.finished.get(udid) !== count) return;
+    // Without a connection to it, asking again would only wake a Mac that sleeps.
+    this.finish(udid, said === "used" || one !== undefined);
+  }
+
+  /** Its tab is closed. A command that uses it has it until it ends, and a follow-up may come for one Claude used. */
   private close(udid: string) {
     const one = this.running.get(udid);
     this.claudes.delete(udid);
+    if (this.finished.has(udid)) return this.rest(udid);
     if (one === undefined || !this.isUsed(udid)) return this.leave(udid);
     this.rest(udid);
     one.leaving = true;
@@ -344,6 +381,7 @@ export class Simulators {
       else if (this.front === udid) this.front = undefined;
       if (!(this.front === udid && this.shell.isSeen) && !this.claudes.has(udid)) this.rest(udid);
     }),
+    simulator_finish: this.on(({ udid, isFinished }: { udid: string; isFinished: boolean }) => this.finish(udid, isFinished)),
     simulator_leave: this.on(({ udid }) => this.close(udid)),
     simulator_watch: ({ ports }: { ports: number[] }) => this.watchCommands(ports.filter(Number.isInteger)),
     simulator_copy: this.on(async ({ udid, text }: { udid: string; text: string }) => {
@@ -351,12 +389,15 @@ export class Simulators {
       await ask(filled(copying, { UDID: udid, VERSION: versionOf(copySource), SOURCE: copySource, TEXT }));
     }),
     simulator_shut: this.on(({ udid }) => {
+      this.finish(udid, false);
       this.leave(udid, { do: "shut" });
       this.say({ udid, state: "off" });
     }),
     simulator_order: this.on(({ udid, order }: { udid: string; order: SimulatorOrder }) => {
       const one = this.running.get(udid);
       if (one !== undefined) this.tell(one, order);
+      // Whoever still uses it by hand is not cut off.
+      if (this.finished.has(udid)) this.finish(udid, true);
     }),
     simulator_save: this.on(({ udid, name }: { udid: string; name: string }) => this.save(udid, String(name))),
   };

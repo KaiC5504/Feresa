@@ -262,6 +262,8 @@ export type Ssh = ChildProcessByStdio<Writable, Readable, Readable>;
 export type Simulating = {
   ssh: Ssh;
   tries: number;
+  /** Its program on the Mac has this in its name. */
+  token: string;
   begun: boolean;
   resting: boolean;
   /** When one out of view is to end. */
@@ -296,6 +298,8 @@ export type KeptSimulators = {
   running: Map<string, Simulating>;
   front: string | undefined;
   claudes: Set<string>;
+  /** Those Claude has finished with, and when each is to be shut down. */
+  finished: Map<string, number>;
   commandsUse: Map<number, Set<string>>;
   watched: Map<number, Set<string>>;
   watch: { ssh: Ssh; rest: string } | undefined;

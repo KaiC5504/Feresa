@@ -46,6 +46,11 @@ export interface SimulatorShell {
   show(udid: string, claude?: boolean): Promise<void>;
   /** Out of view, or no longer used by `claude`: with neither, it runs on for a while without its picture being sent. */
   rest(udid: string, claude?: boolean): Promise<void>;
+  /**
+   * Claude has finished with it: whoever started it, it is shut down in five minutes, unless something uses it then or
+   * this is taken back.
+   */
+  finish(udid: string, isFinished: boolean): Promise<void>;
   /** Shuts it down if Feresa started it, once no command uses it any more. */
   leave(udid: string): Promise<void>;
   /** All the connections to the Mac that sessions' commands have now, by this PC's port. */
