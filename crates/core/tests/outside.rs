@@ -13,6 +13,7 @@ mod lab;
 mod tools;
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -786,16 +787,23 @@ impl Desk {
 
     /// Mika's next commit on `onto`, pushed as `to`.
     fn mika_pushes(&self, onto: &str, files: &[&str], to: &str) -> String {
+        self.mika_commits(onto, to, |folder| {
+            for file in files {
+                let file = folder.join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                let before = std::fs::read_to_string(&file).unwrap_or_default();
+                std::fs::write(file, before + "x\n").unwrap();
+            }
+        })
+    }
+
+    /// `mika_pushes` of what `change` does in Mika's copy.
+    fn mika_commits(&self, onto: &str, to: &str, change: impl FnOnce(&Path)) -> String {
         let folder = self.lab.folders.path().join("mika");
         let git = |args: &[&str]| lab::git(&folder, args);
         git(&["fetch", "-q", "origin", onto]);
         git(&["checkout", "-q", "--detach", "FETCH_HEAD"]);
-        for file in files {
-            let file = folder.join(file);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            let before = std::fs::read_to_string(&file).unwrap_or_default();
-            std::fs::write(file, before + "x\n").unwrap();
-        }
+        change(&folder);
         git(&["add", "-A"]);
         let author = "--author=Mika <mika@example.invalid>";
         git(&["commit", "-q", author, "-m", "faster"]);
@@ -833,6 +841,39 @@ impl Desk {
         let to = "+refs/pull/7/head:refs/heads/pr-7";
         self.lab.git(&["fetch", "-q", "-u", "origin", to]);
         self.lab.git(&["checkout", "-q", "-f", "pr-7"]);
+    }
+
+    /// A session of its own that goes on from Claude's reply, which ends the turn.
+    async fn forks(&mut self, chat: ThreadId, agent: &mut Agent) -> Thread {
+        let turn_id = TurnId("t1".into());
+        let reply = ItemId(format!("reply-{}", chat.0));
+        let item = Item {
+            id: reply.clone(),
+            parent_id: None,
+            turn_id: Some(turn_id.clone()),
+            at_ms: 0,
+            body: ItemBody::AssistantText {
+                text: "Done.".into(),
+                streaming: false,
+            },
+        };
+        agent.emit(ThreadEvent::Upsert { item }).await;
+        let ended = ThreadEvent::TurnEnded {
+            turn_id,
+            outcome: TurnOutcome::Completed,
+            usage: None,
+        };
+        agent.emit(ended).await;
+        let status = ThreadStatus::Idle;
+        agent.emit(ThreadEvent::Status { status }).await;
+        // Answered once the chat has taken all of that in.
+        agent.shell("true", || ()).await;
+        let params = ForkParams {
+            thread_id: chat,
+            item_id: reply,
+            new_session: true,
+        };
+        self.client.call::<ThreadFork>(params).await.unwrap()
     }
 
     async fn start_from_pull(&mut self) -> Session {
@@ -1718,6 +1759,55 @@ async fn a_session_from_a_strangers_pull_request_runs_nothing_of_it_by_itself() 
         let opens = AppUseParams { thread_id, task };
         let refused = desk.client.call::<AppUse>(opens).await.unwrap_err();
         assert_eq!(refused.message.contains("Mika"), !runs, "{refused:?}");
+    }
+    desk.lab.stop().await;
+}
+
+/// Git's hooks among the files of `repo`; each adds a line with its name and `whose` to `ran`.
+fn write_hooks(repo: &Path, whose: &str, ran: &Path) {
+    let folder = repo.join(".githooks");
+    std::fs::create_dir_all(&folder).unwrap();
+    let ran = ran.to_str().unwrap().replace('\\', "/");
+    for name in ["post-checkout", "post-index-change"] {
+        let hook = format!("#!/bin/sh\necho '{name} {whose}' >> '{ran}'\n");
+        std::fs::write(folder.join(name), hook).unwrap();
+        // Elsewhere than on Windows Git skips a hook that is not executable.
+        lab::git(repo, &["add", "--chmod=+x", &format!(".githooks/{name}")]);
+    }
+}
+
+#[tokio::test]
+async fn a_strangers_git_hooks_stay_off_as_feresa_handles_their_code() {
+    let mut desk = Desk::new().await;
+    let ran = desk.lab.folders.path().join("ran");
+    write_hooks(&desk.lab.repo(), "project", &ran);
+    desk.lab.git(&["commit", "-q", "-m", "hooks"]);
+    desk.github();
+    desk.lab.git(&["config", "core.hooksPath", ".githooks"]);
+    // Those that ran since the last time.
+    let hooks = || {
+        let lines = std::fs::read_to_string(&ran).unwrap_or_default();
+        let _ = std::fs::remove_file(&ran);
+        let lines: BTreeSet<_> = lines.lines().map(str::to_owned).collect();
+        Vec::from_iter(lines)
+    };
+    // As it adds a worktree, Git looks for the first in the project's folder and for the second
+    // in the new one, which has the pull request's.
+    let both = ["post-checkout project", "post-index-change owner"];
+    for (by, run) in [("owner", &both[..]), ("Mika", &[])] {
+        let commit = desk.mika_commits("main", PULL, |mika| write_hooks(mika, by, &ran));
+        github_has_pull(by, &commit, &[".githooks/post-checkout"]);
+        let session = desk.start_from_pull().await;
+        assert_eq!(hooks(), run, "{by}: checked out");
+
+        let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+        agent.edits(None).await;
+        std::fs::write(Path::new(&session.workdir).join("a.js"), "x\n").unwrap();
+        assert_eq!(hooks(), [""; 0], "{by}: copied before an edit");
+
+        let fork = desk.forks(chat, &mut agent).await;
+        assert_ne!(fork.session_id, session.id);
+        assert_eq!(hooks(), run, "{by}: forked");
     }
     desk.lab.stop().await;
 }
