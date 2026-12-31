@@ -236,6 +236,21 @@ final class LiveCheck: XCTestCase {
     }
 
     @MainActor
+    func testAPickCanBringAQuestion() throws {
+        launch("taken", ["-Ask", "sure"])
+        let hour = app.buttons["1 hour"].firstMatch
+        XCTAssert(hour.waitForExistence(timeout: 20), "no list")
+        sleep(1)
+        hour.tap()
+        XCTAssert(app.staticTexts["Are you sure?"].waitForExistence(timeout: 10), "the question did not come after the list")
+        sleep(1)
+        try keep("ask-sure")
+        app.buttons["OK"].tap()
+        waits("the answer did not arrive") { acts.last == "answer ask-2 yes" }
+        waits("the question did not go") { !app.staticTexts["Are you sure?"].exists }
+    }
+
+    @MainActor
     func testWhatAPageAsksCanBeWritten() throws {
         launch("taken", ["-Ask", "prompt"])
         let name = app.textFields["A name for this upload"]
@@ -271,6 +286,8 @@ final class LiveCheck: XCTestCase {
         let found = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " 77")).firstMatch
         waits("the search found nothing") { found.exists && found.isHittable && !chosen.exists }
         try keep("ask-long-search")
+        sleep(1)
+        XCTAssertEqual(acts.filter { $0.hasPrefix("look") }.count, 1, "the page was laid out anew for the keyboard")
         found.tap()
         waits("the pick did not arrive") { acts.last == "answer ask-1 pick 76" }
 

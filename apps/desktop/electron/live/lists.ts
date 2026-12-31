@@ -5,10 +5,13 @@ import { everywhere, type Place } from "./everywhere";
 
 const MOST_OPTIONS = 1_000;
 const MOST_LETTERS = 200;
+/** The page can be busy with the press. */
+const CAUGHT_WITHIN = 2_000;
 
 /**
  * Chromium draws a drop-down in a window of its own, on the PC's screen and in no picture of the page. The press that
- * would open one is taken from it. One styled as `base-select` is drawn in the page itself.
+ * would open one is taken from it, and only that one: the listener ends by itself, as a page that hangs is not reached to
+ * end it. One styled as `base-select` is drawn in the page itself.
  */
 const CATCHES = `(() => {
   globalThis.feresaList?.stop();
@@ -20,7 +23,9 @@ const CATCHES = `(() => {
     select.focus({ preventScroll: true });
     globalThis.feresaList.select = select;
   };
-  globalThis.feresaList = { stop: () => removeEventListener("mousedown", hear, true) };
+  const stop = () => removeEventListener("mousedown", hear, true);
+  globalThis.feresaList = { stop };
+  setTimeout(stop, 1_000);
   addEventListener("mousedown", hear, true);
 })()`;
 
@@ -58,7 +63,7 @@ export const catchLists = (cdp: Cdp) => everywhere(cdp, CATCHES);
 
 /** The list the press since `catchLists` would have opened. */
 export async function caughtList(cdp: Cdp): Promise<Caught | undefined> {
-  const [caught] = await everywhere<Omit<Caught["what"], "kind">>(cdp, CAUGHT);
+  const [caught] = await everywhere<Omit<Caught["what"], "kind">>(cdp, CAUGHT, CAUGHT_WITHIN);
   if (caught === undefined || caught.value.options.length === 0) return undefined;
   const { session, frame, value } = caught;
   return { at: { session, frame }, what: { kind: "list", ...value } };

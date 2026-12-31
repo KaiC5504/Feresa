@@ -30,6 +30,7 @@ const asksOf = (port) => `<!doctype html><title>Asks</title><meta name="viewport
 <button id="alert" onclick="alert('Hello'); told('alerted')">Alert</button><button id="confirm" onclick="told('confirmed ' + confirm('Really?'))">Confirm</button>
 <button id="prompt" onclick="told('prompted ' + prompt('Name?', 'Ann'))">Prompt</button>
 <button id="choose" onclick="file.click()">Choose</button><input id="file" type="file" multiple accept=".txt, image/*" style="display:none" onchange="Promise.all([...files].map(async (one) => one.name + '=' + await one.text())).then((all) => told('files ' + all))">
+<button id="sure" onclick="if (confirm('Replace it?')) file.click()">Replace</button><button id="busy" onclick="for (const until = Date.now() + 1500; Date.now() < until; ); told('busy')">Busy</button>
 <button id="sign" onclick="window.open('/signin', 'signin', 'width=400,height=500')">Sign in</button>
 <script>window.heard = []; const told = (what) => heard.push(what); addEventListener("message", ({ data }) => told(data));</script>`;
 const FRAME = `<!doctype html><body style="margin:0"><select style="width:240px;height:40px" onchange="parent.postMessage('away ' + value, '*')"><option>Red<option>Blue</select><div style="height:400px"></div>
@@ -88,13 +89,12 @@ class Phone {
   }
 }
 
-/** `phone-pages.asks` runs one of them alone. */
+/** Each in a program of its own: a page lets no list open once the window was in the tray. `phone-pages.asks` runs one alone. */
 export const parts = {
   uses: (says) => check(says, [uses]),
   asks: (says) => check(says, [asks]),
   ends: (says) => check(says, [ends]),
 };
-export default (says) => check(says, [uses, asks, ends]);
 
 async function check(says, parts) {
   const port = await freePort();
@@ -203,7 +203,7 @@ async function asks({ main, phone, thread, port, says }) {
   await inWindow(main, "window.showInactive()");
   const { page_id: page } = await phone.ask("open_page", { thread_id: thread, url: `http://127.0.0.1:${port}/asks` });
   const at = `127.0.0.1:${port}/asks`;
-  const look = (of) => phone.ask("look", { at: { at: "page", thread_id: thread, page_id: of, ...VIEW } });
+  const look = (of, height = VIEW.height) => phone.ask("look", { at: { at: "page", thread_id: thread, page_id: of, ...VIEW, height } });
   await look(page);
   const here = (script) => inPage(main, at, script);
   await until("the page that asks", 15_000, async () => (await here("document.readyState + innerWidth")) === `complete${VIEW.width}`);
@@ -271,6 +271,29 @@ async function asks({ main, phone, thread, port, says }) {
     await answer({ reply: "pick", at: 1 }, (await asked(`the list in the frame ${frame}`)).id);
     await heard(second);
   }
+  await tap("size");
+  const kept = await asked("the list a new look is to keep");
+  phone.told.length = 0;
+  await look(page, 500);
+  await until("the page's new height", 5_000, async () => (await here("innerHeight")) === 500);
+  await until("the same list on a new look", 5_000, async () => phone.told.length > 0 && tab().ask?.id === kept.id);
+  await answer({ reply: "pick", at: 0 }, kept.id);
+  await heard("size Small true");
+  await look(page);
+  await until("the page's own height", 5_000, async () => (await here("innerHeight")) === VIEW.height);
+  await here("size.onmousedown = () => { for (const until = Date.now() + 700; Date.now() < until; ); }; 0");
+  await tap("size");
+  await answer({ reply: "no" }, (await asked("the list of a page that is busy")).id);
+  await here("size.onmousedown = null; 0");
+  // Its answer comes too late to end the listener.
+  await use({ act: "tap", ...places.busy });
+  await heard("busy");
+  await sleep(1_000);
+  await press("mousePressed");
+  await until("a list to open on the PC after a tap that kept the page busy", 5_000, isOpen);
+  await press("mouseReleased");
+  await here("size.blur()");
+  await until("that list to close again", 5_000, async () => !(await isOpen()));
   await use({ act: "scroll", ...places.away, dx: 0, dy: -60 });
   await heard("scrolled");
   await use({ act: "scroll", ...places.away, dx: 0, dy: -600 });
@@ -316,7 +339,13 @@ async function asks({ main, phone, thread, port, says }) {
   await tap("choose");
   await answer({ reply: "no" }, (await asked("the file picker again")).id);
   same("the files after none was picked", await here("file.files.length"), 2);
-  says("files of the phone reach the page");
+  await tap("sure");
+  const sure = await asked("the question before the files");
+  await sleep(1_500);
+  await use({ act: "answer", ask: sure.id, reply: { reply: "yes" } });
+  await until("the file picker after a question", 5_000, async () => tab().ask?.what.kind === "files");
+  await answer({ reply: "no" }, tab().ask.id);
+  says("files of the phone reach the page, also after a question");
 
   for (const [where, go] of Object.entries({
     "behind the chat": () => front("at(0)"),

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NativeImage } from "electron";
 import type { LookedAsk } from "../src/protocol/LookedAsk";
 import type { PageSpot } from "../src/protocol/PageSpot";
@@ -34,6 +35,8 @@ const SIZES_BACK_WITHIN = 800;
 /** A dialog of the page or a page that hangs would hold up what comes after. */
 const TOUCH_WITHIN = 3_000;
 const FRAME_WITHIN = 500;
+/** The phone looks anew when its keyboard comes or it was away for a moment, and what a tap opened is still there. */
+const OPENED_FOR = 120_000;
 /** Of what a page asks. */
 const [LONGEST_TITLE, LONGEST_TEXT] = [200, 4_000];
 
@@ -83,12 +86,12 @@ type Shown = {
   told: LiveTold;
   heard: string;
   choosers: Choosers;
-  /** What the last tap opened. */
-  opened?: { id: string } & ({ list: Caught } | { chooser: Chooser });
   taps: number;
   /** The page asks something new. */
   asked: Set<() => void>;
 };
+
+type Opened = { id: string; life: Life } & ({ list: Caught } | { chooser: Chooser });
 
 function askOf(box: PageBox): LookedAsk {
   const id = `box-${box.id}`;
@@ -102,7 +105,8 @@ function askOf(box: PageBox): LookedAsk {
 /** Pages as a phone sees them: laid out for its screen, drawn wherever they are, and touched from there. */
 export class Live {
   private readonly shown = new Map<string, Shown>();
-  private lastOpened = 0;
+  /** What the last tap on a page opened. */
+  private readonly opened = new Map<OpenPage, Opened>();
 
   constructor(
     private readonly shell: Shell,
@@ -147,7 +151,6 @@ export class Live {
     };
     this.shown.set(id, one);
     one.life.to(page.contents).on("did-navigate", () => {
-      one.opened = undefined;
       one.told = { id };
       this.asksAnew(one);
     });
@@ -163,6 +166,7 @@ export class Live {
     this.pages.popups.endAfar(one.page);
     if (!one.page.alive) return;
     this.tools.setLive(id, undefined);
+    this.opened.get(one.page)?.life.after(OPENED_FOR, () => this.shown.has(id) || this.closes(one.page));
     one.page.life.after(SIZES_BACK_WITHIN, () => this.shown.has(id) || one.page.staysLive("phone", false));
   }
 
@@ -193,7 +197,7 @@ export class Live {
 
   private asksAnew(one: Shown) {
     const box = this.pages.boxes.asks(one.page);
-    const { opened } = one;
+    const opened = this.opened.get(one.page);
     const ask = box !== undefined ? askOf(box) : opened === undefined ? undefined : { id: opened.id, what: "list" in opened ? opened.list.what : opened.chooser.what };
     const { ask: before, ...rest } = one.told;
     this.tell(one, ask === undefined ? rest : { ...rest, ask });
@@ -201,8 +205,21 @@ export class Live {
   }
 
   private opens(one: Shown, what: { list: Caught } | { chooser: Chooser }) {
-    one.opened = { id: `opened-${++this.lastOpened}`, ...what };
+    const { page } = one;
+    this.closes(page);
+    const life = page.life.part();
+    life.then(() => this.opened.delete(page));
+    life.to(page.contents).on("did-navigate", () => this.closes(page));
+    // The phone keeps the ids it answered, also when this program begins again.
+    this.opened.set(page, { id: `opened-${randomUUID()}`, life, ...what });
     this.asksAnew(one);
+  }
+
+  private closes(page: OpenPage) {
+    if (!this.opened.has(page)) return;
+    this.opened.get(page)?.life.end();
+    const one = this.shown.get(page.id);
+    if (one !== undefined) this.asksAnew(one);
   }
 
   private async follow(one: Shown) {
@@ -308,19 +325,21 @@ export class Live {
   }
 
   private async answer(one: Shown, ask: string, reply: OwnerReply) {
-    const { page, opened } = one;
+    const { page } = one;
+    const opened = this.opened.get(page);
     const box = this.pages.boxes.asks(page);
     if (box !== undefined && ask === `box-${box.id}`) {
       const [accept, value] = [reply.reply !== "no", box.kind === "prompt" ? { text: box.value ?? "" } : {}];
       const given = reply.reply === "text" ? { text: reply.text } : reply.reply === "sign_in" ? { user: reply.user, password: reply.password } : value;
+      // `if (confirm()) input.click()` opens its file dialog now.
+      if (accept) one.choosers.expect();
       return this.pages.boxes.answer(box.id, { accept, ...given });
     }
     if (opened === undefined || ask !== opened.id) {
       if (reply.reply === "no" || reply.reply === "yes") return;
       throw new Error("The page does not ask for this any more.");
     }
-    one.opened = undefined;
-    this.asksAnew(one);
+    this.closes(page);
     if ("list" in opened && reply.reply === "pick") return pickIn(page.cdp, opened.list.at, reply.at);
     if ("chooser" in opened && reply.reply === "files") return one.choosers.give(opened.chooser, reply.paths);
   }
@@ -363,8 +382,7 @@ export class Live {
     const { page } = one;
     const { cdp } = page;
     const tap = ++one.taps;
-    one.opened = undefined;
-    this.asksAnew(one);
+    this.closes(page);
     const { x, y, session } = await this.placeOf(one, at);
     const mouse = (type: string, buttons: number) =>
       cdp.send<void>("Input.dispatchMouseEvent", { type, x, y, buttons, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 }, session);

@@ -170,6 +170,10 @@ final class DemoLive {
         case .answer(let ask, let reply):
             tell("answer \(ask) \(Self.words(reply))")
             tab.ask = nil
+            // As a list whose page asks whether it is meant.
+            if settings.string(forKey: "Ask") == "sure", ask == "ask-1" {
+                tab.ask = PageAsk(id: "ask-2", what: .words(title: "lighthouse.test says", text: "Are you sure?", yes: "OK", no: "Cancel", value: nil))
+            }
         }
         tab.field = field
         model.pages?.pages?.tabs[at] = tab
@@ -177,7 +181,7 @@ final class DemoLive {
         return nil
     }
 
-    /// `-Ask alert|confirm|prompt|signin|list|long|files` has the page ask that, once.
+    /// `-Ask alert|confirm|prompt|signin|list|sure|long|files` has the page ask that, once.
     private func askSomething(_ model: Model) {
         guard let kind = settings.string(forKey: "Ask"), !asked,
               let at = model.pages?.pages?.tabs.firstIndex(where: { $0.id == model.pages?.pages?.shown }) else { return }
@@ -191,7 +195,7 @@ final class DemoLive {
         case "confirm": .words(title: site, text: "Remove this upload? You cannot undo this.", yes: "OK", no: "Cancel", value: nil)
         case "prompt": .words(title: site, text: "A name for this upload", yes: "OK", no: "Cancel", value: "Harbor")
         case "signin": .signIn(title: "Sign in to lighthouse.test", text: "It says: Staff only")
-        case "list": .list(title: "Try again after", options: [
+        case "list", "sure": .list(title: "Try again after", options: [
             option("1 minute"), option("5 minutes", chosen: true), option("1 hour"), option("Never", disabled: true),
         ])
         case "long": .list(title: "Country", options: Locale.Region.isoRegions.prefix(80).enumerated().map {

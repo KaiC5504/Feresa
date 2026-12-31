@@ -7,14 +7,15 @@ extension PageAsk: @retroactive Identifiable {}
 
 extension View {
     /// What a page asks outside of its picture: its questions in the middle, its lists and its wish for files from below.
-    /// `ask` is nil too while nothing may come up; it comes back after that.
-    func pageAsks(_ ask: PageAsk?, in thread: String, pc: String, reply: @escaping (PageAsk, PageReply) async -> Bool) -> some View {
-        modifier(PageAsks(ask: ask, thread: thread, pc: pc, reply: reply))
+    /// Nothing is up while it is `covered`; it comes back after that.
+    func pageAsks(_ ask: PageAsk?, covered: Bool, in thread: String, pc: String, reply: @escaping (PageAsk, PageReply) async -> Bool) -> some View {
+        modifier(PageAsks(ask: ask, covered: covered, thread: thread, pc: pc, reply: reply))
     }
 }
 
 private struct PageAsks: ViewModifier {
     let ask: PageAsk?
+    let covered: Bool
     let thread: String
     let pc: String
     /// False when it did not get there, and the page still asks.
@@ -24,7 +25,7 @@ private struct PageAsks: ViewModifier {
     @State private var sheet: PageAsk?
     @State private var box: PageAsk?
 
-    private var open: PageAsk? { ask.flatMap { $0.id == answered ? nil : $0 } }
+    private var open: PageAsk? { covered ? nil : ask.flatMap { $0.id == answered ? nil : $0 } }
 
     func body(content: Content) -> some View {
         content
@@ -43,7 +44,11 @@ private struct PageAsks: ViewModifier {
                 }
                 .id(ask.id)
             }
-            .onChange(of: open?.id, initial: true) {
+            .task(id: Turn(open: open?.id, isOver: covered || shown == answered)) {
+                // For a moment nothing is told while the page is laid out anew, and what is typed or on its way would go.
+                if open == nil, shown != nil, !covered, shown != answered {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
                 sheet = open.flatMap { $0.isSheet ? $0 : nil }
                 // It would slide in from below; the box comes in by itself.
                 var at = Transaction()
@@ -52,8 +57,16 @@ private struct PageAsks: ViewModifier {
             }
     }
 
+    private struct Turn: Equatable {
+        let open: String?
+        let isOver: Bool
+    }
+
+    private var shown: String? { (sheet ?? box)?.id }
+
     private func answer(_ ask: PageAsk, _ given: PageReply) {
         answered = ask.id
+        sheet = nil
         Task {
             // It comes up again, unless another has come meanwhile.
             if await !reply(ask, given), answered == ask.id { answered = nil }
@@ -146,6 +159,7 @@ private struct QuestionBox: View {
         switch ask.what {
         case .words(_, _, _, _, .some):
             field(TextField(detail.isEmpty ? title : detail, text: $text, prompt: Text(verbatim: ""))).focused($at, equals: .first)
+                .accessibilityLabel(detail.isEmpty ? title : detail)
                 .submitLabel(.done).onSubmit { leave(given) }
         case .signIn:
             field(TextField("User name", text: $user)).focused($at, equals: .first)
@@ -402,7 +416,7 @@ struct PageAccepts {
             }
         }
         // One that iOS does not know may be the very one the page is for.
-        let types = known.contains(nil) || known.isEmpty ? [.item] : known.compactMap(\.self)
+        let types = known.isEmpty || known.contains { $0 == nil || $0?.isDynamic == true } ? [.item] : known.compactMap(\.self)
         let images = types.contains { $0 == .item || $0.conforms(to: .image) }
         let videos = types.contains { $0 == .item || $0.conforms(to: .movie) }
         self.types = types
