@@ -40,10 +40,11 @@ pub struct Records {
     pub threads: Vec<ThreadRecord>,
     pub terminals: Vec<TerminalRecord>,
     pub drafts: Vec<IssueDraft>,
-    /// Its agents have read what a stranger wrote on GitHub.
+    /// Its agents have read what a stranger wrote on GitHub, for a Feresa that does not know
+    /// `outside_read`.
     #[serde(default)]
     pub read_outside: bool,
-    /// What that was, for the owner.
+    /// What they read.
     #[serde(default)]
     pub outside_read: Vec<String>,
     /// The code of others' pull requests in it.
@@ -136,8 +137,8 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
         threads,
         terminals,
         drafts,
-        read_outside: read.is_some(),
-        outside_read: read.unwrap_or_default(),
+        read_outside: !read.is_empty(),
+        outside_read: read,
         outside_code: outside::code_of(db, id)?,
         outside_commits: outside::commits_in(db, id)?,
         outside_undecided: outside::undecided_in(db, id)?,
@@ -264,9 +265,7 @@ pub fn write(
         outside::print_code(tx, &sent.id, printed)?;
     }
     // Last, as keeping the code names that as the newest read.
-    if records.read_outside {
-        outside::has_read(tx, &sent.id, &records.outside_read)?;
-    }
+    outside::has_read(tx, &sent.id, &records.outside_read)?;
     outside::take_commits(tx, &records.outside_commits, &records.outside_undecided)?;
     for record in &records.threads {
         write_thread(tx, record)?;

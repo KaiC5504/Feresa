@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::risky::{after_scheme, authority, is_invisible, risky};
+use super::risky::{after_scheme, authority, is_invisible, risky_text};
 
 const MAX_HIDDEN: usize = 20;
 const MAX_HIDDEN_LENGTH: usize = 600;
@@ -144,7 +144,7 @@ pub(crate) fn together(texts: &[&str], own_repo: &str) -> bool {
     let prose: Vec<&str> = pages.iter().map(|page| page.prose.trim()).collect();
     ["\n", " ", ""].iter().any(|between| {
         let prose = prose.join(between).replace(CODE, "");
-        !risky(&code.join(between)).is_empty() || !risky(&prose).is_empty()
+        !risky_text(&code.join(between)).is_empty() || !risky_text(&prose).is_empty()
     })
 }
 
@@ -185,7 +185,7 @@ impl Found {
     }
 
     fn add_risks(&mut self, code: &str) {
-        for reason in risky(code) {
+        for reason in risky_text(code) {
             self.add(&format!("Has a command that {reason}"));
         }
     }

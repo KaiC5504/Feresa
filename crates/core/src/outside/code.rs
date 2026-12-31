@@ -1263,15 +1263,10 @@ fn told_read(read: &[String]) -> String {
         0 => "",
         _ => "; and more",
     };
-    match named.is_empty() {
-        true => {
-            "this chat may have read text by a stranger on GitHub, before Feresa kept which.".into()
-        }
-        false => format!(
-            "this chat has read text on GitHub that can be a stranger's: {}{more}.",
-            named.join("; ")
-        ),
-    }
+    format!(
+        "this chat has read text on GitHub that can be a stranger's: {}{more}.",
+        named.join("; ")
+    )
 }
 
 /// Why the owner has to decide on the commands of one call: they could run a stranger's code, or one
@@ -1283,7 +1278,7 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Opti
         let Some(command) = ask.input["command"].as_str() else {
             continue;
         };
-        if let Some(risk) = risky::risky(command).into_iter().next() {
+        if let Some(risk) = risky::risky_to_run(command).into_iter().next() {
             let one = (risk, risky::risky_part(command, risk));
             if !risks.contains(&one) {
                 risks.push(one);
@@ -1334,7 +1329,7 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Opti
         }
     }
     let mut why = Vec::new();
-    if let Some(read) = read {
+    if !read.is_empty() {
         why.extend(risks.into_iter().map(|(risk, part)| {
             format!(
                 "This command {risk}, and {} Run it only if you know what it is.\nThe risky part: {part}",

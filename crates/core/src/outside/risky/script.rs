@@ -1,16 +1,16 @@
 //! Studies a script for an interpreter by the rules of its own language, so that its quotes, `|` and
 //! names are not taken for a shell's.
 
+use std::collections::HashSet;
+
 use super::{
-    Body, Command, Flow, INTERPRETERS, Item, MAX_QUOTED, Open, RUN_TEXT, SHELLS, Segment, Study,
-    Sub, Value, Word, flatten, is_address, name_of, text_at,
+    Body, Command, Flow, Found, INTERPRETERS, Item, MAX_QUOTED, Open, RUN_TEXT, SHELLS, Segment,
+    Study, Sub, TEXT_STARTERS, Value, Word, file_of, flatten, is_address, name_of, text_at,
 };
 
-mod edit;
 mod lexer;
 
-pub(super) use edit::is_autostart;
-use lexer::lex;
+use lexer::{filling, lex};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Language {
@@ -142,7 +142,7 @@ pub(super) fn reader<'a>(command: &Command<'a>) -> Option<(usize, &'a str)> {
             || matches!(before, "-u" | "-n" | "-w" | "-h" | "-v");
         let after = &command.words[at + 1..];
         let reads = is_code(name) && super::takes_code(name, after);
-        (!is_value && (is_image || reads)).then(|| (at, if is_image { image } else { name }))
+        (!is_value && (is_image || reads)).then_some((at, if is_image { image } else { name }))
     })
 }
 
@@ -191,6 +191,18 @@ fn is_method(items: &[Item], at: usize) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
 }
 
+/// The files that a script names or is given, any of which it can write.
+fn files_of(command: &Command, statements: &[Segment]) -> HashSet<String> {
+    let mut words: Vec<&Word> = command.after(command.first).collect();
+    for statement in statements {
+        flatten(&statement.items, &mut words);
+    }
+    let is_name = |word: &&&Word| !word.text.contains(char::is_whitespace);
+    let files = words.iter().filter(is_name);
+    let files = files.map(|word| file_of(&word.text).to_string());
+    files.filter(|file| !file.is_empty()).collect()
+}
+
 fn goes_on(item: &Item) -> bool {
     match item {
         Item::Word(word) => word.glued,
@@ -200,37 +212,41 @@ fn goes_on(item: &Item) -> bool {
 }
 
 impl Study {
-    pub(super) fn script(&mut self, command: &Command, name: &str, body: &Body, depth: usize) {
+    /// Reads a script for the interpreter `name`. Says what the texts that it does not run itself
+    /// could do, as it can print or write them.
+    pub(super) fn script(
+        &mut self,
+        command: &Command,
+        name: &str,
+        body: &Body,
+        depth: usize,
+    ) -> Found {
         let code = body.text.as_str();
-        if body.expands && (code.contains("$(") || code.contains('`')) {
-            // The shell runs these before the interpreter sees the script.
-            self.nested(code, &Flow::default(), depth, true);
+        if body.expands {
+            for command in filling(code) {
+                self.nested(&command, &Flow::default(), depth, true);
+            }
         }
         if depth >= MAX_QUOTED {
-            return;
+            return Found::default();
         }
         let language = Language::of(name);
-        let script = lex(code, language);
-        let files = (!self.passes_on)
-            .then(|| edit::files(command, &script, language))
-            .flatten();
-        if let Some(files) = files {
-            let mut texts = Study {
-                in_script: true,
-                language,
-                ..Study::default()
-            };
-            texts.run(&script.statements, &Flow::default(), depth + 1, false);
-            if !texts.reasons().is_empty() {
-                self.edits.push((files, texts));
-            }
-            return;
-        }
+        let statements = lex(code, language);
         let outer = (self.in_script, self.language, self.starts);
+        let outer_holds = std::mem::take(&mut self.script_holds);
+        let outer_given = std::mem::take(&mut self.starts_given);
         (self.in_script, self.language) = (true, language);
         self.starts = Starts::Nothing;
-        self.run(&script.statements, &Flow::default(), depth + 1, false);
+        self.run(&statements, &Flow::default(), depth + 1, false);
         (self.in_script, self.language, self.starts) = outer;
+        let holds = std::mem::replace(&mut self.script_holds, outer_holds);
+        if std::mem::replace(&mut self.starts_given, outer_given) {
+            self.found.add(holds);
+        }
+        if holds.is_risky() {
+            self.hold_any(files_of(command, &statements), holds);
+        }
+        holds
     }
 
     /// The value of a name such as `r` in `r.text`, or of `self.code` in `self.code.strip`.
@@ -351,14 +367,10 @@ impl Study {
     }
 
     /// What the function at `at` does with its arguments.
-    pub(super) fn starts(&self, command: &Command, at: usize, sub: &Sub) -> Starts {
+    fn starts(&self, command: &Command, at: usize, words: &[&Word]) -> Starts {
         let Some(function) = self.function_at(command, at) else {
             return self.starts;
         };
-        let mut words = Vec::new();
-        for segment in &sub.inside {
-            flatten(&segment.items, &mut words);
-        }
         let to_shell = || {
             words
                 .iter()
@@ -376,6 +388,8 @@ impl Study {
             | "capture2"
             | "capture3"
             | "create_subprocess_shell" => Starts::Shell,
+            // AppleScript's `do shell script "…"`.
+            "script" if at > 0 && text_at(&command.words, at - 1) == "shell" => Starts::Shell,
             "exec" if self.is_shell_exec() && (function == "exec" || is_node_exec(&function)) => {
                 Starts::Shell
             }
@@ -396,6 +410,16 @@ impl Study {
                 }
             }
             _ => self.starts,
+        }
+    }
+
+    /// What the function at `at` does with the texts among its arguments: `git` and the like take
+    /// them for data.
+    pub(super) fn starts_texts(&self, command: &Command, at: usize, words: &[&Word]) -> Starts {
+        let starts = self.starts(command, at, words);
+        match words.first() {
+            Some(word) if starts == Starts::Program && !starts_text(word) => Starts::Nothing,
+            _ => starts,
         }
     }
 
@@ -421,8 +445,7 @@ impl Study {
             && matches!(only.text.as_str(), "eval" | "exec" | "execsync")
             && !only.quoted
         {
-            self.runs |= given.fetched;
-            self.hides |= given.veiled;
+            self.run_flow(given);
         }
         let first = words.first().copied();
         if name == "urlretrieve" && self.goes_online(command, at, Some(sub)) {
@@ -434,7 +457,7 @@ impl Study {
             name,
             "startfile" | "run_path" | "require" | "import" | "execfile"
         ) || function == "load";
-        let starts = self.starts(command, at, sub);
+        let starts = self.starts(command, at, &words);
         let is_program = first.is_some_and(|word| self.is_saved_program(word));
         let by_itself = first.is_some_and(|word| {
             matches!(word.text.as_str(), "sys.executable" | "process.execpath")
@@ -442,7 +465,7 @@ impl Study {
         let is_run = (starts_file && words.iter().any(|word| self.is_saved_program(word)))
             || (starts != Starts::Nothing && is_program)
             || (by_itself && words.get(1).is_some_and(is_saved));
-        self.runs |= is_run;
+        self.found.runs |= is_run;
 
         let reads = matches!(
             name,
@@ -452,9 +475,23 @@ impl Study {
             let file = self.file_of_call(command, at, &words);
             !file.is_empty() && self.is_saved(&file)
         };
+        if starts != Starts::Nothing || starts_file {
+            for word in words.iter().filter(|word| word.quoted) {
+                word.text
+                    .split_whitespace()
+                    .for_each(|part| self.held_run(file_of(part)));
+            }
+        }
+        self.starts_given |= starts != Starts::Nothing
+            && first.is_some_and(|word| {
+                is_name(word) && !word.text.contains('.') && self.value_of(&word.text).is_none()
+            });
         self.keeps(command, at, &words, flow);
-        if !(flow.fetched || flow.veiled) {
+        if !flow.is_open() {
             return read;
+        }
+        if starts != Starts::Nothing && first.is_some_and(starts_text) {
+            self.found.add(flow.holds);
         }
 
         let runs = match name {
@@ -469,7 +506,7 @@ impl Study {
         };
         // In `'git tag ' + text` and `['curl', address]` the script itself says what runs.
         let runs_code = |word: &Word| {
-            let program = name_of(word.text.split_whitespace().next().unwrap_or(""));
+            let program = first_name(word);
             word.quoted && (SHELLS.contains(&program) || INTERPRETERS.contains(&program))
         };
         let names_program = first.is_some_and(|word| word.quoted && !runs_code(word));
@@ -485,8 +522,7 @@ impl Study {
             _ => false,
         };
         if (runs && !names_program) || feeds {
-            self.runs |= flow.fetched;
-            self.hides |= flow.veiled;
+            self.run_flow(flow);
         }
         read
     }
@@ -495,10 +531,7 @@ impl Study {
     fn keeps(&mut self, command: &Command, at: usize, words: &[&Word], flow: &Flow) {
         let function = text_at(&command.words, at);
         let (object, name) = method_of(function);
-        if (flow.fetched || flow.veiled)
-            && matches!(name, "push" | "append" | "extend")
-            && !object.is_empty()
-        {
+        if flow.is_open() && matches!(name, "push" | "append" | "extend") && !object.is_empty() {
             let mut all = flow.quiet();
             if let Some(value) = self.value_of(object) {
                 all.add(&value.flow);
@@ -528,6 +561,12 @@ impl Study {
             let file = self.file_of_call(command, at, words);
             if !file.is_empty() {
                 self.saved(&file, "");
+            }
+        }
+        if writes && flow.holds.is_risky() {
+            let file = self.file_of_call(command, at, words);
+            if !file.is_empty() {
+                self.hold(&file, flow.holds);
             }
         }
     }
@@ -752,6 +791,20 @@ pub(super) fn reader_of_file(file: &str, text: &str) -> Option<&'static str> {
             names.find(|name| first.contains(name))
         }
     }
+}
+
+/// The program that a text names first.
+fn first_name(word: &Word) -> &str {
+    name_of(word.text.split_whitespace().next().unwrap_or(""))
+}
+
+/// Whether a program that a script starts so can run the texts it is given.
+fn starts_text(word: &Word) -> bool {
+    let name = first_name(word);
+    !word.quoted
+        || [&SHELLS[..], &INTERPRETERS, &PASSERS, &TEXT_STARTERS]
+            .iter()
+            .any(|programs| programs.contains(&name))
 }
 
 fn is_node_exec(function: &str) -> bool {

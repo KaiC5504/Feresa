@@ -1,11 +1,11 @@
-use super::{is_invisible, risky};
+use super::{is_invisible, risky_to_run};
 
 const LONGEST: usize = 200;
 
 /// The shortest run of the command's lines and steps that is risky for the same reason, on one
 /// line for a card.
 pub(crate) fn risky_part(command: &str, reason: &str) -> String {
-    let is_risky = |text: &str| risky(text).contains(&reason);
+    let is_risky = |text: &str| risky_to_run(text).contains(&reason);
     let mut ends = vec![0];
     for (at, c) in command.char_indices() {
         let is_second = command[..at].ends_with(c);

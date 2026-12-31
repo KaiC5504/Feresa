@@ -376,7 +376,8 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE thread_state ADD COLUMN in_background INTEGER NOT NULL DEFAULT 0;
     ",
-    // 28: what a session read of others' texts, a line for each, null when it was marked before
+    // 28: what a session read of others' texts, a line for each. A mark from before has none, and
+    // counts for nothing.
     "
     ALTER TABLE outside_readers ADD COLUMN what TEXT;
     ",

@@ -582,7 +582,7 @@ async fn a_fork_goes_on_from_the_reply_beside_the_chat_or_in_its_own_worktree() 
     let apart = chat.fork(&reply, true).await;
     assert_ne!(apart.session_id, chat.session.id);
     let known = outside::was_read(&db, &apart.session_id).unwrap();
-    assert_eq!(known.as_deref(), Some(&strangers[..]));
+    assert_eq!(known, strangers);
     drop(db);
     assert_eq!(said(&chat.shown(&apart.id).await), [first, reply]);
     let params = SessionListParams { project_id: None };

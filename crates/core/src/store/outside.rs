@@ -79,27 +79,31 @@ const MOST_READ: usize = 20;
 
 /// The session's agents were given texts of somebody else's: `what` names each for the owner.
 pub fn has_read(db: &Connection, id: &SessionId, what: &[String]) -> anyhow::Result<()> {
-    let mut all = was_read(db, id)?.unwrap_or_default();
+    if what.is_empty() {
+        return Ok(());
+    }
+    let mut all = was_read(db, id)?;
     for one in what {
         all.retain(|it| it != one);
         all.push(one.clone());
     }
     all.drain(..all.len().saturating_sub(MOST_READ));
-    let all = (!all.is_empty()).then(|| all.join("\n"));
     let sql = "INSERT INTO outside_readers (session_id, what)
                SELECT id, ?2 FROM sessions WHERE id = ?1
                ON CONFLICT (session_id) DO UPDATE SET what = excluded.what";
-    exec(db, sql, params![id.0, all])
+    exec(db, sql, params![id.0, all.join("\n")])
 }
 
-/// What the session's agents read of somebody else's, the newest last: `None` for nothing, and an empty list when
-/// it was not kept what.
-pub fn was_read(db: &Connection, id: &SessionId) -> anyhow::Result<Option<Vec<String>>> {
-    let sql = "SELECT what FROM outside_readers WHERE session_id = ?1";
-    let found = rows(db, sql, [&id.0], |row| row.get::<_, Option<String>>(0))?;
-    let lines = |what: String| what.lines().map(str::to_owned).collect();
-    let found = found.into_iter().next();
-    Ok(found.map(|what| what.map(lines).unwrap_or_default()))
+/// What the session's agents read of somebody else's, the newest last. A mark that names nothing is
+/// none: the owner's own texts made those too.
+pub fn was_read(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<String>> {
+    let sql = "SELECT what FROM outside_readers WHERE session_id = ?1 AND what IS NOT NULL";
+    let found = rows(db, sql, [&id.0], |row| row.get::<_, String>(0))?;
+    Ok(found
+        .iter()
+        .flat_map(|what| what.lines())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The code of somebody else's pull request, or of a fork by its address, in a session.
@@ -644,4 +648,27 @@ pub fn allow_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mark_that_names_nothing_is_none() {
+        let mut db = Connection::open_in_memory().unwrap();
+        super::super::migrations::migrate(&mut db).unwrap();
+        db.execute_batch(
+            r"INSERT INTO projects (id, name, path, path_key, is_git, created_ms)
+                VALUES ('p', 'app', 'C:\app', 'c:\app', 1, 0);
+              INSERT INTO sessions (id, project_id, title, workdir, created_ms, updated_ms)
+                VALUES ('a', 'p', 'First', 'C:\app', 0, 0);
+              INSERT INTO outside_readers (session_id) VALUES ('a');",
+        )
+        .unwrap();
+        let id = SessionId("a".into());
+        assert_eq!(was_read(&db, &id).unwrap(), [] as [&str; 0]);
+        has_read(&db, &id, &["issue #5 in o/app, by Mika".into()]).unwrap();
+        assert_eq!(was_read(&db, &id).unwrap(), ["issue #5 in o/app, by Mika"]);
+    }
 }

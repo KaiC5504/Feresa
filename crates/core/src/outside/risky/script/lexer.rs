@@ -7,18 +7,12 @@ use super::super::{
 };
 use super::Language;
 
-pub(super) struct Script {
-    pub statements: Vec<Segment>,
-    /// A text calls something as it is filled in, as `f"{run()}"` does.
-    pub calls_in_text: bool,
-}
-
 /// Python's words that start a block, which may go on in the same line.
 const BLOCKS: [&str; 11] = [
     "with", "for", "if", "elif", "else", "while", "try", "except", "finally", "async", "def",
 ];
 
-pub(super) fn lex(code: &str, language: Language) -> Script {
+pub(super) fn lex(code: &str, language: Language) -> Vec<Segment> {
     let chars: Vec<char> = code
         .replace("\r\n", "\n")
         .chars()
@@ -32,7 +26,6 @@ pub(super) fn lex(code: &str, language: Language) -> Script {
     let mut texts = Texts {
         language,
         ends: HashMap::new(),
-        call: false,
     };
     // The last sign that is not blank, which tells a pattern from a division.
     let mut last = '\n';
@@ -163,10 +156,7 @@ pub(super) fn lex(code: &str, language: Language) -> Script {
     }
     let mut frame = stack.pop().unwrap_or_default();
     frame.end_segment(false, false);
-    Script {
-        statements: frame.done,
-        calls_in_text: texts.call,
-    }
+    frame.done
 }
 
 /// `x: str =` as `x =`: where the `=` is.
@@ -240,7 +230,7 @@ fn command_quote(chars: &[char], at: usize) -> Option<(String, usize)> {
         '(' => ')',
         '{' => '}',
         '[' => ']',
-        '/' | '|' | '!' => open,
+        '/' | '|' | '!' | '`' => open,
         _ => return None,
     };
     let mut depth = 0_usize;
@@ -260,10 +250,29 @@ fn command_quote(chars: &[char], at: usize) -> Option<(String, usize)> {
 
 const LONGEST_COMMAND: usize = 2_000;
 
+/// The commands in a here-document that the shell runs to fill it in.
+pub(super) fn filling(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        let command = match (c, chars.get(at + 1)) {
+            ('$', Some('(')) => command_quote(&chars, at + 1),
+            ('`', _) => command_quote(&chars, at),
+            _ => None,
+        };
+        at += if c == '\\' { 2 } else { 1 };
+        if let Some((command, end)) = command {
+            found.push(command);
+            at = end;
+        }
+    }
+    found
+}
+
 struct Filled {
     text: String,
     is_filled: bool,
-    calls: bool,
 }
 
 /// A text with `$name` for each part that the script fills in.
@@ -278,7 +287,6 @@ fn filled(text: &str, language: Language, quote: char, is_format: bool) -> Fille
     let mut out = Filled {
         text: String::with_capacity(text.len()),
         is_filled: false,
-        calls: false,
     };
     if opener.is_empty() || !text.contains(opener) {
         out.text.push_str(text);
@@ -304,7 +312,6 @@ fn filled(text: &str, language: Language, quote: char, is_format: bool) -> Fille
         };
         let filling = &rest[..end];
         out.is_filled = true;
-        out.calls |= filling.contains('(');
         let is_part = |c: &char| c.is_alphanumeric() || *c == '_';
         let name: String = filling
             .trim_start_matches([' ', '$', '@'])
@@ -329,8 +336,6 @@ struct Texts {
     /// Up to where no end was found for each quote, so that the same signs are not searched again
     /// and again.
     ends: HashMap<char, usize>,
-    /// What `Script::calls_in_text` says.
-    call: bool,
 }
 
 impl Texts {
@@ -360,7 +365,6 @@ impl Texts {
 
     fn add(&mut self, frame: &mut Frame, text: &str, quote: char, is_format: bool) {
         let shown = filled(text, self.language, quote, is_format);
-        self.call |= shown.calls;
         let word = frame.word();
         word.quoted = true;
         let has_names = matches!(self.language, Language::Perl | Language::Php) && quote == '"';

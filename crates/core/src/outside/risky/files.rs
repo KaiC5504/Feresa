@@ -1,9 +1,11 @@
 //! What becomes of the files that a command downloads or writes itself.
 
-use super::script::{is_autostart, reader_of_file};
+use std::collections::HashSet;
+
+use super::script::reader_of_file;
 use super::{
-    Body, Command, Flow, INTERPRETERS, MAX_FILES, SCRIPT_FILES, SHELLS, STARTERS, Study, Word,
-    ending, file_of, is_flag, is_program, is_variable, path_of,
+    Body, Command, Flow, Found, INTERPRETERS, MAX_FILES, SCRIPT_FILES, SHELLS, STARTERS, Study,
+    Word, ending, file_of, is_flag, is_program, is_variable, path_of,
 };
 
 /// A word that a command starts, and the shell or interpreter it is given to.
@@ -12,6 +14,29 @@ type Started<'a> = (&'a Word, Option<&'a str>);
 fn is_data(text: &str) -> bool {
     let end = ending(text);
     !end.is_empty() && !is_program(text) && !SCRIPT_FILES.contains(&end) && !is_variable(text)
+}
+
+/// Whether something in this folder or of this name is started without anybody asking for it.
+fn is_autostart(file: &str) -> bool {
+    let name = file_of(file);
+    let file = file.replace('\\', "/");
+    let folders = [
+        "/etc/cron",
+        "/etc/profile.d/",
+        "/etc/init.d/",
+        "/systemd/",
+        "/launchagents/",
+        "/launchdaemons/",
+        "/start menu/programs/startup/",
+        ".git/hooks/",
+        "/etc/ld.so.preload",
+    ];
+    let is_profile = name.starts_with('.')
+        && (name.ends_with("rc") || name.ends_with("profile") || name.ends_with("_login"))
+        && ["bash", "zsh", "profile", "ksh", "csh"]
+            .iter()
+            .any(|shell| name.contains(shell));
+    is_profile || folders.iter().any(|folder| file.contains(folder))
 }
 
 fn plain_path(path: &str) -> String {
@@ -37,9 +62,9 @@ impl Study {
     pub(super) fn saved(&mut self, file: &str, address: &str) {
         let known = self.named(file);
         let shown = if known.is_empty() { file } else { &known };
-        self.program |=
+        self.found.program |=
             is_program(shown) || (ending(shown).is_empty() && is_program(path_of(address)));
-        self.runs |= is_autostart(shown);
+        self.found.runs |= is_autostart(shown);
         for file in [file, &known].map(file_of) {
             if !file.is_empty() && self.files.len() < MAX_FILES {
                 self.files.push(file.into());
@@ -140,7 +165,7 @@ impl Study {
         flow: &mut Flow,
         depth: usize,
     ) {
-        let has_files = !(self.files.is_empty() && self.made.is_empty() && self.edits.is_empty());
+        let has_files = !(self.files.is_empty() && self.made.is_empty() && self.held.is_empty());
         let has_saved = |study: &Self| {
             let mut after = command.after(command.first);
             has_files && after.any(|word| study.is_saved(&word.text))
@@ -163,7 +188,7 @@ impl Study {
                     let digits = word.text.as_str();
                     digits.len() >= 3 && digits.chars().all(|c| matches!(c, '0' | '2' | '4' | '6'))
                 });
-                self.program |= !is_plain && has_saved(self);
+                self.found.program |= !is_plain && has_saved(self);
                 return;
             }
             "cat" | "gc" | "get-content" | "type" | "base64" | "base32" | "gunzip" | "zcat"
@@ -189,11 +214,12 @@ impl Study {
             let is_local = text.starts_with("./") || text.starts_with(".\\");
             let from_archive =
                 self.unpacked && (is_local || is_program(text)) && self.may_be_unpacked(text);
-            self.runs |= match reader {
+            self.found.runs |= match reader {
                 Some(_) => self.is_saved_word(word),
                 None => !is_data(text) && (self.is_saved(text) || from_archive),
             };
-            self.reads_file(command, word, reader, depth);
+            let holds = self.reads_file(command, word, reader, depth);
+            flow.holds.add(holds);
         }
     }
 
@@ -205,48 +231,55 @@ impl Study {
             || self.unpacked_to.iter().any(|to| file.starts_with(to))
     }
 
-    /// Reads what the command wrote itself into a file that it now starts.
-    fn reads_file(&mut self, command: &Command, word: &Word, reader: Option<&str>, depth: usize) {
+    /// Reads what the command wrote itself into a file that it now starts. Says what the file hands on
+    /// could do.
+    fn reads_file(
+        &mut self,
+        command: &Command,
+        word: &Word,
+        reader: Option<&str>,
+        depth: usize,
+    ) -> Found {
+        let mut holds = Found::default();
         let known = self.named(&word.text);
         for file in [&word.text, &known] {
             let file = file_of(file);
             if file.is_empty() {
                 continue;
             }
-            self.edits_run(file);
+            self.held_run(file);
             if let Some(body) = self.made.get_mut(file).and_then(Option::take) {
                 let reader = reader.map_or_else(|| reader_of_file(file, &body.text), Some);
                 let interpreter = reader.filter(|name| INTERPRETERS.contains(name));
-                self.code(command, interpreter, &body, depth);
+                holds.add(self.code(command, interpreter, &body, depth));
             }
         }
+        holds
     }
 
-    /// What a script put into this file counts once the file is run.
-    pub(super) fn edits_run(&mut self, file: &str) {
-        let edits = std::mem::take(&mut self.edits);
-        let (run, kept) = edits
-            .into_iter()
-            .partition(|(files, _)| files.contains(file));
-        self.edits = kept;
-        let run: Vec<(_, Study)> = run;
-        for (_, texts) in run {
-            self.absorb(&texts);
+    /// Notes what would happen if `file` was run, which counts at once for a file that runs by itself.
+    pub(super) fn hold(&mut self, file: &str, holds: Found) {
+        let known = self.named(file);
+        let shown = if known.is_empty() { file } else { &known };
+        if is_program(shown) || is_autostart(shown) {
+            self.found.add(holds);
+        } else {
+            self.hold_any([file_of(shown).to_string()].into(), holds);
         }
     }
 
-    fn absorb(&mut self, texts: &Study) {
-        self.runs |= texts.runs;
-        self.program |= texts.program;
-        self.hides |= texts.hides;
-        self.unprotects |= texts.unprotects;
-        self.hands_over |= texts.hands_over;
-        self.fetches |= texts.fetches;
-        self.odd_address |= texts.odd_address;
-        self.short_address |= texts.short_address;
-        self.bypass |= texts.bypass;
-        self.socket |= texts.socket;
-        self.runs_text |= texts.runs_text;
+    pub(super) fn hold_any(&mut self, files: HashSet<String>, holds: Found) {
+        if holds.is_risky() && self.held.len() < MAX_FILES {
+            self.held.push((files, holds));
+        }
+    }
+
+    pub(super) fn held_run(&mut self, file: &str) {
+        for (files, holds) in &self.held {
+            if files.contains(file) {
+                self.found.add(*holds);
+            }
+        }
     }
 
     fn renamed(&mut self, command: &Command, depth: usize) {
@@ -263,7 +296,7 @@ impl Study {
                 let body = self.made.get(file).cloned().flatten();
                 self.written(&to.text, body, depth);
             }
-            for (files, _) in &mut self.edits {
+            for (files, _) in &mut self.held {
                 if files.contains(file) {
                     files.insert(file_of(&to.text).into());
                 }
