@@ -345,6 +345,18 @@ impl Drop for Shell {
     }
 }
 
+/// The guard takes the front from a window it does not know yet, and gives it back once it does,
+/// which must not come in the middle of what a test does next.
+fn until_all_clear() {
+    // One look can have begun before this.
+    let enough = shared().all_clear + 2;
+    until_blocking("the guard to know whose each window is", || {
+        wake();
+        let shared = shared();
+        !shared.running || shared.all_clear >= enough
+    });
+}
+
 fn is_command_window(window: HWND) -> bool {
     [TERMINAL, CLASSIC_CONSOLE].contains(&class_of(window).as_str())
 }
@@ -393,9 +405,12 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
             until_blocking("a command window that is no chat's", || {
                 in_front() || opened().any(|it| is_down(&it))
             });
+            until_all_clear();
             let done = in_front();
+            // First, as Terminal brings up another of its windows when the one in front closes.
+            owners.take_front();
             end(&frees);
-            // Otherwise it was taken for one of the chat that a test beside this one has.
+            // Otherwise it was taken for one of a chat's, this test's or one beside it.
             if done {
                 break;
             }
@@ -570,7 +585,9 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
             until_blocking("a command window that is no chat's", || {
                 opened().is_some_and(|it| is_front(it) || is_down(it))
             });
+            until_all_clear();
             let done = opened().is_some_and(is_front);
+            owners.take_front();
             drop(Ends(line.clone()));
             until_blocking("its program to end", || with_line(&line).is_empty());
             before.replace(all_shown());
