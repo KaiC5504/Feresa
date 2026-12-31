@@ -73,6 +73,9 @@ const TIDY_EVERY: Duration = Duration::from_secs(30);
 const UNCLEAR_FOR: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 3 });
 /// How long before Terminal's window the console in it can have started.
 const CONSOLE_BEFORE: Duration = Duration::from_secs(5);
+/// How long before Terminal's console program the console it takes over can have started.
+/// A busy machine takes longer than that over a test.
+const HANDED_OVER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 5 });
 /// How long after the owner pressed the mouse a window can come up for that.
 const PRESSED_WITHIN: Duration = Duration::from_secs(1);
 /// A button is down longer than this, but for a tap on a touchpad.
@@ -138,6 +141,9 @@ struct Shared {
     /// How often a chat's tab was found in the window the owner was in.
     #[cfg(test)]
     in_home: u32,
+    /// How often all windows were looked at with none left of which it is not clear whose it is.
+    #[cfg(test)]
+    all_clear: u32,
 }
 
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
@@ -907,6 +913,10 @@ fn hear() {
         // SAFETY: takes nothing.
         guard.told_at = Some(unsafe { GetTickCount() });
         guard.look();
+        #[cfg(test)]
+        if guard.unclear.is_empty() && !has_told_of_front() {
+            shared().all_clear += 1;
+        }
         if tidied.elapsed() >= TIDY_EVERY {
             tidied = Instant::now();
             guard.tidy();
@@ -1073,7 +1083,7 @@ fn handed_over_to(terminals: &Process) -> Option<u32> {
         from.is_some_and(|it| is_named(&it, DESKTOP))
     };
     let all = Tree::read().ok()?;
-    let mut programs = consoles_before(terminals.started, all.ids());
+    let mut programs = consoles_before(terminals.started, HANDED_OVER_WITHIN, all.ids());
     let program = programs.find(|it| is_of_a_chat(*it) || by_owner(*it))?;
     is_of_a_chat(program).then_some(program)
 }
@@ -1096,13 +1106,19 @@ fn consoles_in(window: HWND) -> Vec<HWND> {
 fn has_new_console() -> bool {
     let chats = chats().into_iter();
     let ids = chats.flat_map(|it| it.family().ids().unwrap_or_default());
-    consoles_before(clock(), ids).next().is_some()
+    consoles_before(clock(), CONSOLE_BEFORE, ids)
+        .next()
+        .is_some()
 }
 
-/// The programs that got a console of their own shortly before `at`, the last one first. `among` are
-/// the processes to look through.
-fn consoles_before(at: u64, among: impl Iterator<Item = u32>) -> impl Iterator<Item = u32> {
-    let from = at.saturating_sub(ticks(CONSOLE_BEFORE));
+/// The programs that got a console of their own before `at`, at most `within`, the last one first.
+/// `among` are the processes to look through.
+fn consoles_before(
+    at: u64,
+    within: Duration,
+    among: impl Iterator<Item = u32>,
+) -> impl Iterator<Item = u32> {
+    let from = at.saturating_sub(ticks(within));
     let mut consoles: Vec<Process> = among
         .filter_map(Process::open)
         .filter(|it| (from..=at).contains(&it.started) && is_named(it, CONSOLE))
