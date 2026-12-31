@@ -88,6 +88,9 @@ pub(super) fn written(ids: &[String], whole: bool) -> String {
 
 pub(super) const MERGED: &str = include_str!("queries/merged.graphql");
 
+/// The pull requests that have a commit.
+pub(super) const ASSOCIATED: &str = include_str!("queries/associated.graphql");
+
 pub(super) const PREVIEW: &str = include_str!("queries/preview.graphql");
 
 pub(super) const BRANCH_PULLS: &str = include_str!("queries/branch_pulls.graphql");

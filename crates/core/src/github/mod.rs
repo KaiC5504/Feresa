@@ -708,6 +708,17 @@ pub(crate) async fn merged(
     parse::merged(data).map_err(unreadable)
 }
 
+/// The same of every merged pull request that has this commit.
+pub(crate) async fn merged_with(
+    core: &Core,
+    repo: &GithubRepo,
+    commit: &str,
+) -> Result<Vec<Merge>, RpcError> {
+    let vars = json!({ "owner": repo.owner, "name": repo.repo, "commit": commit });
+    let data = gql(core, queries::ASSOCIATED, vars).await?;
+    parse::merged_with(data).map_err(unreadable)
+}
+
 /// The repository this one is a fork of, and its default branch.
 pub(crate) async fn parent(
     core: &Core,
@@ -724,19 +735,30 @@ pub(crate) async fn parent(
     Ok(named.zip(branch))
 }
 
-/// The paths a pull request of any repository changes, and how.
-pub(crate) async fn changed_paths(
+/// A file as a pull request leaves it.
+pub(crate) struct Changed {
+    pub path: String,
+    /// The path it had before it was renamed.
+    pub was: Option<String>,
+    pub change: FileChange,
+    /// Git's id of what is in it, or of what was in a deleted one.
+    pub blob: Option<String>,
+}
+
+/// The files a pull request of any repository changes.
+pub(crate) async fn changed(
     core: &Core,
     repo: &GithubRepo,
     number: u32,
-) -> Result<Vec<(String, FileChange)>, RpcError> {
-    let mut paths = Vec::new();
+) -> Result<Vec<Changed>, RpcError> {
+    let mut found = Vec::new();
     for page in 1..=MAX_FILE_PAGES {
-        let files = file_page(core, repo, number, page).await?;
+        let said = file_page_of(core, repo, number, page).await?;
+        let files = parse::changed(&said).map_err(unreadable)?;
         let is_last = files.len() < FILES_PER_PAGE;
-        paths.extend(files.into_iter().map(|file| (file.path, file.change)));
+        found.extend(files);
         if is_last {
-            return Ok(paths);
+            return Ok(found);
         }
     }
     // GitHub lists no more than these, so one of the rest can run by itself too.
@@ -751,12 +773,21 @@ async fn file_page(
     number: u32,
     page: usize,
 ) -> Result<Vec<FileDiff>, RpcError> {
+    let said = file_page_of(core, repo, number, page).await?;
+    parse::files(&said).map_err(unreadable)
+}
+
+async fn file_page_of(
+    core: &Core,
+    repo: &GithubRepo,
+    number: u32,
+    page: usize,
+) -> Result<Vec<u8>, RpcError> {
     let path = format!(
         "repos/{}/{}/pulls/{number}/files?per_page={FILES_PER_PAGE}&page={page}",
         repo.owner, repo.repo
     );
-    let stdout = run(core, vec!["api".to_owned(), path], None).await?;
-    parse::files(&stdout).map_err(unreadable)
+    run(core, vec!["api".to_owned(), path], None).await
 }
 
 /// How many files the pull request changes: from its kept copy when there is one, else asked.
