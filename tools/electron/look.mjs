@@ -26,16 +26,21 @@ $picture = New-Object System.Drawing.Bitmap 1000, 700
 $g = [System.Drawing.Graphics]::FromImage($picture); $to = $g.GetHdc(); [void][Win.Seen]::PrintWindow($h, $to, 2); $g.ReleaseHdc($to)
 "$([Win.Seen]::IsWindowVisible($h)) $([Win.Seen]::IsZoomed($h)) $front $($box.Left -lt -10000) $($picture.GetPixel(600, 400).Name)"`);
 
+const SHEET = [10, 100, 200];
+
+/** Windows' picture has the sheet in the colours of the monitor's profile, so near is enough: the interface is nowhere so blue. */
+const isSheet = (argb) => SHEET.every((part, i) => Math.abs(Number.parseInt(argb.slice(2 + 2 * i, 4 + 2 * i), 16) - part) <= 24);
+
 /** Covers the page in one colour, and says how its window stands and whether it was drawn and heard a click. */
 export async function look(page, pid) {
-  await page.evaluate(() => {
+  await page.evaluate((colour) => {
     window.presses = 0;
     addEventListener("mousedown", () => window.presses++, true);
     const sheet = document.createElement("div");
     sheet.id = "look";
-    sheet.style = "position:fixed;inset:0;background:#0a64c8;z-index:99999;-webkit-app-region:no-drag";
+    sheet.style = `position:fixed;inset:0;background:rgb(${colour});z-index:99999;-webkit-app-region:no-drag`;
     document.body.append(sheet);
-  });
+  }, SHEET);
   await sleep(1_500);
   const [visible, maximized, front, beyond, colour] = seen(ps(`(Get-Process -Id ${pid}).MainWindowHandle`)).split(" ");
   await sleep(300);
@@ -44,5 +49,5 @@ export async function look(page, pid) {
     return window.presses;
   });
   const is = (text) => text === "True";
-  return { visible: is(visible), maximized: is(maximized), front: is(front), beyond: is(beyond), drawn: colour === "ff0a64c8", heard: presses === 1 };
+  return { visible: is(visible), maximized: is(maximized), front: is(front), beyond: is(beyond), drawn: isSheet(colour), heard: presses === 1 };
 }
