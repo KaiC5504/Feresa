@@ -186,7 +186,7 @@ fn read(path: &Path) -> Option<Script> {
     file.take(MOST_LOOKED_AT).read_to_end(&mut bytes).ok()?;
     // As Windows PowerShell writes a file.
     let wide = |unit: fn([u8; 2]) -> u16| {
-        let units = bytes[2..].chunks_exact(2).map(|it| unit([it[0], it[1]]));
+        let units = bytes[2..].as_chunks::<2>().0.iter().map(|it| unit(*it));
         String::from_utf16_lossy(&units.collect::<Vec<_>>())
     };
     let text = match &bytes[..] {
