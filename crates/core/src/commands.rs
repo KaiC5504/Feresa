@@ -41,6 +41,10 @@ pub struct Command {
     pub pipeline: usize,
     /// The subshells it is in, the innermost last.
     pub within: Vec<usize>,
+    /// The PowerShell script blocks it is in, the innermost last.
+    pub blocks: Vec<usize>,
+    /// The same for the commands before one `&` of Bash, which the shell does not wait for.
+    pub apart: Option<usize>,
 }
 
 /// The simple commands of a line, the ones in a `$(…)` before the one that takes their output.
@@ -67,7 +71,12 @@ struct Splitter<'a> {
     within: Vec<usize>,
     subshells: usize,
     /// Open PowerShell script blocks, which belong to the pipeline they are in.
-    blocks: usize,
+    blocks: Vec<usize>,
+    opened: usize,
+    /// Where the commands start that a `&` would send off, here and outside each open subshell.
+    list_start: usize,
+    outer_starts: Vec<usize>,
+    apart: usize,
     /// What ends each heredoc whose text starts at the next line, and the command it is for once
     /// that has ended.
     heredocs: Vec<(String, Option<usize>)>,
@@ -88,6 +97,30 @@ pub fn program(word: &Word) -> String {
 
 pub fn is_shell(program: &str) -> bool {
     SHELLS.contains(&program)
+}
+
+/// The line a shell is given to run, as in `bash -c '…'`.
+pub fn given_to_shell(words: &[Word]) -> Option<(String, Shell)> {
+    let name = program(words.first()?);
+    if !is_shell(&name) {
+        return None;
+    }
+    let powershell = matches!(name.as_str(), "pwsh" | "powershell");
+    let gives = |word: &Word| {
+        let option = word.text.to_lowercase();
+        matches!(
+            option.as_str(),
+            "-c" | "-lc" | "/c" | "//c" | "-command" | "/d/c"
+        )
+    };
+    let at = words.iter().position(gives)?;
+    let rest: Vec<&str> = words[at + 1..].iter().map(|it| it.text.as_str()).collect();
+    let shell = if powershell {
+        Shell::PowerShell
+    } else {
+        Shell::Bash
+    };
+    Some((rest.join(" "), shell))
 }
 
 fn closed(chars: &mut Peekable<Chars>, open: char, close: char) -> String {
@@ -132,7 +165,11 @@ impl<'a> Splitter<'a> {
             pipeline: 0,
             within: Vec::new(),
             subshells: 0,
-            blocks: 0,
+            blocks: Vec::new(),
+            opened: 0,
+            list_start: 0,
+            outer_starts: Vec::new(),
+            apart: 0,
             heredocs: Vec::new(),
         }
     }
@@ -166,10 +203,12 @@ impl<'a> Splitter<'a> {
                     self.end_command();
                     self.heredoc_texts();
                     self.next_pipeline();
+                    self.list_start = self.commands.len();
                 }
                 ';' => {
                     self.end_command();
                     self.next_pipeline();
+                    self.list_start = self.commands.len();
                 }
                 '&' | '|' => {
                     self.end_command();
@@ -179,6 +218,9 @@ impl<'a> Splitter<'a> {
                     } else {
                         self.next_pipeline();
                         self.called = powershell && c == '&' && !twice;
+                        if !powershell && c == '&' && !twice {
+                            self.sent_off();
+                        }
                     }
                 }
                 '(' if powershell && self.at_argument() => self.bracketed(),
@@ -187,6 +229,8 @@ impl<'a> Splitter<'a> {
                     self.end_command();
                     self.subshells += 1;
                     self.within.push(self.subshells);
+                    self.outer_starts.push(self.list_start);
+                    self.list_start = self.commands.len();
                 }
                 // The pattern of a `case`, as nothing is open that this could close.
                 ')' if !powershell && self.within.is_empty() => {
@@ -196,20 +240,35 @@ impl<'a> Splitter<'a> {
                 ')' => {
                     self.end_command();
                     self.within.pop();
+                    if let Some(start) = self.outer_starts.pop() {
+                        self.list_start = start;
+                    }
                 }
                 '{' if powershell => {
                     self.end_command();
-                    self.blocks += 1;
+                    self.opened += 1;
+                    self.blocks.push(self.opened);
                 }
                 '}' if powershell => {
                     self.end_command();
-                    self.blocks = self.blocks.saturating_sub(1);
+                    self.blocks.pop();
                 }
                 _ if c.is_whitespace() => self.end_word(),
                 _ => self.push(c),
             }
         }
         self.end_command();
+    }
+
+    fn sent_off(&mut self) {
+        // `&>` sends output somewhere.
+        if self.chars.peek() != Some(&'>') {
+            self.apart += 1;
+            for command in &mut self.commands[self.list_start..] {
+                command.apart = Some(self.apart);
+            }
+        }
+        self.list_start = self.commands.len();
     }
 
     fn word(&mut self) -> &mut Word {
@@ -244,7 +303,7 @@ impl<'a> Splitter<'a> {
     }
 
     /// Bash's brackets that hold no command, read to their end: of `name()`, `name=(…)` and
-    /// `((…))`.
+    /// `((…))`, which is kept as a word behind another one, as in `for ((…))`.
     fn runs_nothing(&mut self) -> bool {
         if self.chars.peek() == Some(&')') {
             let Some(name) = self.word.as_mut().or(self.words.last_mut()) else {
@@ -269,6 +328,11 @@ impl<'a> Splitter<'a> {
             return false;
         }
         self.chars = ahead;
+        if !is_list && !self.words.is_empty() {
+            let word = self.word();
+            word.open = true;
+            word.text = format!("({inner})");
+        }
         true
     }
 
@@ -355,6 +419,7 @@ impl<'a> Splitter<'a> {
         let base = base.unwrap_or(0).max(self.pipeline) + 1;
         self.subshells += 1;
         let outer = self.subshells;
+        let (opened, sent) = (self.opened, self.apart);
         for command in commands {
             let inner = command.within.iter().map(|subshell| outer + subshell);
             let within: Vec<usize> = self
@@ -367,9 +432,16 @@ impl<'a> Splitter<'a> {
             self.subshells = self
                 .subshells
                 .max(within.iter().copied().max().unwrap_or(0));
+            let blocks = command.blocks.iter().map(|block| opened + block);
+            let blocks: Vec<usize> = self.blocks.iter().copied().chain(blocks).collect();
+            let apart = command.apart.map(|apart| sent + apart);
+            self.opened = self.opened.max(blocks.iter().copied().max().unwrap_or(0));
+            self.apart = self.apart.max(apart.unwrap_or(0));
             self.commands.push(Command {
                 pipeline: command.pipeline + base,
                 within,
+                blocks,
+                apart,
                 ..command
             });
         }
@@ -480,6 +552,8 @@ impl<'a> Splitter<'a> {
                 input,
                 pipeline: self.pipeline,
                 within: self.within.clone(),
+                blocks: self.blocks.clone(),
+                apart: None,
             });
         }
         let last = self.commands.len().checked_sub(1);
@@ -490,7 +564,7 @@ impl<'a> Splitter<'a> {
 
     fn next_pipeline(&mut self) {
         self.called = false;
-        if self.blocks == 0 {
+        if self.blocks.is_empty() {
             let last = self.commands.iter().map(|command| command.pipeline).max();
             self.pipeline = last.map_or(0, |last| last + 1);
         }
@@ -663,6 +737,47 @@ mod tests {
                 place("a", 0, 0),
                 place("rm", 0, 0),
                 place("ls", 1, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn commands_know_their_script_block_and_what_the_shell_does_not_wait_for() {
+        let blocks = |line: &str| -> Vec<Vec<usize>> {
+            let commands = split(line, Shell::PowerShell).into_iter();
+            commands.map(|command| command.blocks).collect()
+        };
+        assert_eq!(
+            blocks("while (a) { b; if (c) { d } }; e"),
+            [
+                vec![],
+                vec![],
+                vec![1],
+                vec![1],
+                vec![1],
+                vec![1, 2],
+                vec![]
+            ]
+        );
+        let apart = |line: &str| -> Vec<String> {
+            let commands = split(line, Shell::Bash).into_iter();
+            let sent = commands.filter(|command| command.apart.is_some());
+            sent.map(|command| command.words[0].text.clone()).collect()
+        };
+        assert_eq!(apart("a; b && c | d & e"), ["b", "c", "d"]);
+        assert_eq!(apart("x; (a; b) 2>&1 & c"), ["a", "b"]);
+        assert_eq!(apart("(a; b & c); d"), ["b"]);
+        assert!(apart("a && b; c &>log").is_empty());
+    }
+
+    #[test]
+    fn a_sum_in_bash_is_a_word() {
+        assert_eq!(
+            words("for ((i=0; i<3; i++)); do a; done", Shell::Bash),
+            [
+                vec!["for", "((i=0; i<3; i++))"],
+                vec!["do", "a"],
+                vec!["done"]
             ]
         );
     }

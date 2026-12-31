@@ -97,6 +97,17 @@ const AREAS: &[Area] = &[
         refuses: &["The owner sees what runs in the background"],
     },
     Area {
+        name: "long waits",
+        tools: &[],
+        main: Main::Line(
+            When::Always,
+            "Waiting for something that can take a minute or more, such as checks on GitHub: in the background, never in a loop or a sleep the chat stands still for.",
+        ),
+        agents: Agents::Nothing("the owner does not write to them, so they may wait"),
+        guide: None,
+        refuses: &["It can wait for a minute or more"],
+    },
+    Area {
         name: "browser",
         tools: &[
             "browser_open",
