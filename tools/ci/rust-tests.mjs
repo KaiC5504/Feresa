@@ -11,11 +11,13 @@ import { makeBusy } from "./busy.mjs";
 import { cargo } from "./cargo.mjs";
 import { changedTests } from "./changed-tests.mjs";
 
+// Both chat shards take a half of each: the `core` shard has no room for them beside the window tests.
+const CHATS = ["threads", "work_through", "works_in", "rewind", "device_files"].map((it) => `feresa-core:${it}`);
+
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
 // tests that write databases wait on one disk, so their programs are spread over the shards.
 // Shards with the same claims share its tests out, each taking the `part` it names.
 // `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
-const CHATS = ["threads", "work_through", "works_in", "rewind", "device_files"].map((it) => `feresa-core:${it}`);
 const SHARDS = {
   window: { claims: ["feresa-shell:*"], threads: 8 },
   github: { claims: ["feresa-core:github", "feresa-core:phone", "feresa-core:finish", "feresa-core:skills"], fakeClaude: true, threads: 8 },

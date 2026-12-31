@@ -128,14 +128,12 @@ impl Program {
     }
 
     fn ask(&mut self, line: &str) -> HWND {
-        let asked = line;
         writeln!(self.lines, "{line}").unwrap();
         let line = self
             .said
             .by_ref()
             .map(Result::unwrap)
             .find_map(|line| line.strip_prefix("window: ").map(str::to_owned));
-        tracing::info!(program = self.child.id(), asked, "ANSWERED");
         window_of(&line.expect("the program ended"))
     }
 }
@@ -280,13 +278,7 @@ fn screen(test: &str) -> Option<MutexGuard<'static, ()>> {
         writeln!(io::stderr(), "{said}").unwrap();
         return None;
     }
-    let lock = SCREEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(io::stderr)
-        .try_init();
-    tracing::info!(test, "HAS THE SCREEN");
-    Some(lock)
+    Some(SCREEN.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 #[test]
