@@ -5,6 +5,7 @@ import SwiftUI
 /// `-Screen <name>` opens a debug build on made-up data, for the simulator's pictures.
 enum DemoScreen: String {
     case home, calm, cardworking, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, chats, new, issues
+    case held, heldhome, heldwaits
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
     case turns, thinking, compacting, rewound, rewind, videos
     case nonotify, nonotifydevices
@@ -21,6 +22,7 @@ enum DemoScreen: String {
         case .taken: "taken"
         case .calm, .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
+        case .held, .heldhome, .heldwaits: "held"
         case .rewind: "turns"
         case .videos: "quiet"
         case .folded: "turns"
@@ -49,7 +51,7 @@ enum DemoScreen: String {
         model.show(demo, cards: self == .card || self == .cardworking)
         let thread = demo.chat.threadId
         switch self {
-        case .waits:
+        case .waits, .heldwaits:
             model.go(to: .files)
             model.later = []
         case .browser, .taken, .terminal, .fullscreen, .changes, .diff:
@@ -57,7 +59,7 @@ enum DemoScreen: String {
             model.inside[thread] = [.browser, .taken].contains(self) ? .browser : self == .changes || self == .diff ? .changes : .terminal
             model.changed[thread] = demo.files
             if self == .diff, let file = demo.files.first { model.path.append(.file(thread: thread, path: file.path)) }
-        case .chat, .unsent, .cards, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind:
+        case .chat, .held, .unsent, .cards, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind:
             model.path = [.chat(thread: thread)]
         case .videos:
             model.path = [.chat(thread: thread)]

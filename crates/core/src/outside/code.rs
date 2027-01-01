@@ -1331,8 +1331,9 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Opti
     let mut why = Vec::new();
     if !read.is_empty() {
         why.extend(risks.into_iter().map(|(risk, part)| {
+            // The part first, as a card shows only the first lines of a long text.
             format!(
-                "This command {risk}, and {} Run it only if you know what it is.\nThe risky part: {part}",
+                "The risky part: {part}\nThis command {risk}, and {} Run it only if you know what it is.",
                 told_read(&read),
             )
         }));

@@ -1,11 +1,41 @@
 import FeresaLink
 import SwiftUI
 
-/// A command, path or tool name in full.
+/// A command, path or tool name in full. A long one scrolls by itself, so the buttons under it stay near.
 struct CommandText: View {
     let text: String
+    @State private var thumb: Thumb?
 
     var body: some View {
+        AtMost(height: 240) {
+            // A short one in a scroll view would keep drags on it from the page.
+            ViewThatFits(in: .vertical) {
+                words
+                ScrollView { words }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.hidden)
+                    .onScrollGeometryChange(for: Thumb?.self) { Thumb($0) } action: { _, now in thumb = now }
+                    .onDisappear { thumb = nil }
+                    .accessibilityIdentifier("command")
+            }
+        }
+        // iOS's own goes after a moment, and nobody should allow a command without seeing that it goes on.
+        .overlay(alignment: .topTrailing) {
+            if let thumb {
+                Capsule().fill(Color.text3)
+                    .frame(width: 3, height: thumb.height)
+                    .padding(.trailing, 4)
+                    .offset(y: thumb.top)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .background(Color.well)
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hair).allowsHitTesting(false))
+    }
+
+    private var words: some View {
         Text(text)
             .type(14, .regular, .monospaced)
             .foregroundStyle(Color(hex: 0xdddddd))
@@ -15,8 +45,36 @@ struct CommandText: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(Color.well, in: .rect(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hair))
+    }
+}
+
+/// Where the mark at the side of a scrolled text stands; none when all of it shows.
+private struct Thumb: Equatable {
+    private static let margin: CGFloat = 8
+    let top: CGFloat
+    let height: CGFloat
+
+    init?(_ now: ScrollGeometry) {
+        let (whole, shown) = (now.contentSize.height, now.containerSize.height)
+        guard shown > 0, whole > shown + 1 else { return nil }
+        let track = shown - 2 * Self.margin
+        height = max(28, track * shown / whole)
+        let gone = min(max(now.contentOffset.y / (whole - shown), 0), 1)
+        top = Self.margin + (track - height) * gone
+    }
+}
+
+/// As high as what is in it, up to a height.
+private struct AtMost: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let whole = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
+        return CGSize(width: whole.width, height: min(whole.height, height))
+    }
+
+    func placeSubviews(in room: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: room.origin, proposal: .init(room.size))
     }
 }
 
