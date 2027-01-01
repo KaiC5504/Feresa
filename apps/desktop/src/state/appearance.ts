@@ -78,7 +78,10 @@ export function createAppearance(zoomWindow?: (factor: number) => Promise<void>)
 
   async function zoomTo(factor: number) {
     zoomedTo(factor);
-    await zoomWindow?.(factor).catch((error: unknown) => console.error("the window could not be zoomed:", error));
+    await zoomWindow?.(factor).catch((error: unknown) => {
+      zoomedTo(USUAL.zoom);
+      console.error("the window could not be zoomed:", error);
+    });
   }
 
   const fonts = () => PARTS.map((part) => look()[part].font);
@@ -109,7 +112,8 @@ export function createAppearance(zoomWindow?: (factor: number) => Promise<void>)
     /** Before the first paint, so that nothing changes its font or size on the screen. */
     async begin() {
       dress();
-      await Promise.all([loadFonts(fonts()), look().zoom === USUAL.zoom ? undefined : zoomTo(look().zoom)]);
+      // At 100 % too: Chromium keeps the zoom from before when the interface loads again.
+      await Promise.all([loadFonts(fonts()), zoomTo(look().zoom)]);
     },
   };
 }

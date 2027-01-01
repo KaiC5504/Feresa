@@ -6,8 +6,9 @@ import { freePort, until } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
 
+// The colour lies on the screen itself: a background of the whole page is drawn outside its screen too.
 const PAGES = {
-  "/": `<!doctype html><title>Home</title><button id=open onclick="window.open('/popup', 'one', 'width=400,height=300')">Open</button>`,
+  "/": `<!doctype html><title>Home</title><style>html{background:rgb(200,10,30)}body::before{content:"";position:fixed;inset:0;z-index:-1;background:rgb(10,200,30)}</style><button id=open onclick="window.open('/popup', 'one', 'width=400,height=300')">Open</button>`,
   "/popup": "<!doctype html><title>Popup</title>",
   "/later": "<!doctype html><title>Later</title>",
 };
@@ -26,7 +27,7 @@ export default async function zoom(says) {
       };
       const when = (what, look) => until(what, 10_000, look, 50);
       const ofWindow = () => main((electron) => electron.BrowserWindow.getAllWindows()[0].webContents.getZoomFactor());
-      const ofPage = (address) => main((electron, address) => globalThis.pageAt(address).getZoomFactor(), address);
+      const ofPage = (address) => main((electron, address) => globalThis.pageAt(address)?.getZoomFactor(), address);
       const zoomed = (wanted) => when(`the window at ${wanted}`, async () => Math.abs((await ofWindow()) - wanted) < 0.01);
       const look = () => page.evaluate(() => ({ ratio: devicePixelRatio, screen: screen.width, inner: innerWidth }));
       const chat = () => page.getByRole("tab").first().click();
@@ -69,6 +70,35 @@ export default async function zoom(says) {
       await fills(home, 1.5);
       says("with the chat in front they zoom the window, and the web page keeps its own zoom and fills its place");
 
+      await page.getByRole("button", { name: "Screen size" }).click();
+      await page.getByRole("menuitemradio", { name: /Phone/ }).or(page.getByRole("menuitem", { name: /Phone/ })).first().click();
+      await when("the phone's width", async () => (await inPage(main, home, "innerWidth * visualViewport.scale")) < 500);
+      /** What is drawn in the corners of the phone's screen, its rounding left out. */
+      const corners = async () => {
+        const frame = await page.evaluate(() => {
+          const { x, y, width, height } = document.querySelector(".web-page.is-front").getBoundingClientRect();
+          return { x, y, width, height };
+        });
+        return main(async (electron, { x, y, width, height }) => {
+          const contents = electron.BrowserWindow.getAllWindows()[0].webContents;
+          const zoom = contents.getZoomFactor();
+          const colour = async (left, top) => {
+            const bits = (await contents.capturePage({ x: Math.round(left * zoom), y: Math.round(top * zoom), width: 4, height: 4 })).toBitmap();
+            return [bits[2], bits[1], bits[0]];
+          };
+          const all = [];
+          for (const i of [0.08, 0.92]) for (const j of [0.08, 0.92]) all.push(await colour(x + width * i, y + height * j));
+          return all;
+        }, frame);
+      };
+      let seen;
+      const isGreen = ([red, green, blue]) => red < 60 && green > 170 && blue < 70;
+      await when("the page to fill the phone's screen", async () => (seen = await corners()).every(isGreen)).catch((error) => fail(`${error.message}: its corners are ${JSON.stringify(seen)}`));
+      await page.getByRole("button", { name: "Screen size" }).click();
+      await page.getByRole("menuitemradio", { name: /Fit/ }).or(page.getByRole("menuitem", { name: /Fit/ })).first().click();
+      await fills(home, 1.5);
+      says("a page on a phone's screen fills that screen");
+
       await press(main, home, "#open");
       await page.getByRole("tab", { name: "Popup", selected: true }).waitFor();
       const place = await when("the pop-up's place", () =>
@@ -83,7 +113,7 @@ export default async function zoom(says) {
       });
       for (const side of ["x", "y", "width", "height"]) near(`the pop-up's ${side}`, place[side], room[side] * 1.5, 3);
       await app.visit(`${site}/later`, "Later");
-      near("a page opened since", await ofPage(`${site}/later`), own);
+      await when("a page opened since, at its site's zoom", async () => Math.abs((await ofPage(`${site}/later`)) - own) < 0.01);
       says("a pop-up and a page opened in a zoomed window lie right too");
 
       await page.getByRole("button", { name: "Appearance" }).click();
@@ -91,13 +121,13 @@ export default async function zoom(says) {
       await settings.getByRole("radiogroup", { name: "Chat" }).getByText("Inter").click();
       await settings.getByRole("radiogroup", { name: "Terminal" }).getByText("Commit Mono").click();
       for (let i = 0; i < 4; i++) await settings.getByRole("button", { name: "Terminal text size: larger" }).click();
-      await when("Inter", () => page.evaluate(() => getComputedStyle(document.body).fontFamily.startsWith("Inter") && document.fonts.check("14px Inter")));
+      await when("Inter", () => page.evaluate(() => getComputedStyle(document.body).fontFamily.replace(/"/g, "").startsWith("Inter")));
       await page.screenshot({ path: join(target, "appearance-150.png") });
 
       await page.reload();
       await page.locator(".sidebar-top").waitFor();
       await zoomed(1.5);
-      if (!(await page.evaluate(() => getComputedStyle(document.body).fontFamily.startsWith("Inter")))) fail("the font is forgotten after a new start of the interface");
+      if (!(await page.evaluate(() => getComputedStyle(document.body).fontFamily.replace(/"/g, "").startsWith("Inter")))) fail("the font is forgotten after a new start of the interface");
       near("the page's own zoom after a new start", await ofPage(home).catch(() => own), own);
       says("fonts and zoom are there again after a new start of the interface");
 

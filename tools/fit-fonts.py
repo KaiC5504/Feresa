@@ -24,7 +24,7 @@ WEIGHTS = (400, 500, 550, 600, 650, 700)
 STATIC_WEIGHTS = (400, 500, 600, 700)
 WHOLE = {"geist", "geist-mono"}
 # Their licences reserve the name for the unchanged font, so these are copied as they are.
-UNCHANGED = {"mona-sans", "ibm-plex-sans", "ibm-plex-mono"}
+UNCHANGED = {"mona-sans", "ibm-plex-sans", "ibm-plex-mono", "cascadia-code", "monaspace-neon"}
 VARIABLE = (
     ("geist", "Geist"),
     ("geist-mono", "Geist Mono"),

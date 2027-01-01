@@ -50,7 +50,7 @@ export class Shell {
     return window === undefined || window.isDestroyed() ? undefined : Number(window.getNativeWindowHandle().readBigInt64LE());
   }
 
-  /** Chromium zooms the web pages along, so whoever has them gives them their own zoom back. */
+  /** Whoever has the web pages gives them their own zoom back. */
   zoom(factor: number) {
     this.window?.webContents.setZoomFactor(Math.min(3, Math.max(0.5, factor)));
   }

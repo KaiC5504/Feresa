@@ -97,6 +97,11 @@ export class Tools {
     return this.get(id)?.tools.drawn?.scale ?? 1;
   }
 
+  /** The window has another zoom, and a screen shown in full keeps its area. */
+  drawAgain() {
+    for (const page of this.pages.all()) if (this.of.get(page)?.drawn !== undefined) this.draw(page.id);
+  }
+
   setLive(id: string, live: Drawn | undefined) {
     const found = this.get(id);
     if (found === undefined) return;
@@ -146,7 +151,9 @@ export class Tools {
       return drawn.end();
     }
     const { width, height, density } = screen;
-    const scale = live?.scale ?? Math.max(Math.min(area!.width / width, area!.height / height), 0.01);
+    // The area is in the interface's pixels, and Chromium counts in the window's.
+    const zoom = this.shell.window?.webContents.getZoomFactor() ?? 1;
+    const scale = live?.scale ?? Math.max(Math.min(area!.width / width, area!.height / height) * zoom, 0.01);
     if (drawn?.screen === screen && drawn.scale === scale) return;
     tools.drawn = { screen, scale, end: drawn?.end ?? cdp.hold() };
     cdp.tell("Emulation.setDeviceMetricsOverride", {

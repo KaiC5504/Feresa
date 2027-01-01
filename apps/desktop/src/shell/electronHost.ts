@@ -1,6 +1,7 @@
 import type { WebviewTag } from "electron";
 import { createSignal } from "solid-js";
 import type { Area, BrowserShell, Hole, LiveDrawn, LiveView, OpenedPage, PageSound, PagesElsewhere } from "../browser/shell";
+import { screenRatio, zoomedTo } from "../ui/pixelRatio";
 import { setPagesFocused } from "./focus";
 import { freeOf } from "./freeOf";
 import { carry, takeCarried } from "./carry";
@@ -277,7 +278,8 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     style.height = `${height}px`;
     style.borderRadius = `${(area?.radius ?? 0) / shrinks}px`;
     style.transform = `scale(${shrinks})`;
-    const drawn: LiveDrawn = { scale, shrinks };
+    // The shell counts in the window's pixels, which its zoom leaves as they are.
+    const drawn: LiveDrawn = { scale: one.view.scale / screenRatio(), shrinks };
     const told = JSON.stringify(drawn);
     if (told === one.told) return;
     one.told = told;
@@ -449,7 +451,11 @@ export function hostPages() {
     onFileDrag,
     window: { minimize: nothing, toggleMaximize: nothing, close: nothing, isMaximized: () => false },
   });
-  const all = { ...browser, zoomWindow: (factor: number) => invoke("window_zoom", { factor }) };
+  const zoomWindow = (factor: number) => {
+    zoomedTo(factor);
+    return invoke("window_zoom", { factor });
+  };
+  const all = { ...browser, zoomWindow };
   return async (method: string, args: unknown[]) => {
     const work = Reflect.get(all, method) as unknown;
     if (typeof work !== "function") throw new Error(`The window from before the update has no ${method}.`);
