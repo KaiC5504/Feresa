@@ -520,6 +520,15 @@ impl Work {
     }
 }
 
+/// All that a window is shown until the bar goes.
+async fn until_over(window: &mut Client) -> Vec<Landing> {
+    let mut shown = Vec::new();
+    while let Some(now) = window.event::<OnLandingChanged>().await.now {
+        shown.push(now);
+    }
+    shown
+}
+
 #[tokio::test]
 async fn it_merges_once_every_check_has_passed_and_leaves_the_chat_alone() {
     let mut work = Work::new().await;
@@ -546,7 +555,10 @@ async fn it_merges_once_every_check_has_passed_and_leaves_the_chat_alone() {
     assert!(merges().is_empty());
 
     pull_is("OPEN", &work.head, &[PASSED, PASSED]);
-    while window.event::<OnLandingChanged>().await.now.is_some() {}
+    let shown = until_over(&mut window).await;
+    let last = shown.last().map(|it| (it.merged, it.pull, it.done));
+    assert_eq!(last, Some((true, Some(12), 2)));
+    assert_eq!(shown.iter().filter(|it| it.merged).count(), 1);
     work.until_line("Merged #12").await;
     let merged = merges();
     assert_eq!(merged.len(), 1);
@@ -650,6 +662,7 @@ async fn it_waits_for_the_first_run_of_a_project_with_workflows() {
 #[tokio::test]
 async fn one_that_is_closed_goes_back_and_one_the_owner_merged_is_done() {
     let mut work = Work::new().await;
+    let mut window = work.lab.client().await;
     pull_is("OPEN", &work.head, &[RUNS]);
     work.hands_over().await.unwrap();
     work.ends_turn().await;
@@ -657,11 +670,14 @@ async fn one_that_is_closed_goes_back_and_one_the_owner_merged_is_done() {
     let told = work.is_told().await;
     assert!(told.contains("closed without being merged"), "{told}");
     work.until_nothing_waits().await;
+    let shown = until_over(&mut window).await;
+    assert!(!shown.is_empty() && shown.iter().all(|it| !it.merged));
 
     pull_is("OPEN", &work.head, &[RUNS]);
     work.hands_over().await.unwrap();
     pull_is("MERGED", &work.head, &[RUNS]);
     work.until_line("#12 is merged").await;
+    assert!(until_over(&mut window).await.last().unwrap().merged);
     assert!(merges().is_empty());
     work.lab.stop().await;
 }
@@ -1028,6 +1044,7 @@ fn ran(lab: &Lab) -> usize {
 #[tokio::test]
 async fn the_command_runs_in_the_projects_folder_after_the_merge() {
     let mut work = Work::new().await;
+    let mut window = work.lab.client().await;
     work.runs_after_a_merge("echo ran >> ran.txt").await;
     pull_is("OPEN", &work.head, &[RUNS]);
     let said = work.hands_over().await.unwrap();
@@ -1038,6 +1055,10 @@ async fn the_command_runs_in_the_projects_folder_after_the_merge() {
     pull_is("OPEN", &work.head, &[PASSED]);
     work.until_line("What runs after a merge is done").await;
     assert_eq!(ran(&work.lab), 1);
+    let shown = until_over(&mut window).await;
+    let merged = shown.iter().position(|it| it.merged).unwrap();
+    assert_eq!(shown[merged].after, None);
+    assert_eq!(shown[merged + 1].after, Some(AfterMergeStep::Due));
     work.was_told_nothing();
     work.lab.stop().await;
 }

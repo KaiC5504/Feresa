@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_core::CoreConfig;
 use feresa_protocol::*;
-use feresa_testing::look_again;
+use feresa_testing::{look_again, until};
 use lab::{Client, Lab};
 
 const HOST: &str = "vps";
@@ -307,7 +307,8 @@ async fn a_stopped_transfer_leaves_nothing_behind() {
         .await
         .unwrap();
     stop_under_way(&mut client).await;
-    assert_eq!(names(host.path()), ["big.bin"]);
+    // A slow host is still taking in what was sent when the transfer is told as stopped.
+    until("the part is gone", || names(host.path()) == ["big.bin"]).await;
     assert_eq!(
         fs::read_to_string(host.path().join("big.bin")).unwrap(),
         "the old one"

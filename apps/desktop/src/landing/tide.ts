@@ -1,6 +1,6 @@
-/** The dust of the bar after a merge: a white tide that fills the bar while its grains build the planet at the end. */
+/** The dust of the bar for a merge and what follows it: a white tide that fills the bar while its grains build the planet at the end. */
 
-/** As high as `.landing-after .landing-row` in LandingBar.css. */
+/** As high as `.landing-row` in LandingBar.css. */
 const HEIGHT = 42;
 const MID = HEIGHT / 2;
 /** From the bar's right end to the planet's middle. */
@@ -124,7 +124,7 @@ const TILT = { cos: Math.cos(-0.35), sin: Math.sin(-0.35) };
 /** Where the words stand: one from the left up to `title`, the others from `time` to `end`. */
 export type Words = { title: number; time: number; end: number };
 
-/** `share` is how much of the bar is white, `undefined` while that is not known; then the dust only `flows`. */
+/** `share` is how much of the bar is white, `undefined` while that is not known. Until some of it is, the dust only `flows`. */
 function paint(pen: Pen, width: number, share: number | undefined, flows: boolean, t: number, words: Words) {
   const { spray, river, rough, holes } = dust();
   const end = width - PLANET_IN;
@@ -136,7 +136,7 @@ function paint(pen: Pen, width: number, share: number | undefined, flows: boolea
   const calm = (x: number, y: number) =>
     Math.abs(y - MID) < 8.5 && (x < words.title || (x > words.time && x < words.end)) ? 0.12 : 1;
 
-  if (share === undefined && flows) {
+  if (!white && flows) {
     for (const g of river) {
       const way = (t / g.period / 2.5 + g.phase) % 1;
       const x = way * end;
@@ -213,6 +213,8 @@ type Look = {
   words: () => Words;
   watched: () => boolean;
   still: boolean;
+  /** Told with every picture how far from the left the white is. */
+  reached?: (front: number) => void;
 };
 
 /**
@@ -244,6 +246,7 @@ export function showTide(canvas: HTMLCanvasElement, look: Look) {
     pen!.setTransform(scale, 0, 0, scale, 0, 0);
     pen!.clearRect(0, 0, width, HEIGHT);
     paint(pen!, width, at, look.flows(), look.still ? 3 : now / 1000, look.words());
+    look.reached?.((at ?? 0) * width);
     return at !== goal;
   }
 

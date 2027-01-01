@@ -35,75 +35,16 @@
   order: -1;
 }
 
+/* Its own layer, so that the words turn dark where the white is behind them. */
 .landing {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
   margin-bottom: 8px;
-  padding: 0 6px 0 14px;
   border: 1px solid var(--line-2);
   border-radius: 14px;
   background: var(--surface);
   font-size: 13px;
-}
-
-.landing-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-}
-
-.landing .issue-mark {
-  flex: none;
-  color: var(--accent-text);
-}
-
-.landing strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-}
-
-.landing-track {
-  flex: 0 1 110px;
-  height: 3px;
-  overflow: hidden;
-  border-radius: 3px;
-  background: var(--line-2);
-}
-
-.landing-track i {
-  display: block;
-  height: 100%;
-  background: var(--accent-text);
-  transform-origin: left;
-  transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.landing-count {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.landing-track + .landing-count {
-  flex: none;
-}
-
-.landing .btn {
-  flex: none;
-  margin-left: auto;
-}
-
-/* Its own layer, so that the words turn dark where the white is behind them. */
-.landing-after {
-  position: relative;
-  isolation: isolate;
-  overflow: clip;
-  padding: 0;
 }
 
 .landing-tide {
@@ -114,19 +55,54 @@
   pointer-events: none;
 }
 
-.landing-after .landing-row {
+.landing-row {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-height: 42px;
   padding: 0 66px 0 16px;
   mix-blend-mode: difference;
 }
 
-.landing-after strong {
-  margin-right: auto;
-  color: #fff;
+.landing-marked {
+  padding-left: 42px;
 }
 
-.landing-after .landing-command {
+.landing strong {
+  min-width: 0;
+  margin-right: auto;
+  overflow: hidden;
+  color: #fff;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.landing-mark {
+  position: absolute;
+  top: 12px;
+  left: 15px;
+  display: grid;
+  pointer-events: none;
+}
+
+.landing-mark .icon {
+  width: 18px;
+  height: 18px;
+  transition: color 300ms;
+}
+
+/* The same green and violet, deep enough for 3:1 on the white. */
+.landing-mark[data-on-white] .issue-mark-open {
+  color: #16834a;
+}
+
+.landing-mark[data-on-white] .issue-mark-merged {
+  color: #7a4fe0;
+}
+
+.landing .landing-command {
   font: 500 12.5px var(--font-code);
 }
 
@@ -142,14 +118,13 @@
   font-weight: 600;
 }
 
-.landing-after .btn,
+.landing .btn,
 .landing-open {
   flex: none;
-  margin-left: 0;
   color: #c8c8c8;
 }
 
-.landing-after .btn:hover:enabled {
+.landing .btn:hover:enabled {
   color: #fff;
 }
 
@@ -214,7 +189,7 @@
 .landing-problem,
 .landing-trouble,
 .landing-away {
-  padding: 0 8px 10px 26px;
+  padding: 0 16px 10px;
   color: var(--del);
   font-size: 12.5px;
 }
@@ -234,13 +209,7 @@
   overflow-wrap: anywhere;
 }
 
-.landing-after .landing-away,
-.landing-after .landing-problem {
-  padding-left: 16px;
-}
-
 @container (max-width: 560px) {
-  .landing-track,
   .landing-left {
     display: none;
   }
@@ -250,7 +219,7 @@
   .landing-fold,
   .landing-more,
   .landing-open .icon,
-  .landing-track i {
+  .landing-mark .icon {
     transition: none;
   }
 

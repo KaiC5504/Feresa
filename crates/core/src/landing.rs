@@ -110,6 +110,7 @@ fn shown(kept: &Kept) -> Option<Landing> {
     Some(Landing {
         session_id: kept.session.clone(),
         pull: Some(kept.pull?),
+        merged: false,
         done,
         total,
         after: None,
@@ -124,6 +125,7 @@ fn shown_after(session: &SessionId, pull: Option<u32>, after: AfterMergeStep) ->
     Landing {
         session_id: session.clone(),
         pull,
+        merged: false,
         done: 0,
         total: 0,
         after: Some(after),
@@ -554,7 +556,7 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
     };
     let id = kept.session.clone();
     let Some(session) = core.store.call(move |db| sessions::get(db, &id)).await? else {
-        return end(core, &kept, None).await.map(drop);
+        return end(core, &kept, None, false).await.map(drop);
     };
     if not_here(&session.place).is_some() {
         return Ok(());
@@ -743,10 +745,16 @@ async fn merge(
     give_back(core, &kept, &why).await
 }
 
-/// Nothing is left to wait for. `next` is what it is kept as from now on. `false` when it was
-/// not kept any more.
-async fn end(core: &Arc<Core>, kept: &Kept, next: Option<Step>) -> anyhow::Result<bool> {
+/// Nothing is left to wait for, as `is_merged` or for another reason. `next` is what it is kept as
+/// from now on. `false` when it was not kept any more.
+async fn end(
+    core: &Arc<Core>,
+    kept: &Kept,
+    next: Option<Step>,
+    is_merged: bool,
+) -> anyhow::Result<bool> {
     let (of, mut kept) = (core.clone(), kept.clone());
+    let merged = shown(&kept).filter(|_| is_merged);
     core.commit(move |db, out| {
         let was = match next {
             Some(next) => {
@@ -756,6 +764,10 @@ async fn end(core: &Arc<Core>, kept: &Kept, next: Option<Step>) -> anyhow::Resul
             None => store::remove(db, kept.id)?,
         };
         if was {
+            if let Some(it) = merged {
+                let now = Some(Landing { merged: true, ..it });
+                out.broadcast::<OnLandingChanged>(&changed(&kept, now));
+            }
             tell_windows(&of, db, out, &kept.session)?;
         }
         Ok(was)
@@ -788,11 +800,11 @@ async fn merged(
             "#{number} is merged. Call finish_session now, with completed and how_to_test."
         );
         let told = tell(core, &kept, &text).await;
-        end(core, &kept, due).await?;
+        end(core, &kept, due, true).await?;
         settle_fix(core, session).await;
         return told.map_err(said);
     }
-    if !end(core, &kept, Some(due.unwrap_or(Step::Ended))).await? {
+    if !end(core, &kept, Some(due.unwrap_or(Step::Ended)), true).await? {
         return Ok(());
     }
     settle_fix(core, session).await;
@@ -898,7 +910,7 @@ async fn check(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
 /// it twice then and not never.
 async fn give_back(core: &Arc<Core>, kept: &Kept, why: &str) -> anyhow::Result<()> {
     let told = tell(core, kept, why).await;
-    end(core, kept, None).await?;
+    end(core, kept, None, false).await?;
     told.map_err(said)
 }
 
