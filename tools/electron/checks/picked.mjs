@@ -189,6 +189,9 @@ async function folders({ app, at, picks, said, answers, quiet, does, drops, says
   await drops(at("dropped.txt"), at("whole"));
   same("a drop", await said("a drop"), ["dropped", "in a folder"]);
   await quiet();
+  await does("save");
+  await answers("wants to save changes to dropped.txt", "Allow");
+  same("a dropped file changed", [await said("a dropped file changed"), readFileSync(at("dropped.txt"), "utf8")], ["done", "changed"]);
   await drops(process.env.SystemRoot);
   await app.page.getByText("Pages get no folder of Windows").first().waitFor();
   same("Windows' own folder", await said("Windows' own folder"), "AbortError");

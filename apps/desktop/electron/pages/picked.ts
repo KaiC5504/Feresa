@@ -1,4 +1,4 @@
-import { open } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, sep } from "node:path";
 import { dialog, type FileFilter, type Session } from "electron";
 import type { AskedFile, GivenFiles } from "../kept";
@@ -129,8 +129,8 @@ export class Picked {
     switch (told.what) {
       case "dropped": {
         const paths = await this.dropped(page, place, told.id);
-        // Nothing is inside a file, so each can count as a folder.
-        if (site !== null) for (const path of paths) this.give(site, { path, folder: true, writes: false });
+        const areFolders = await Promise.all(paths.map((path) => stat(path).then((about) => about.isDirectory(), () => false)));
+        if (site !== null) paths.forEach((path, i) => this.give(site, { path, folder: areFolders[i]!, writes: false }));
         return void (await runIn(page.cdp, place.session, place.frame, tellsDropped));
       }
       case "wants": {
