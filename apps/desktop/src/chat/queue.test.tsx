@@ -93,6 +93,35 @@ describe("queued messages", () => {
     t.row("y").getByRole("button", { name: "Send now" });
   });
 
+  it("one_claude_has_already_still_says_so_when_the_chat_is_opened_again", async () => {
+    const before = await queued(message("x"), message("y"));
+    before.press("y", "Send now");
+    before.emit({ type: "upsert", item: message("y", { given: true }) });
+    await settle();
+    before.row("y").getByText("Claude reads this next");
+    cleanup();
+
+    const t = await queued(message("y", { given: true }), message("x"));
+    t.row("y").getByText("Claude reads this next");
+    expect(t.row("y").queryByRole("button")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true, shiftKey: true });
+    await settle();
+    expect(t.asked("send_now")).toEqual([{ item_id: "x" }]);
+    t.emit({ type: "upsert", item: message("y") });
+    await settle();
+    t.row("y").getByRole("button", { name: "Send now" });
+  });
+
+  it("one_handed_back_while_the_chat_runs_can_be_sent_again", async () => {
+    const t = await queued(message("x"));
+    t.press("x", "Send now");
+    t.emit({ type: "upsert", item: message("x", { given: true }) });
+    await settle();
+    t.emit({ type: "upsert", item: message("x") });
+    await settle();
+    t.row("x").getByRole("button", { name: "Send now" });
+  });
+
   it("a_send_now_the_core_refuses_says_why", async () => {
     const t = await queued(message("x"));
     t.refuse("send_now", "That message is not waiting any more.");

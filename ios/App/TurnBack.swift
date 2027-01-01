@@ -22,7 +22,7 @@ extension Model {
 
     /// `text` is the whole message, and `losing` the files changed outside the chat that the owner was told of.
     func rewind(_ thread: String, to row: Row, text: String, files: Bool, losing: [String]) async throws {
-        guard let phone, case .you(_, _, let pictureIds, _, _, _) = row.body else { return }
+        guard let phone, case .you(_, _, let pictureIds, _, _, _, _) = row.body else { return }
         var back = Written(text: text)
         for id in pictureIds {
             // Read before the PC lets go of them, and without one of them nothing goes back.
