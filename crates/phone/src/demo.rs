@@ -600,7 +600,7 @@ fn cards(now: i64) -> Vec<Row> {
                 "All work is committed and merged into main",
                 "2 extra worktrees removed, 9.1 GB freed",
             ],
-            "Delete the session on Studio",
+            "Delete it with the bin on Home, or on Studio",
         ),
         card(
             "folders",
