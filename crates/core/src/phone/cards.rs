@@ -890,6 +890,17 @@ mod tests {
     }
 
     #[test]
+    fn what_an_older_core_kept_is_read_and_alerts_to_nothing_again() {
+        let home = [waits(&["a"])];
+        let (plan, phone) = live(&home);
+        let kept = serde_json::to_string(&plan).unwrap();
+        let older = kept.replace(r#""kind":"open""#, r#""kind":"permission","cut":false"#);
+        assert_ne!(kept, older);
+        let mut plan: Plan = serde_json::from_str(&older).unwrap();
+        assert!(plan.step(&home, &phone, T0 + MINUTE).send.is_empty());
+    }
+
+    #[test]
     fn a_gone_token_is_dropped() {
         // The card's: the ask it was to tell of starts a new card.
         let (mut plan, mut phone) = live(&[waits(&["a"])]);

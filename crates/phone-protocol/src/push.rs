@@ -71,11 +71,4 @@ pub struct CardToken {
 pub struct Note {
     pub title: String,
     pub body: String,
-    /// The device it comes from, when the phone has more than one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device: Option<String>,
 }
-
-/// The notification kinds the app registers: one with Allow and Deny, one that only opens.
-pub const NOTE_ASK: &str = "ASK";
-pub const NOTE_OPEN: &str = "OPEN";

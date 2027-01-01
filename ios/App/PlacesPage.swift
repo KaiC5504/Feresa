@@ -108,12 +108,16 @@ private extension Place {
 struct PlaceTitle: View {
     let text: String
     var below: String?
+    var hasLogo = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(text).type(31, .bold).tracking(-0.9)
-                .contentTransition(.numericText())
-                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 10) {
+                if hasLogo { TitleLogo().transition(.scale(scale: 0.6).combined(with: .opacity)) }
+                Text(text).type(31, .bold).tracking(-0.9)
+                    .contentTransition(.numericText())
+                    .accessibilityAddTraits(.isHeader)
+            }
             if let below {
                 Text(below).type(17).foregroundStyle(Color.text2).contentTransition(.numericText())
             }
@@ -122,6 +126,18 @@ struct PlaceTitle: View {
         .padding(.init(top: 12, leading: 22, bottom: 8, trailing: 22))
         // It stays put above the list, which a larger one leaves too little room.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+}
+
+private struct TitleLogo: View {
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 42
+
+    var body: some View {
+        Logo().fill(Color.text1)
+            .frame(width: size, height: size)
+            // The drawing leaves its square empty above and below, which would push the title down.
+            .padding(.vertical, -size / 6)
+            .accessibilityHidden(true)
     }
 }
 

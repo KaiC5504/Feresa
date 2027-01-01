@@ -14,6 +14,8 @@ enum DemoScreen: String {
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
 
     func show(_ model: Model) {
+        // `-KeepOrder YES` leaves Quiet as the last start had it.
+        if !UserDefaults.standard.bool(forKey: "KeepOrder") { model.quietOrder = QuietOrder() }
         let scene = switch self {
         case .filesaway: "away"
         case .laptopoff, .filesoff: "laptop_off"

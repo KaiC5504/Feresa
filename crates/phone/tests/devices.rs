@@ -98,8 +98,8 @@ async fn every_device_is_reached_by_itself_and_home_is_one_list() {
     assert_eq!(home.on["one"], pc.endpoint.id().to_string());
     assert_eq!(home.on["two"], laptop.endpoint.id().to_string());
     let cards = phone.cards();
-    let named = |at: usize| cards[at].card.as_ref().unwrap().text.device.clone();
-    assert_eq!([named(0).unwrap(), named(1).unwrap()], ["Desk", "Laptop"]);
+    let of: Vec<&str> = cards.iter().map(|card| &*card.device).collect();
+    assert_eq!(of, [&*home.on["one"], &*home.on["two"]]);
 
     soon(phone.open_chat(THERE.into())).await.unwrap();
     assert_eq!(phone.row_texts(THERE), ["from the laptop"]);

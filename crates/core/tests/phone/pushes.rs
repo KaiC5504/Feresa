@@ -265,6 +265,15 @@ pub async fn ready_in(lab: (Lab, FakeApple), push: PushSetup) -> (Lab, FakeApple
     (lab, apple, phone, link)
 }
 
+/// Of the ask that `permission("one", _)` makes in the session "Queue".
+fn says_who_and_what_kind(push: &Pushed) {
+    let text = push.text();
+    for said in ["Queue", "Asks for permission"] {
+        assert!(text.contains(said), "{text}");
+    }
+    assert!(!text.contains("run one"), "{text}");
+}
+
 #[tokio::test]
 async fn a_card_starts_with_an_ask_and_ends_with_its_phone() {
     let (mut lab, mut apple, phone, mut link) = ready(setup()).await;
@@ -275,8 +284,8 @@ async fn a_card_starts_with_an_ask_and_ends_with_its_phone() {
     agent.status(ThreadStatus::NeedsApproval).await;
     let start = apple.next().await;
     assert_eq!((start.event(), &*start.token), ("start", START));
-    assert!(start.text().contains("run one"), "{}", start.text());
-    assert!(!start.body.to_string().contains("run one"));
+    says_who_and_what_kind(&start);
+    assert!(!start.body.to_string().contains("Queue"));
     tell_pc(&mut link, with_card(&start)).await;
     agent.put(permission("two", Decision::Pending)).await;
     let update = apple.next_that(|push| !push.body["aps"]["alert"].is_null());
@@ -382,7 +391,7 @@ async fn a_dead_token_is_dropped_and_told_another_way() {
     assert_eq!((note.event(), &*note.token), ("note", DEVICE));
     assert_eq!(note.body["thread"], thread.id.0);
     assert_eq!(note.body["item"], "one");
-    assert!(note.text().contains("run one"), "{}", note.text());
+    says_who_and_what_kind(&note);
 
     agent.put(permission("two", Decision::Pending)).await;
     let note = apple.next().await;
