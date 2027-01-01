@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use feresa_protocol::RpcError;
+use tokio::sync::OwnedMutexGuard;
 use tokio::time::{MissedTickBehavior, timeout};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
@@ -15,12 +16,16 @@ use crate::load::drive_of;
 use crate::moves::delete_folder;
 use crate::router::{bad_request, conflict};
 use crate::store::now_ms;
-use crate::{Core, CoreConfig, devices, git, made};
+use crate::{Core, CoreConfig, devices, git, lock, made};
 
 /// The folder made in the one the owner picks, so that only what is Feresa's is ever deleted.
 const OWN: &str = "feresa-runs";
 /// How long a project's name here is, in hex digits.
 const KEY: usize = 16;
+/// How many folders of one project there can be. Each stays ready for the worktree that used it last.
+pub(super) const PLACES: usize = 4;
+/// Left alone for so long, a folder goes to another worktree, which builds only what differs there.
+const LEFT_ALONE: Duration = Duration::from_secs(20 * 60);
 const TIDYING: Duration = Duration::from_secs(5);
 const COUNTING: Duration = Duration::from_secs(5 * 60);
 /// In percent. Busier than that, a device has enough to do of its own.
@@ -33,7 +38,7 @@ pub(super) struct Place {
     pub bundle: PathBuf,
     /// The command's temporary files.
     pub temp: PathBuf,
-    /// Its time says when a command last used the project.
+    /// Its time says when a command last used the folder, and its text for which worktree.
     used: PathBuf,
 }
 
@@ -140,7 +145,55 @@ fn keys(root: &Path) -> BTreeSet<String> {
         .collect()
 }
 
-/// Every project kept here, the one unused longest first.
+/// Which of a project's folders a command of `worktree` uses, and the folder's lock unless another
+/// command has it: the worktree's own, or else one left alone, a new one, or the one unused longest.
+pub(super) fn choose(
+    core: &Core,
+    keys: Vec<String>,
+    worktree: &str,
+) -> (String, Option<OwnedMutexGuard<()>>) {
+    let _choosing = lock(&core.runs.choosing);
+    let hold = |key: &str| core.runs.folder(key).try_lock_owned().ok();
+    let last = |key: &str| {
+        let used = Place::of(core, key).used;
+        let at = std::fs::metadata(&used).and_then(|it| it.modified()).ok()?;
+        Some((at, std::fs::read_to_string(used).ok()?))
+    };
+    let mut ranked = Vec::new();
+    for key in keys {
+        let rank = match last(&key) {
+            Some((_, of)) if of == worktree => {
+                let held = hold(&key);
+                return (key, held);
+            }
+            // A clock set back must not keep it for ever.
+            Some((at, _)) if at.elapsed().map_or(true, |since| since >= LEFT_ALONE) => (0, at),
+            None => (1, SystemTime::UNIX_EPOCH),
+            Some((at, _)) => (2, at),
+        };
+        ranked.push((rank, key));
+    }
+    ranked.sort();
+    for (_, key) in &ranked {
+        if let Some(held) = hold(key) {
+            // Before `make`, so that the worktree's next command finds it.
+            if let Err(err) = mark(core, key, worktree) {
+                tracing::warn!("cannot note whose folder this is: {err}");
+            }
+            return (key.clone(), Some(held));
+        }
+    }
+    let first = ranked.into_iter().next();
+    (first.map(|(_, key)| key).unwrap_or_default(), None)
+}
+
+/// The folder is `worktree`'s from now on.
+fn mark(core: &Core, key: &str, worktree: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(root(core))?;
+    std::fs::write(Place::of(core, key).used, worktree)
+}
+
+/// Every folder of a project kept here, the one unused longest first.
 fn kept(core: &Core) -> Vec<(SystemTime, String)> {
     let used = |key: &str| {
         let place = Place::of(core, key);
@@ -189,10 +242,9 @@ fn too_little(core: &Core, needs: u64) -> String {
 }
 
 /// Makes sure of enough room to start, at the cost of what other commands left here.
-pub(super) async fn make(core: &Core, key: &str) -> Result<(), String> {
+pub(super) async fn make(core: &Core, key: &str, worktree: &str) -> Result<(), String> {
     let place = Place::of(core, key);
-    let begun = std::fs::create_dir_all(root(core)).and_then(|()| std::fs::write(&place.used, ""));
-    if let Err(err) = begun {
+    if let Err(err) = mark(core, key, worktree) {
         tracing::error!("cannot keep the files of another device's command: {err}");
         return Err(format!(
             "The files could not be saved in {} there.",
@@ -234,7 +286,7 @@ pub(super) async fn make(core: &Core, key: &str) -> Result<(), String> {
         return Ok(());
     }
     remove(core, key).await;
-    let _ = std::fs::write(&place.used, "");
+    let _ = std::fs::write(&place.used, worktree);
     match free(core) >= needs {
         true => Ok(()),
         false => Err(too_little(core, needs)),
@@ -274,7 +326,8 @@ pub(super) async fn tidy(core: &Core, key: &str, clear: bool) {
         delete_folder(&place.temp).await;
         let _ = std::fs::remove_file(&place.bundle);
         if place.files.exists() {
-            let _ = std::fs::write(&place.used, "");
+            let used = File::options().write(true).open(&place.used);
+            let _ = used.and_then(|it| it.set_modified(SystemTime::now()));
         }
     }
     let mut sizes = Vec::new();

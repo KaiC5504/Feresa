@@ -543,6 +543,58 @@ async fn commands_of_one_project_take_turns() {
     );
 }
 
+#[tokio::test]
+async fn each_worktree_finds_what_it_built_and_waits_for_no_other() {
+    let (mut pc, laptop) = two(plenty, |_| ()).await;
+    let (dir, repo) = project();
+    let other = dir.path().join("other tree");
+    let path = other.to_str().unwrap();
+    git(&repo, &["worktree", "add", "-q", "-b", "other", path]);
+    std::fs::write(other.join("a.txt"), "other\n").unwrap();
+
+    let mut window = pc.window().await;
+    let there = repo.clone();
+    let command = "mkdir -p out; echo mine > out/built; until [ -e ../go ]; do sleep 0.1; done";
+    let first = tokio::spawn(async move { run(&mut window, &there, command).await });
+    until("the first is at work", || {
+        kept(&laptop).iter().any(|it| it.ends_with(".temp"))
+    })
+    .await;
+    let build = "cat a.txt; mkdir out && echo theirs > out/built";
+    let ran = run(&mut pc.client, &other, build).await;
+    assert_eq!((ran.out.as_str(), ran.ended), ("other\n", Ok(0)));
+    assert!(!ran.err.contains("waiting"), "{}", ran.err);
+    std::fs::write(laptop.data_dir().join("runs").join("go"), "").unwrap();
+    assert_eq!(first.await.unwrap().ended, Ok(0));
+
+    for (folder, built) in [(&repo, "committed\nmine\n"), (&other, "other\ntheirs\n")] {
+        let ran = run(&mut pc.client, folder, "cat a.txt out/built").await;
+        assert_eq!((ran.out.as_str(), ran.ended), (built, Ok(0)));
+    }
+    let folders = || kept(&laptop).iter().filter(|it| !it.contains('.')).count();
+    assert_eq!(folders(), 2 + 1, "one each, and `go`");
+
+    // One more than there are folders takes over the one unused longest.
+    for nth in 3..=5 {
+        let tree = dir.path().join(format!("tree {nth}"));
+        let path = tree.to_str().unwrap();
+        git(&repo, &["worktree", "add", "-q", "--detach", path]);
+        let ran = run(&mut pc.client, &tree, "ls out 2>/dev/null; cat a.txt").await;
+        let found = if nth == 5 {
+            "built\ncommitted\n"
+        } else {
+            "committed\n"
+        };
+        assert_eq!(ran.out, found, "tree {nth}");
+    }
+    assert_eq!(folders(), 4 + 1);
+    let ran = run(&mut pc.client, &other, "cat out/built").await;
+    assert_eq!(
+        ran.out, "theirs\n",
+        "the one used after it is still its own"
+    );
+}
+
 /// Plays how busy a device is, in percent of its CPU.
 struct Busy(u8);
 
@@ -1076,12 +1128,14 @@ async fn a_heavy_command_on_a_full_pc_goes_to_a_device_with_room() {
         config.run_limits.find_within = Duration::from_secs(60);
         config.run_limits.named_for = Duration::from_secs(600);
         config.run_limits.no_room_for = Duration::ZERO;
+        config.device_kind = DeviceKind::Desktop;
     };
     let mut pc = Device::start_with(network.clone(), "PC", Arc::new(setup)).await;
     let load = laptop_load.clone();
     let setup = move |config: &mut CoreConfig| {
         config.free_space = plenty;
         config.load_source = Some(Arc::new(load.clone()));
+        config.device_kind = DeviceKind::Laptop;
     };
     let mut laptop = Device::start_with(network, "Laptop", Arc::new(setup)).await;
     let (_dir, repo) = project();
@@ -1135,6 +1189,26 @@ async fn a_heavy_command_on_a_full_pc_goes_to_a_device_with_room() {
     laptop_load.cpu.store(10, Ordering::SeqCst);
     pc_load.now(60).await;
     assert_eq!(agent.held(test, &repo, None).await, None);
+
+    // All tests of a Cargo project go there first, with room here too.
+    std::fs::write(repo.join("Cargo.toml"), "").unwrap();
+    for stays in [
+        "cargo test one_of_them",
+        "cargo build",
+        "cargo test # stays here",
+    ] {
+        assert_eq!(agent.held(stays, &repo, None).await, None, "{stays}");
+    }
+    let why = agent.held(test, &repo, None).await.unwrap();
+    assert!(
+        why.contains("Whole test runs go to the owner's Laptop first"),
+        "{why}"
+    );
+    assert_eq!(run(&mut pc.client, &repo, "true").await.ended, Ok(0));
+    laptop_load.cpu.store(90, Ordering::SeqCst);
+    assert_eq!(agent.held(test, &repo, None).await, None);
+    laptop_load.cpu.store(10, Ordering::SeqCst);
+    std::fs::remove_file(repo.join("Cargo.toml")).unwrap();
     pc_load.now(100).await;
     assert!(agent.held(test, &repo, None).await.is_some());
 

@@ -11,12 +11,13 @@ use base64::engine::general_purpose::STANDARD;
 use feresa_link::{Stream, frame};
 use feresa_protocol::{
     Device, DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceTaskState, OnDeviceRunOutput,
-    ProgramLeft, RpcError, SessionId,
+    ProgramLeft, RpcError, Session,
 };
 use tokio::io::AsyncRead;
 use tokio::sync::mpsc;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
+use super::extra::passed_there;
 use super::tasks::{Asked, By, Shown};
 use super::{Load, Run, Said, SmallFile, Wanted, What, copy, say};
 use crate::Core;
@@ -56,11 +57,14 @@ pub(crate) async fn run(
 ) -> Result<DeviceRunEnded, RpcError> {
     let device = named(core, &params.device)?;
     let place = git::with_limit(PATIENT, place_of(Path::new(&params.folder))).await?;
+    let begun = Instant::now();
     let session = match &params.temp {
         Some(temp) => session_of(core, temp).await,
         None => None,
     };
     let project = place.project();
+    let of = session.as_ref().map(|it| it.project_id.clone());
+    let session = session.map(|it| it.id);
     let shown = core
         .runs
         .tasks
@@ -72,7 +76,7 @@ pub(crate) async fn run(
     let (core, conn) = (core.clone(), conn.clone());
     let ran = tokio::spawn(async move {
         let went = tokio::select! {
-            went = send(&core, &conn, &device, place, params.command, &shown) => went,
+            went = send(&core, &conn, &device, place, params.command.clone(), &shown) => went,
             () = shown.hung_up() => Ok(Went::Cut),
         };
         let ended = settle(&device, &shown, went);
@@ -80,6 +84,9 @@ pub(crate) async fn run(
         let no_tool = matches!(ended, Ok(DeviceRunEnded { code: 126 | 127 }));
         if no_tool || ended.is_err() && shown.stopped_by().is_none() {
             core.runs.failed(with);
+        }
+        if let (Some(of), Ok(DeviceRunEnded { code: 0 })) = (&of, &ended) {
+            passed_there(&core, of, &params.command, begun.elapsed());
         }
         ended
     });
@@ -133,17 +140,17 @@ fn settle(
 }
 
 /// The session whose Claude was given the folder `temp` for its temporary files.
-async fn session_of(core: &Core, temp: &str) -> Option<SessionId> {
+async fn session_of(core: &Core, temp: &str) -> Option<Session> {
     let sessions = core.store.call(|db| sessions::list(db, None)).await;
     let sessions = sessions
         .inspect_err(|err| tracing::warn!("cannot tell whose command this is: {err:#}"))
         .ok()?;
-    let of_session = |id: &SessionId| {
-        let folder = made::temp_dir(core, id);
+    let of_session = |session: &Session| {
+        let folder = made::temp_dir(core, &session.id);
         let name = folder.file_name();
         Path::new(temp).iter().any(|part| Some(part) == name)
     };
-    sessions.into_iter().map(|it| it.id).find(of_session)
+    sessions.into_iter().find(of_session)
 }
 
 /// The next thing the device says besides how busy it is.
@@ -176,6 +183,7 @@ async fn send(
 ) -> Result<Went, RpcError> {
     let name = &device.name;
     let project = place.project();
+    let worktree = place.top.to_lowercase();
     let Place { top, folder, .. } = place;
     let top = Path::new(&top);
 
@@ -185,7 +193,7 @@ async fn send(
             "{name} stopped answering, so the command was cut off."
         ))
     };
-    let opening = Opening::Run(Run { project });
+    let opening = Opening::Run(Run { project, worktree });
     let stream = core.devices.open(&device.id, &opening).await;
     let mut stream = stream.map_err(lost)?;
     let note = |text: String| tell(conn, true, format!("feresa: {text}\n").as_bytes());
@@ -317,6 +325,11 @@ pub(super) struct Place {
 impl Place {
     pub fn project(&self) -> String {
         self.project.to_lowercase()
+    }
+
+    /// Cargo gets what a project needs by itself, so its tests run on any device.
+    pub fn is_cargos(&self) -> bool {
+        Path::new(&self.top).join("Cargo.toml").is_file()
     }
 }
 

@@ -16,7 +16,7 @@ mod shell;
 mod tasks;
 mod there;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,6 +24,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use feresa_link::{Stream, frame};
+use feresa_protocol::ProjectId;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::time::{Instant, timeout};
@@ -66,8 +67,8 @@ impl Default for RunLimits {
         RunLimits {
             free_to_start: 12 * GB,
             free_always: 5 * GB,
-            kept: 6 * GB,
-            kept_for: Duration::from_secs(60 * 60),
+            kept: 30 * GB,
+            kept_for: Duration::from_secs(24 * 60 * 60),
             look_every: Duration::from_secs(60),
             shown_for: Duration::from_secs(60),
             // A chat's other calls wait meanwhile, and Claude Code goes on without an answer
@@ -81,13 +82,17 @@ impl Default for RunLimits {
 
 #[derive(Default)]
 pub(crate) struct Runs {
-    /// One lock for each project's folder here, held while a command uses it.
+    /// One lock for each folder of a project here, held while a command uses it.
     folders: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held while a command picks its folder, so that two never pick the same new one.
+    choosing: Mutex<()>,
     /// Read for as long as another device's command is at work here, and written while the folder
     /// of all projects changes.
     using: tokio::sync::RwLock<()>,
     /// Until when a device is not named to a Claude for a project's command.
     kept: Mutex<HashMap<extra::With, Instant>>,
+    /// The whole test runs that were over soon the last time, by project and words.
+    short: Mutex<HashSet<(ProjectId, String)>>,
     pub(crate) tasks: Arc<tasks::Tasks>,
 }
 
@@ -105,6 +110,9 @@ impl Runs {
 pub struct Run {
     /// Tells the project's repository apart from others of the same device.
     pub project: String,
+    /// Tells its worktrees apart. An older Feresa says none.
+    #[serde(default)]
+    pub worktree: String,
 }
 
 /// What is to run. The bytes of the bundle follow it.

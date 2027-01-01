@@ -1,18 +1,19 @@
-//! What comes on top of a full PC goes to another device: a heavy command that is about to start is
-//! held, and its Claude told how to run it there. What runs already stays where it is.
+//! What goes to another device: the whole test runs of this PC to a laptop, which is faster at them,
+//! and every heavy command once this PC is full. It is held as it is about to start, and its Claude
+//! told how to run it there. What runs already stays where it is.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_agents::driver::HookAsk;
-use feresa_protocol::{Device, DeviceId, ProjectId};
+use feresa_protocol::{Device, DeviceId, DeviceKind, ProjectId};
 use futures_util::future::join_all;
 use tokio::time::{Instant, timeout};
 
 use super::cli::{quoted, spelled};
-use super::heavy::{STAYS, heavy_part, to_learn};
-use super::there::place_of;
+use super::heavy::{STAYS, WholeTests, heavy_part, to_learn, whole_tests};
+use super::there::{Place, place_of};
 use crate::commands::{Shell, split};
 use crate::guard::folders_run_in;
 use crate::moves::wire::{Answer, Ask};
@@ -28,11 +29,29 @@ const LEARNED: usize = 100;
 /// threads it kept busy on average, which a server that runs for hours does not.
 const HEAVY: u64 = 2 * 60 * 10_000_000;
 const HEAVY_THREADS: u64 = 2;
+/// A whole test run this short gains nothing elsewhere: with getting it there and back, here in
+/// ticks of 100 ns, and there, where it went at most this long in all.
+const SHORT: u64 = 45 * 10_000_000;
+const SHORT_THERE: Duration = Duration::from_secs(25);
 
 /// A device and the project whose command it would run.
 pub(super) type With = (DeviceId, String);
 
 impl super::Runs {
+    /// Notes how long a whole test run took, by its words.
+    fn timed(&self, project: &ProjectId, tests: WholeTests, is_short: bool) {
+        let mut short = lock(&self.short);
+        let run = (project.clone(), tests.name);
+        match is_short {
+            true => short.insert(run),
+            false => short.remove(&run),
+        };
+    }
+
+    fn is_short(&self, project: &ProjectId, tests: &WholeTests) -> bool {
+        lock(&self.short).contains(&(project.clone(), tests.name.clone()))
+    }
+
     /// Whether the device could be kept for one command: not when another has it already.
     fn keep(&self, with: With, time: Duration) -> bool {
         let mut kept = lock(&self.kept);
@@ -64,28 +83,52 @@ pub(crate) async fn elsewhere(
     project: &ProjectId,
     ask: &HookAsk,
 ) -> Option<String> {
-    let full = core.load.full()?;
+    let full = core.load.full();
     let command = ask.input.get("command")?.as_str()?;
-    if command.contains(STAYS) || !core.devices.list().devices.iter().any(|it| it.online) {
+    if command.contains(STAYS) || full.is_none() && !command.contains("test") {
+        return None;
+    }
+    let devices = core.devices.list();
+    // A laptop's own test runs would only be slower on the PC.
+    let has_faster = devices.kind == DeviceKind::Desktop;
+    let could = |it: &Device| it.online && (full.is_some() || is_faster(it));
+    if full.is_none() && !has_faster || !devices.devices.iter().any(could) {
         return None;
     }
     let shell = Shell::of(&ask.tool);
-    let at = heavy_part(command, shell, &learned(core, project).await)?;
-    let folder = folder_of(command, shell, at, &ask.cwd);
-    let finding = async {
-        match place_of(&folder).await {
-            Ok(place) => with_room(core, place.project()).await,
-            Err(err) => {
-                tracing::info!("a heavy command stays on this full PC: {}", err.message);
-                None
+    let learned = learned(core, project).await;
+    let at = match &full {
+        Some(_) => heavy_part(command, shell, &learned)?,
+        None => {
+            let tests = whole_tests(command, shell, &learned)?;
+            if core.runs.is_short(project, &tests) {
+                return None;
             }
+            tests.at
         }
     };
+    let folder = folder_of(command, shell, at, &ask.cwd);
+    let finding = async {
+        let place = place_of(&folder).await;
+        let place = place.inspect_err(|err| {
+            tracing::info!("a heavy command stays here: {}", err.message);
+        });
+        let place = place.ok().filter(|it| full.is_some() || it.is_cargos())?;
+        let device = with_room(core, &place, could).await;
+        if device.is_none() {
+            tracing::info!("a heavy command stays here: no device has room");
+        }
+        device
+    };
     let Ok(device) = timeout(core.config.run_limits.find_within, finding).await else {
-        tracing::info!("a heavy command stays on this full PC: no device was found in time");
+        tracing::info!("a heavy command stays here: no device was found in time");
         return None;
     };
-    told(&core.config.data_dir, &full, &device?.name)
+    told(&core.config.data_dir, full.as_deref(), &device?.name)
+}
+
+fn is_faster(device: &Device) -> bool {
+    device.kind == DeviceKind::Laptop
 }
 
 /// Where the line's command at `at` runs, after any `cd` before it.
@@ -99,12 +142,20 @@ fn folder_of(line: &str, shell: Shell, at: usize, cwd: &Path) -> PathBuf {
     }
 }
 
-fn told(data_dir: &Path, full: &str, device: &str) -> Option<String> {
+fn told(data_dir: &Path, full: Option<&str>, device: &str) -> Option<String> {
     let run = spelled(data_dir, &quoted(device))?;
+    let why = match full {
+        Some(full) => format!(
+            "This PC is full ({full}) and the owner's {device} has room, so run it there, in Bash:"
+        ),
+        None => format!(
+            "Whole test runs go to the owner's {device} first, which is faster at them and has \
+             room. Run the tests there and the rest of the line here, in Bash:"
+        ),
+    };
     Some(format!(
-        "Feresa held this command; nothing is wrong with it. This PC is full ({full}) and the \
-         owner's {device} has room, so run it there, in Bash: `{run} '<command>'`. Describe it and \
-         put it in the background as you would here. It runs on the files of the folder you start \
+        "Feresa held this command; nothing is wrong with it. {why} `{run} '<command>'`. Describe it \
+         and put it in the background as you would here. It runs on the files of the folder you start \
          it in, as they are now: change to another folder before it, as in `cd <folder> && {run} \
          '<command>'`, and have no full paths in the quotes. What git ignores, such as \
          node_modules, is not there: install that in the same command. Only the output and the exit code come back. If it \
@@ -113,15 +164,16 @@ fn told(data_dir: &Path, full: &str, device: &str) -> Option<String> {
     ))
 }
 
-/// An online device that says it has room and runs nothing for the project, now kept for it.
-async fn with_room(core: &Core, project: String) -> Option<Device> {
+/// A device that `could`, says it has room and runs nothing for the project, now kept for it.
+async fn with_room(core: &Core, place: &Place, could: impl Fn(&Device) -> bool) -> Option<Device> {
+    let project = place.project();
     let online = core.devices.list().devices.into_iter();
     let with = |device: &Device| (device.id.clone(), project.clone());
     let limits = &core.config.run_limits;
     // Until it says that it has room it counts as one without, also when this is given up.
     let free = online.filter(|it| {
-        let busy = !it.online || core.runs.tasks.has(&it.id, &project);
-        !busy && core.runs.keep(with(it), limits.no_room_for)
+        let may = could(it) && !core.runs.tasks.has(&it.id, &project);
+        may && core.runs.keep(with(it), limits.no_room_for)
     });
     let asked = free.map(|device| async {
         let room = core.devices.ask(&device.id, Ask::Room).await;
@@ -154,8 +206,22 @@ fn was_heavy(ran: &Ran) -> bool {
     ran.cpu >= HEAVY && ran.cpu >= ran.took.saturating_mul(HEAVY_THREADS)
 }
 
-/// Remembers a command that kept this PC busy.
+/// Notes how long a whole test run took on another device, once it passed there.
+pub(super) fn passed_there(core: &Core, project: &ProjectId, command: &str, took: Duration) {
+    // A script is only timed here: whether it is heavy is not asked for a command that ran there.
+    if let Some(tests) = whole_tests(command, Shell::Bash, &[]) {
+        core.runs.timed(project, tests, took < SHORT_THERE);
+    }
+}
+
+/// Remembers a command that kept this PC busy, and how long a whole test run took.
 pub(crate) async fn learn(core: Arc<Core>, project: ProjectId, ran: Ran) {
+    if ran.command.contains("test") {
+        let learned = learned(&core, &project).await;
+        if let Some(tests) = whole_tests(&ran.command, ran.shell, &learned) {
+            core.runs.timed(&project, tests, ran.took < SHORT);
+        }
+    }
     if !was_heavy(&ran) {
         return;
     }
@@ -246,9 +312,39 @@ mod tests {
         running.stop(crate::Stop::Quit).await;
     }
 
+    #[tokio::test]
+    async fn a_whole_test_run_that_is_over_soon_is_known_until_it_takes_long() {
+        let (_dir, running) = core().await;
+        let app = ProjectId("app".into());
+        let short = || {
+            let tests = whole_tests("cd x && cargo test -p small", Shell::Bash, &[]).unwrap();
+            running.core.runs.is_short(&app, &tests)
+        };
+        let here = async |took: u64| {
+            let ran = Ran {
+                command: "cargo test -p small | tail".into(),
+                shell: Shell::Bash,
+                cpu: 0,
+                took,
+            };
+            learn(running.core.clone(), app.clone(), ran).await;
+        };
+        assert!(!short());
+        here(SHORT - 1).await;
+        assert!(short());
+        here(SHORT).await;
+        assert!(!short());
+        let there = |took| passed_there(&running.core, &app, "cargo test -p small", took);
+        there(Duration::from_secs(5));
+        assert!(short());
+        there(SHORT_THERE);
+        assert!(!short());
+        running.stop(crate::Stop::Quit).await;
+    }
+
     #[test]
     fn claude_is_told_the_whole_command_line() {
-        let text = told(Path::new(r"C:\data"), "CPU 100%", "My Laptop").unwrap();
+        let text = told(Path::new(r"C:\data"), Some("CPU 100%"), "My Laptop").unwrap();
         assert!(text.contains("(CPU 100%) and the owner's My Laptop has room"));
         assert!(
             text.contains(" on 'My Laptop' --data-dir C:/data -- '<command>'`"),

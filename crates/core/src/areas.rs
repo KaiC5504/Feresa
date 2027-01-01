@@ -324,7 +324,7 @@ const AREAS: &[Area] = &[
         tools: &[],
         main: Main::Line(
             When::Always,
-            "Heavy builds or tests: start them as usual. On a full PC Feresa holds the next one and says how to run it elsewhere. If the owner names a device for them, read the guide devices first, and tell the agents you start.",
+            "Heavy builds or tests: start them as usual. Feresa holds one that is better off on another device and says how to run it there. If the owner names a device for them, read the guide devices first, and tell the agents you start.",
         ),
         agents: Agents::Nothing("the main agent tells them which device the owner named"),
         guide: Some(Guide {
@@ -332,7 +332,7 @@ const AREAS: &[Area] = &[
             about: "running heavy commands on another of the owner's devices",
             text: include_str!("guides/devices.md"),
         }),
-        refuses: &["This PC is full"],
+        refuses: &["This PC is full", "Whole test runs go to the owner's"],
     },
     Area {
         name: "progress",

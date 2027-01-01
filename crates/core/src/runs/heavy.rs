@@ -109,6 +109,118 @@ pub(super) fn heavy_part(line: &str, shell: Shell, learned: &[String]) -> Option
     commands.position(|command| run_by(command).iter().any(is_heavy))
 }
 
+/// A test run that is not narrowed down to some tests.
+#[derive(Debug, PartialEq)]
+pub(super) struct WholeTests {
+    /// Which command of the line it is, as `split` gives them.
+    pub at: usize,
+    /// What to know it by again: its words.
+    pub name: String,
+}
+
+/// The line's first test run of a Cargo project that runs all of a crate's tests or several of its
+/// test files, or a script for tests that was `learned` to be heavy.
+pub(super) fn whole_tests(line: &str, shell: Shell, learned: &[String]) -> Option<WholeTests> {
+    let is_whole = |words: &Vec<Word>| {
+        let is_script = || {
+            let key = key(words).filter(|it| learned.contains(it));
+            key.is_some_and(|it| {
+                it.split([' ', '-', '_', '.'])
+                    .any(|it| it == "tests" || it == "test")
+            })
+        };
+        all_of_cargos(words) || !known(words) && is_script()
+    };
+    let mut commands = split(line, shell).into_iter().enumerate();
+    commands.find_map(|(at, command)| {
+        let words = run_by(command).into_iter().find(is_whole)?;
+        let words: Vec<&str> = words.iter().map(|it| it.text.as_str()).collect();
+        let name = words.join(" ");
+        Some(WholeTests { at, name })
+    })
+}
+
+/// Whether it is `cargo test` or `cargo nextest run` without the name of a test, for more than one
+/// test file.
+fn all_of_cargos(words: &[Word]) -> bool {
+    const VALUED: [&str; 19] = [
+        "-p",
+        "--package",
+        "--exclude",
+        "--bin",
+        "--example",
+        "--test",
+        "--bench",
+        "-f",
+        "--features",
+        "-j",
+        "--jobs",
+        "--profile",
+        "--target",
+        "--target-dir",
+        "--manifest-path",
+        "--message-format",
+        "--color",
+        "--config",
+        "-z",
+    ];
+    /// Of the test programs, behind `--`.
+    const THEIRS: [&str; 4] = ["--test-threads", "--color", "--format", "-z"];
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    if program(first) != "cargo" {
+        return false;
+    }
+    let texts: Vec<String> = rest.iter().map(|it| it.text.to_lowercase()).collect();
+    let (own, theirs) = match texts.iter().position(|it| it == "--") {
+        Some(at) => (&texts[..at], &texts[at + 1..]),
+        None => (&texts[..], &[][..]),
+    };
+    let names = |args: &[String], valued: &[&str]| {
+        let mut args = args.iter();
+        let mut names = Vec::new();
+        while let Some(arg) = args.next() {
+            if valued.contains(&arg.as_str()) {
+                args.next();
+            } else if !arg.starts_with(['-', '+']) {
+                names.push(arg.clone());
+            }
+        }
+        names
+    };
+    let named = names(own, &VALUED);
+    let named: Vec<&str> = named.iter().map(String::as_str).collect();
+    if !matches!(named[..], ["test" | "t"] | ["nextest", "run" | "r"]) {
+        return false;
+    }
+    let has = |options: &[&str]| own.iter().any(|it| options.contains(&it.as_str()));
+    let only_some = [
+        "--no-run",
+        "--doc",
+        "--help",
+        "-h",
+        "-e",
+        "--filter-expr",
+        "--filterset",
+    ];
+    if has(&only_some) || !names(theirs, &THEIRS).is_empty() {
+        return false;
+    }
+    if theirs
+        .iter()
+        .any(|it| matches!(it.as_str(), "--list" | "--ignored" | "--skip" | "--exact"))
+    {
+        return false;
+    }
+    let files = own
+        .iter()
+        .filter(|it| *it == "--test" || it.starts_with("--test="))
+        .count();
+    let one = ["--bin", "--example", "--bench"];
+    files > 1 || has(&["--lib", "--tests", "--all-targets"]) || files == 0 && !has(&one)
+}
+
 /// What to know a line by that turned out heavy. `None` for one that is known anyway, or in which
 /// more than one part could be what was.
 pub(super) fn to_learn(line: &str, shell: Shell) -> Option<String> {
@@ -337,6 +449,45 @@ mod tests {
         ] {
             assert!(!heavy(line), "{line}");
         }
+    }
+
+    #[test]
+    fn a_run_of_all_tests_is_told_from_one_of_some() {
+        let whole = |line: &str| whole_tests(line, Shell::Bash, &["node rust-tests.mjs".into()]);
+        for line in [
+            "cargo test",
+            "cargo test -p feresa-core 2>&1 | tail -20",
+            "cargo +nightly test --workspace --exclude a -j 4",
+            "cargo test -p feresa-core --lib --test runs --locked",
+            "cargo test --test a --test=b",
+            "cargo test --lib -- --test-threads 4 --nocapture",
+            "RUST_LOG=debug timeout 600 cargo nextest run",
+            "node tools/ci/rust-tests.mjs core",
+        ] {
+            assert!(whole(line).is_some(), "{line}");
+        }
+        for line in [
+            "cargo test a_name",
+            "cargo test -p feresa-core --lib runs::",
+            "cargo test --test runs",
+            "cargo test --bin tool",
+            "cargo test -- a_name",
+            "cargo test -- --skip slow",
+            "cargo test -- --ignored",
+            "cargo test --no-run",
+            "cargo test --doc",
+            "cargo nextest run -E 'test(x)'",
+            "cargo nextest list",
+            "cargo build",
+            "cargo clippy --tests",
+            "npm test",
+            "node tools/ci/waits.mjs",
+            "git commit -m 'cargo test'",
+        ] {
+            assert_eq!(whole(line), None, "{line}");
+        }
+        let found = whole("cd a && cargo fmt && cargo test -p b | tail").unwrap();
+        assert_eq!((found.at, found.name.as_str()), (2, "cargo test -p b"));
     }
 
     #[test]
