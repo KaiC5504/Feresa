@@ -24,6 +24,8 @@ struct QuietCard: View {
         let item: Item
         /// From the row's top to the finger.
         let grab: CGFloat
+        /// The height of its list, which folds while the project is held.
+        let list: CGFloat
         var finger: CGFloat
         var top: CGFloat
         var isDown = false
@@ -60,10 +62,14 @@ struct QuietCard: View {
                     .transition(.opacity)
             }
         }
+        // With the page any shorter, iOS would pull it from under the finger.
+        .padding(.bottom, held?.list ?? 0)
         .sensoryFeedback(.impact(weight: .medium), trigger: held?.item) { _, now in now != nil }
         .sensoryFeedback(.selection, trigger: model.quietOrder) { _, _ in held != nil }
         .onChange(of: items) { if let held, !items.contains(held.item) { self.held = nil } }
-        .onChange(of: model.place) { arranging = false }
+        // The grip goes with these, and iOS may not say that its drag is over.
+        .onChange(of: arranging) { held = nil }
+        .onChange(of: model.place) { (arranging, held) = (false, nil) }
     }
 
     private var items: [Item] {
@@ -112,8 +118,8 @@ struct QuietCard: View {
     private func row(_ item: Item) -> ArrangedRow {
         ArrangedRow(
             space: Self.space, isHeld: held?.item == item, isArranging: arranging,
-            placed: { frames.rows[item] = $0 }, gone: { frames.rows[item] = nil },
-            lift: { lift(item, $0) }, step: { step(item, by: $0) })
+            placed: { frames.rows[item] = $0 }, gone: { gone(item) },
+            hasRoom: { hasRoom(item, $0) }, lift: { lift(item, $0) }, step: { step(item, by: $0) })
     }
 
     /// The held row itself, over the gap it left. The card's edge would cut off what goes past it.
@@ -151,11 +157,24 @@ struct QuietCard: View {
         switch move {
         case .began(let y):
             guard let frame = frames.rows[item] else { return }
-            withAnimation(.glide) { held = Held(item: item, grab: y - frame.minY, finger: y, top: frame.minY) }
+            var list: CGFloat = 0
+            if case .project(let id) = item, open.contains(id) { list = frames.lists[id]?.height ?? 0 }
+            withAnimation(.glide) { held = Held(item: item, grab: y - frame.minY, list: list, finger: y, top: frame.minY) }
         case .moved(let y): follow(item, to: y)
         case .scrolled(let by): if let held { follow(item, to: held.finger + by) }
         case .ended: putDown(item)
         }
+    }
+
+    private func gone(_ item: Item) {
+        frames.rows[item] = nil
+        if held?.item == item { held = nil }
+    }
+
+    private func hasRoom(_ item: Item, _ way: HoldToDrag.Way) -> Bool {
+        guard let held, held.item == item, !held.isDown, let among = rows(of: item) else { return false }
+        let top = held.top - among.start
+        return way == .up ? top > among.rows.kept(-.infinity) : top < among.rows.kept(.infinity)
     }
 
     private func follow(_ item: Item, to y: CGFloat) {
@@ -208,9 +227,12 @@ struct QuietCard: View {
         case .project: model.quietOrder.put(projects: order)
         case .session(_, let project):
             let shown = Set(order)
-            let rest = groups.first { $0.id == project }?.sessions.map(\.sessionId).filter { !shown.contains($0) } ?? []
-            let all = model.home.sessions.filter { $0.project == project }.map(\.sessionId)
-            model.quietOrder.put(sessions: order + rest, of: project, all: Set(all))
+            let own = model.home.sessions.filter { $0.project == project }
+            let quiet = Set(own.filter { $0.group == .quiet }.map(\.sessionId))
+            let all = groups.first { $0.id == project }?.sessions.map(\.sessionId) ?? []
+            let rest = QuietOrder.arranged(all, by: model.quietOrder.sessions[project] ?? [])
+                .filter { quiet.contains($0) && !shown.contains($0) }
+            model.quietOrder.put(sessions: order + rest, of: project, all: Set(own.map(\.sessionId)))
         }
     }
 
@@ -265,6 +287,7 @@ private struct ArrangedRow: ViewModifier {
     let isArranging: Bool
     let placed: (CGRect) -> Void
     let gone: () -> Void
+    let hasRoom: (HoldToDrag.Way) -> Bool
     let lift: (HoldToDrag.Move) -> Void
     let step: (Int) -> Void
 
@@ -272,9 +295,9 @@ private struct ArrangedRow: ViewModifier {
         content
             // Letting go is no tap.
             .disabled(isHeld)
-            .gesture(HoldToDrag(after: 0.35, space: space, move: lift))
+            .gesture(HoldToDrag(after: 0.35, space: space, hasRoom: hasRoom, move: lift))
             .overlay(alignment: .trailing) {
-                if isArranging { Grip().gesture(HoldToDrag(after: 0, space: space, move: lift)).transition(.opacity) }
+                if isArranging { Grip().gesture(HoldToDrag(after: 0, space: space, hasRoom: hasRoom, move: lift)).transition(.opacity) }
             }
             .opacity(isHeld ? 0 : 1)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(space)) } action: { placed($0) }
@@ -306,8 +329,11 @@ struct HoldToDrag: UIGestureRecognizerRepresentable {
         case ended
     }
 
+    enum Way { case up, down }
+
     let after: TimeInterval
     let space: String
+    let hasRoom: (Way) -> Bool
     let move: (Move) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> EdgeScroll { EdgeScroll() }
@@ -324,7 +350,7 @@ struct HoldToDrag: UIGestureRecognizerRepresentable {
         switch press.state {
         case .began:
             move(.began(y))
-            context.coordinator.start(with: press) { move(.scrolled($0)) }
+            context.coordinator.start(with: press, hasRoom: hasRoom) { move(.scrolled($0)) }
         case .changed: move(.moved(y))
         case .ended, .cancelled, .failed:
             context.coordinator.stop()
@@ -338,18 +364,21 @@ struct HoldToDrag: UIGestureRecognizerRepresentable {
 final class EdgeScroll: NSObject, UIGestureRecognizerDelegate {
     private weak var press: UIGestureRecognizer?
     private weak var list: UIScrollView?
+    private var hasRoom: (HoldToDrag.Way) -> Bool = { _ in false }
     private var moved: (CGFloat) -> Void = { _ in }
+    private var began: CGFloat = 0
     private var link: CADisplayLink?
     /// The bar lies over the list's end.
     private static let (top, end): (CGFloat, CGFloat) = (60, 150)
     private static let fastest: CGFloat = 600
 
-    func start(with press: UIGestureRecognizer, moved: @escaping (CGFloat) -> Void) {
+    func start(with press: UIGestureRecognizer, hasRoom: @escaping (HoldToDrag.Way) -> Bool, moved: @escaping (CGFloat) -> Void) {
         stop()
         guard let window = press.view?.window else { return }
         var at = window.hitTest(press.location(in: window), with: nil)
         while let view = at, !(view is UIScrollView) { at = view.superview }
-        (self.press, list, self.moved) = (press, at as? UIScrollView, moved)
+        (self.press, list, self.hasRoom, self.moved) = (press, at as? UIScrollView, hasRoom, moved)
+        began = press.location(in: window).y
         link = CADisplayLink(target: self, selector: #selector(tick))
         link?.add(to: .main, forMode: .common)
     }
@@ -369,12 +398,15 @@ final class EdgeScroll: NSObject, UIGestureRecognizerDelegate {
         let y = press.location(in: list).y - list.bounds.minY
         let above = Self.top - y, below = y - (list.bounds.height - Self.end)
         let part = above > 0 ? -min(above / Self.top, 1) : below > 0 ? min(below / Self.end, 1) : 0
+        // A row can be held right at an edge without being dragged there.
+        let dragged = press.location(in: nil).y - began
+        guard part != 0, abs(dragged) > 10, (dragged > 0) == (part > 0), hasRoom(part > 0 ? .down : .up) else { return }
         let inset = list.adjustedContentInset
         let most = max(-inset.top, list.contentSize.height + inset.bottom - list.bounds.height)
         let to = min(max(list.contentOffset.y + part * Self.fastest * link.duration, -inset.top), most)
         let by = to - list.contentOffset.y
         // A list pulled past its end springs back by itself.
-        guard part != 0, by != 0, (by > 0) == (part > 0) else { return }
+        guard by != 0, (by > 0) == (part > 0) else { return }
         list.contentOffset.y = to
         moved(by)
     }

@@ -125,6 +125,11 @@ final class HomeCheck: XCTestCase {
         sleep(1)
         XCTAssertGreaterThan(sketch.frame.maxY, app.frame.height - 100, "the list is too short to scroll")
         let line = harbor.frame.minY
+        XCTAssertGreaterThan(table.frame.midY, app.frame.height - 150, "not near enough to the end")
+        table.press(forDuration: 2)
+        sleep(1)
+        XCTAssertEqual(harbor.frame.minY, line, accuracy: 1, "the page ran off under a finger that only held a row")
+        XCTAssertLessThan(font.frame.minY, table.frame.minY, "a row that was only held has moved")
         font.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(
             forDuration: 0.7, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.4, dy: 0.97)), withVelocity: 300,
             thenHoldForDuration: 2)
@@ -137,6 +142,15 @@ final class HomeCheck: XCTestCase {
         sleep(1)
         XCTAssertLessThan(font.frame.minY, table.frame.minY, "it did not come back up")
         XCTAssertGreaterThan(font.frame.minY, harbor.frame.maxY, "a session left its project")
+
+        app.swipeUp(velocity: .fast)
+        sleep(1)
+        XCTAssert(harbor.isHittable, "its line is not in view at the page's end")
+        let end = harbor.frame.minY
+        harbor.press(forDuration: 2)
+        sleep(1)
+        XCTAssertEqual(harbor.frame.minY, end, accuracy: 2, "the page moved as an open project was held")
+        XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "an open project that was only held has moved")
     }
 
     @MainActor

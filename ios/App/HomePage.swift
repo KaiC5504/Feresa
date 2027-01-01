@@ -95,7 +95,7 @@ struct HomePage: View {
     }
 }
 
-/// Rows of sessions, with the older ones behind a button.
+/// Rows of sessions, with the last ones behind a button.
 struct SessionList<Row: View>: View {
     let sessions: [HomeSession]
     let name: String
@@ -120,7 +120,7 @@ struct SessionList<Row: View>: View {
                 Button(isOpen ? "Show fewer" : "Show \(left) more") { withAnimation(.glide) { isOpen.toggle() } }
                     .buttonStyle(QuietButton())
                     .overlay(alignment: .top) { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, SessionRow.text) }
-                    .accessibilityHint("Older sessions of \(name)")
+                    .accessibilityHint("The other sessions of \(name)")
             }
         }
     }
