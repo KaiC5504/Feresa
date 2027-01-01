@@ -1,7 +1,7 @@
 import { type Accessor, batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
 import { onEvent } from "../client/watch";
-import { losingIn, lostIn, nameOf } from "../flows/losses";
+import { losingIn, lostIn, lostWithBranch, nameOf } from "../flows/losses";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
@@ -16,7 +16,7 @@ import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { ThreadState } from "../protocol/ThreadState";
-import { type AgreedLoss, holdSends, messageOf } from "../state/app";
+import { type HereLoss, holdSends, messageOf } from "../state/app";
 import { getOrMake, withItem, withMember } from "../state/collections";
 import { createJournal, mergeReply } from "../state/journal";
 import { byPosition } from "../state/order";
@@ -358,6 +358,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     device: () => undefined,
     movedTo: () => undefined,
     checkHere: async () => undefined,
+    branchHere: () => undefined,
     deleteSession: (params) => local.request("session.delete", params),
     connectionTo: () => undefined,
     projectOn: () => undefined,
@@ -570,30 +571,36 @@ function joinCores(local: Connection, dial: Dial) {
   }
 
   /** Tells of what is still here of a session that `device` has deleted. */
-  async function stillHere(title: string, sessionId: string, device: string, error: unknown): Promise<string> {
+  async function stillHere(title: string, sessionId: string, device: string, error: unknown, withBranch: boolean): Promise<string> {
     const check = await checkHere(sessionId).catch(() => undefined);
     const refused = error instanceof RpcFailure && error.code === "conflict";
-    const losing = refused && check !== undefined ? losingIn(check) : [];
+    const losing = refused && check !== undefined ? losingIn(check).map((one) => `${nameOf(one.path)}, ${one.what}: ${lostIn(one)} (${one.path})`) : [];
+    const commits = refused && withBranch && check !== undefined ? lostWithBranch(check) : "";
+    if (commits !== "") losing.push(`Branch ${check!.worktree!.branch}: ${commits}`);
     const again = `To delete that too, delete the session again where the list says “Moved to ${device}”.`;
     if (losing.length === 0)
       return `“${title}” is deleted on ${device}, but what was left of it on this device is still here: ${messageOf(error)}\n${again}`;
     return [
       `“${title}” is deleted on ${device}. What was left of it on this device is still here, as some of that is saved nowhere else:`,
-      ...losing.map((one) => `${nameOf(one.path)}, ${one.what}: ${lostIn(one)} (${one.path})`),
+      ...losing,
       again,
     ].join("\n");
   }
 
   /** Deletes what is left here of a session that `device` has deleted, and answers what of it stays. */
-  async function deleteLeftover(sessionId: string, device: string, agreed: AgreedLoss): Promise<string | undefined> {
+  async function deleteLeftover(sessionId: string, device: string, { deleteBranch = false, ...agreed }: HereLoss): Promise<string | undefined> {
     const session = own.lists.sessions.find((s) => s.id === sessionId);
     if (session === undefined) return undefined;
     try {
-      const { branch_stays, folders_stay } = await local.request("session.delete", { session_id: sessionId, ...agreed });
+      const { branch_stays, folders_stay } = await local.request("session.delete", {
+        session_id: sessionId,
+        delete_branch: deleteBranch || undefined,
+        ...agreed,
+      });
       const stays = [branch_stays, folders_stay].filter(Boolean).join("\n");
       return stays === "" ? undefined : `On this device: ${stays}`;
     } catch (error) {
-      const told = await stillHere(session.title, sessionId, device, error);
+      const told = await stillHere(session.title, sessionId, device, error, deleteBranch);
       // The window takes the row out once this is answered; what is left here gets it back.
       setTimeout(() => {
         const left = view().sessions.get(sessionId);
@@ -607,7 +614,7 @@ function joinCores(local: Connection, dial: Dial) {
    * Deletes the session where it is, then what is left of it here, which loses no more than `here`
    * agrees to. `checked.on` is the other device the owner was told of, if it was on one.
    */
-  async function deleteSession(params: SessionDeleteParams, checked?: { on: string | undefined; here?: AgreedLoss }): Promise<SessionDeleted> {
+  async function deleteSession(params: SessionDeleteParams, checked?: { on: string | undefined; here?: HereLoss }): Promise<SessionDeleted> {
     const far = farFor(params);
     // What was agreed to is about one device's copy, and another's must not pay for it.
     if (checked !== undefined && checked.on !== far?.id)
@@ -671,6 +678,11 @@ function joinCores(local: Connection, dial: Dial) {
       return place?.type === "moved" ? place.device_id : undefined;
     },
     checkHere,
+    /** The branch Feresa made on this device for a session that moved away. */
+    branchHere(sessionId: string) {
+      const worktree = own.lists.sessions.find((s) => s.id === sessionId)?.worktree;
+      return worktree?.made_by_feresa ? worktree.branch : undefined;
+    },
     deleteSession,
     /** That device's core alone, with the project ids this window uses. */
     connectionTo: (deviceId: string) => fars().get(deviceId)?.conn,

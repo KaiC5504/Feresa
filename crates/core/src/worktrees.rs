@@ -625,6 +625,17 @@ pub async fn renamed(session: &Session) -> Option<String> {
     (name != worktree.branch).then(|| name.to_owned())
 }
 
+/// How much of a session's own work another device has had.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sent {
+    Nothing,
+    /// The commits up to this one; something here is not as it was sent.
+    UpTo(String),
+    /// All the worktree holds, on top of this commit. The session's branch can still have others,
+    /// when the worktree was on another one.
+    All(String),
+}
+
 /// What a delete would lose, as the owner is told it and item by item.
 pub struct Survey {
     pub check: WorktreeCheck,
@@ -684,9 +695,9 @@ fn spelled(path: &Path) -> String {
 }
 
 /// What deleting the session would lose; `None` when nothing is left of its worktree and branch,
-/// or Feresa did not make them. With `sent`, all of the session's own work is on another device,
-/// so only what sits in the worktree without being part of it counts.
-pub async fn survey(session: &Session, sent: bool) -> Result<Option<Survey>, RpcError> {
+/// or Feresa did not make them. What was `sent` is not lost; with all of it sent, only what sits in
+/// the worktree without being part of the session's own work counts.
+pub async fn survey(session: &Session, sent: &Sent) -> Result<Option<Survey>, RpcError> {
     let began = Instant::now();
     for pause in LOOK_AGAIN {
         match look(session, sent).await {
@@ -710,7 +721,7 @@ fn unreadable(folder: &str, err: &anyhow::Error) -> RpcError {
     ))
 }
 
-async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
+async fn look(session: &Session, sent: &Sent) -> anyhow::Result<Option<Survey>> {
     let Some(worktree) = made_by_feresa(session) else {
         return Ok(None);
     };
@@ -724,7 +735,7 @@ async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
     let key = path_key(folder);
     let mut losses = Losses::default();
     if listed {
-        losses = held_only_by(folder, sent, &worktrees).await?;
+        losses = held_only_by(folder, matches!(sent, Sent::All(_)), &worktrees).await?;
     } else if let Some(gone) = worktrees.iter().find(|other| other.key == key)
         && commit_exists(&repo, &gone.head).await?
     {
@@ -739,8 +750,12 @@ async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
     if !there && losses.is_empty() {
         return Ok(None);
     }
-    if there && !sent {
-        let (unpushed, merged) = branch_state(&repo, &worktree.branch, &worktree.base).await?;
+    if there {
+        let had = match sent {
+            Sent::UpTo(head) | Sent::All(head) => Some(head.as_str()),
+            Sent::Nothing => None,
+        };
+        let (unpushed, merged) = branch_state(&repo, &worktree.branch, &worktree.base, had).await?;
         losses.branch = unpushed;
         losses.unmerged = !merged;
     }
@@ -981,18 +996,30 @@ async fn commits(folder: &Path, revisions: &[&str]) -> anyhow::Result<HashSet<St
 }
 
 /// The commits of the session's branch that are on neither its base nor a remote, and whether
-/// the branch is merged into its base, here or on `origin` as last fetched.
+/// the branch is merged into its base, here or on `origin` as last fetched. What is in `had`,
+/// the newest commit another device got, counts as both.
 async fn branch_state(
     repo: &Path,
     branch: &str,
     base: &str,
+    had: Option<&str>,
 ) -> anyhow::Result<(HashSet<String>, bool)> {
     let branch = format!("refs/heads/{branch}");
     let mut revisions = vec![branch.as_str(), "--not", "--remotes"];
     if commit_exists(repo, base).await? {
         revisions.push(base);
     }
+    let mut had_all = false;
+    if let Some(had) = had
+        && commit_exists(repo, had).await?
+    {
+        revisions.push(had);
+        had_all = is_ancestor(repo, &branch, had).await?;
+    }
     let unpushed = commits(repo, &revisions).await?;
+    if had_all {
+        return Ok((unpushed, true));
+    }
     // A session started on a detached HEAD has a bare commit as its base, which keeps nothing.
     for base in [
         format!("refs/heads/{base}"),
@@ -1036,7 +1063,7 @@ pub(crate) async fn holds_head(folder: &Path, base: &str) -> anyhow::Result<bool
 }
 
 pub(crate) async fn is_merged(folder: &Path, branch: &str, base: &str) -> anyhow::Result<bool> {
-    Ok(branch_state(folder, branch, base).await?.1)
+    Ok(branch_state(folder, branch, base, None).await?.1)
 }
 
 /// What the owner agreed to lose with a delete.
@@ -1074,7 +1101,7 @@ impl Agreed {
 /// Refuses a delete that would lose more than was agreed to, or whose losses git cannot tell.
 pub async fn ensure_nothing_lost(
     session: &Session,
-    sent: bool,
+    sent: &Sent,
     delete_branch: bool,
     agreed: &Agreed,
 ) -> Result<(), RpcError> {
@@ -1124,7 +1151,7 @@ pub async fn ensure_nothing_lost(
 /// nothing more than `agreed` would be lost, no trouble git has keeps the worktree.
 pub async fn remove(
     session: &Session,
-    sent: bool,
+    sent: &Sent,
     delete_branch: bool,
     agreed: &Agreed,
 ) -> Result<Removed, RpcError> {
@@ -1649,7 +1676,9 @@ mod tests {
     }
 
     async fn check(session: &Session) -> Result<Option<WorktreeCheck>, RpcError> {
-        Ok(survey(session, false).await?.map(|survey| survey.check))
+        Ok(survey(session, &Sent::Nothing)
+            .await?
+            .map(|survey| survey.check))
     }
 
     async fn remove(session: &Session, branch: bool, force: bool) -> Result<Removed, RpcError> {
@@ -1658,7 +1687,7 @@ mod tests {
         } else {
             Agreed::Nothing
         };
-        super::remove(session, false, branch, &agreed).await
+        super::remove(session, &Sent::Nothing, branch, &agreed).await
     }
 
     fn on_branch(session: &Session, branch: &str) -> Session {
@@ -1937,10 +1966,18 @@ mod tests {
         let session = worktree_session(&project).await;
         let workdir = Path::new(&session.workdir);
         let commit = || git_in(workdir, &["commit", "-q", "--allow-empty", "-m", "work"]);
-        let told = async || Agreed::Losses(survey(&session, false).await.unwrap().unwrap().losses);
+        let told = async || {
+            Agreed::Losses(
+                survey(&session, &Sent::Nothing)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .losses,
+            )
+        };
 
         let refused = async |agreed: &Agreed, what: &str| {
-            let refused = super::remove(&session, false, true, agreed)
+            let refused = super::remove(&session, &Sent::Nothing, true, agreed)
                 .await
                 .unwrap_err();
             assert!(refused.message.contains(what), "{refused:?}");
@@ -1959,7 +1996,7 @@ mod tests {
             &["commit", "-q", "--amend", "--allow-empty", "-m", "other"],
         );
         refused(&agreed, "commits").await;
-        ensure_nothing_lost(&session, false, false, &agreed)
+        ensure_nothing_lost(&session, &Sent::Nothing, false, &agreed)
             .await
             .unwrap();
 
@@ -1986,7 +2023,9 @@ mod tests {
         let agreed = told().await;
         std::fs::remove_file(folder.join("one.txt")).unwrap();
         std::fs::write(folder.join("three.txt"), "newer").unwrap();
-        super::remove(&session, false, true, &agreed).await.unwrap();
+        super::remove(&session, &Sent::Nothing, true, &agreed)
+            .await
+            .unwrap();
         assert!(!workdir.exists());
     }
 
@@ -2022,25 +2061,33 @@ mod tests {
         std::fs::create_dir(&clone).unwrap();
         git_in(&clone, &["init", "-q"]);
         git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let told = async || Agreed::Losses(survey(&session, false).await.unwrap().unwrap().losses);
+        let told = async || {
+            Agreed::Losses(
+                survey(&session, &Sent::Nothing)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .losses,
+            )
+        };
 
         assert_eq!(check(&session).await.unwrap().unwrap().unbranched, 1);
         let agreed = told().await;
         git_in(&clone, &["commit", "-q", "--allow-empty", "-m", "two"]);
         assert!(
-            super::remove(&session, false, false, &agreed)
+            super::remove(&session, &Sent::Nothing, false, &agreed)
                 .await
                 .is_err()
         );
         let agreed = told().await;
         std::fs::write(clone.join("notes.txt"), "new").unwrap();
         assert!(
-            super::remove(&session, false, false, &agreed)
+            super::remove(&session, &Sent::Nothing, false, &agreed)
                 .await
                 .is_err()
         );
         let agreed = told().await;
-        super::remove(&session, false, false, &agreed)
+        super::remove(&session, &Sent::Nothing, false, &agreed)
             .await
             .unwrap();
         assert!(!workdir.exists());
@@ -2056,9 +2103,15 @@ mod tests {
         git_in(workdir, &["add", "."]);
         git_in(workdir, &["commit", "-q", "-m", "old"]);
         std::fs::rename(workdir.join("old.txt"), workdir.join("new.txt")).unwrap();
-        let agreed = Agreed::Losses(survey(&session, false).await.unwrap().unwrap().losses);
+        let agreed = Agreed::Losses(
+            survey(&session, &Sent::Nothing)
+                .await
+                .unwrap()
+                .unwrap()
+                .losses,
+        );
         git_in(workdir, &["add", "-A"]);
-        super::remove(&session, false, false, &agreed)
+        super::remove(&session, &Sent::Nothing, false, &agreed)
             .await
             .unwrap();
     }
@@ -2121,10 +2174,14 @@ mod tests {
         // Files not committed inside the submodule are told apart, not only that it changed.
         let library = workdir.join("library");
         std::fs::write(library.join("one.txt"), "new").unwrap();
-        let told = survey(&session, false).await.unwrap().unwrap().losses;
+        let told = survey(&session, &Sent::Nothing)
+            .await
+            .unwrap()
+            .unwrap()
+            .losses;
         std::fs::write(library.join("two.txt"), "new").unwrap();
         assert!(
-            super::remove(&session, false, false, &Agreed::Losses(told))
+            super::remove(&session, &Sent::Nothing, false, &Agreed::Losses(told))
                 .await
                 .is_err()
         );

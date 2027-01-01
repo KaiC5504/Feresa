@@ -29,6 +29,16 @@ export const lossesOf = ({ uncommitted, unbranched, kind }: Unsaved) => [
 /** The same in one line; empty when there is none. */
 export const lostIn = (one: Unsaved) => lossesOf(one).filter(Boolean).join(", ");
 
+/** The session's own branch, where deleting the session may take it along. */
+export const ownBranchIn = ({ worktree }: DeleteCheck) =>
+  worktree === undefined || worktree.branch_kept || worktree.branch === "" ? undefined : worktree;
+
+/** The commits that go with the session's branch and are saved nowhere else, in words; empty when there are none. */
+export const lostWithBranch = (check: DeleteCheck) => {
+  const unpushed = ownBranchIn(check)?.unpushed ?? 0;
+  return unpushed > 0 ? count(unpushed, "commit found nowhere else", "commits found nowhere else") : "";
+};
+
 /** A folder with unsaved work; `what` it is to its session, where that has to be said. */
 export type Losing = Unsaved & { path: string; what?: string };
 

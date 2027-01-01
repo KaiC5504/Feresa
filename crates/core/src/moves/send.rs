@@ -24,7 +24,7 @@ use crate::git;
 use crate::router::{bad_request, conflict, internal, not_found, refuse};
 use crate::store::moves::{self as store, MoveState};
 use crate::store::{devices, new_id, projects, sessions, threads};
-use crate::worktrees;
+use crate::worktrees::{self, Sent};
 
 /// How often a waiting move looks whether the session is quiet; most of what ends in it tells.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -729,18 +729,26 @@ pub(super) async fn tell_of_the_end(core: &Arc<Core>, mut leaving: Leaving) {
     }
 }
 
-/// Whether the folder of a session that moved away is still as it was sent, so that deleting it
-/// loses nothing.
-pub(crate) async fn is_as_sent(core: &Core, session: &Session) -> anyhow::Result<bool> {
+/// How much of what is here of a session that moved away the other device has had.
+pub(crate) async fn sent_of(core: &Core, session: &Session) -> anyhow::Result<Sent> {
     if !matches!(session.place, SessionPlace::Moved { .. }) {
-        return Ok(false);
+        return Ok(Sent::Nothing);
     }
     let id = session.id.clone();
     let sent = core.store.call(move |db| last_sent(db, &id)).await?;
-    match sent.and_then(|sent| sent.plan.work) {
-        Some(work) => work::saved_as(Path::new(&session.workdir), &work).await,
-        None => Ok(false),
-    }
+    let Some(work) = sent.and_then(|sent| sent.plan.work) else {
+        return Ok(Sent::Nothing);
+    };
+    let saved = work::saved_as(Path::new(&session.workdir), &work).await;
+    let whole = saved.unwrap_or_else(|err| {
+        tracing::warn!("cannot tell whether a moved session is as it was sent: {err:#}");
+        false
+    });
+    Ok(if whole {
+        Sent::All(work.head)
+    } else {
+        Sent::UpTo(work.head)
+    })
 }
 
 /// Lets go of the commits that keep the work of a session that is deleted.
