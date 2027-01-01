@@ -274,6 +274,7 @@ async fn what_the_window_refuses_is_refused_in_its_words() {
 fn part(file_id: &str, name: &str, at: usize, bytes: &[u8]) -> Request {
     Request::PageFilePart {
         file_id: file_id.into(),
+        folders: vec![],
         name: name.into(),
         at: at as u64,
         data: BASE64.encode(bytes),
@@ -304,6 +305,7 @@ async fn what_a_page_asks_is_told_and_its_files_reach_the_window_whole() {
             what: LookedAskKind::Files {
                 several: true,
                 accepts: vec!["image/*".into()],
+                folder: false,
             },
         }),
         ..page("a")
@@ -315,6 +317,7 @@ async fn what_a_page_asks_is_told_and_its_files_reach_the_window_whole() {
         what: PageAskKind::Files {
             several: true,
             accepts: vec!["image/*".into()],
+            folder: false,
         },
     };
     assert_eq!(told.tabs[0].ask, Some(wanted));
@@ -353,6 +356,68 @@ async fn what_a_page_asks_is_told_and_its_files_reach_the_window_whole() {
         let missing = act(&thread, "a", gives("files-1", &[file]));
         assert_eq!(link.fails(missing).await, Failure::NotFound, "{file}");
     }
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_folder_for_a_page_reaches_the_window_as_one() {
+    const TRIP: &str = "01890a5d-ac96-774b-bcce-b302099a8059";
+    let mut lab = Lab::new().await;
+    let thread = lab.window.new_chat(&lab.project.id, "Shop").await;
+    let (_phone, mut link) = lab.phone().await;
+    serves(&mut lab.window).await;
+    link.ask(look(&thread, None)).await;
+    let id = lab.window.event::<OnPageLook>(|_| true).await.id;
+    tells(&mut lab.window, id, vec![page("a")], Some("a")).await;
+    pages(&mut link).await;
+
+    let of_trip = |folders: &[&str], name: &str, at: usize, bytes: &[u8]| {
+        let Request::PageFilePart { data, .. } = part(TRIP, name, at, bytes) else {
+            unreachable!()
+        };
+        Request::PageFilePart {
+            file_id: TRIP.into(),
+            folders: folders.iter().map(|one| (*one).into()).collect(),
+            name: name.into(),
+            at: at as u64,
+            data,
+        }
+    };
+    for request in [
+        of_trip(&["Trip"], "plan.txt", 0, b"one"),
+        of_trip(&["Trip"], "plan.txt", 3, b"two"),
+        of_trip(&["Trip", "Day 1"], "plan.txt", 0, b"broke off"),
+        of_trip(&["Trip", "Day 1"], "plan.txt", 0, b"three"),
+    ] {
+        assert_eq!(link.ask(request).await, Reply::Done {});
+    }
+    for folders in [["Trip", ".."], ["..", "Trip"], ["Trip", "a/b"], ["C:", "x"]] {
+        link.fails(of_trip(&folders, "x", 0, b"x")).await;
+    }
+
+    let given = link
+        .fire(act(&thread, "a", gives("files-1", &[TRIP])))
+        .await;
+    let asked = lab.window.event::<OnOwnerAsked>(|_| true).await;
+    let OwnerDeed::Answer {
+        reply: OwnerReply::Files { paths },
+        ..
+    } = asked.deed
+    else {
+        panic!("the window heard {:?}", asked.deed);
+    };
+    let [trip] = &paths[..] else {
+        panic!("{paths:?}")
+    };
+    let trip = std::path::Path::new(trip);
+    assert!(trip.ends_with("Trip"), "{}", trip.display());
+    let read = |name: &str| std::fs::read_to_string(trip.join(name)).unwrap();
+    assert_eq!(
+        (read("plan.txt"), read("Day 1/plan.txt")),
+        ("onetwo".into(), "three".into())
+    );
+    answers(&mut lab.window, asked.id, "", false).await;
+    assert_eq!(link.reply(given).await, Reply::Done {});
     lab.stop().await;
 }
 

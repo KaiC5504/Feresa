@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use feresa_phone_protocol::{
-    Event, Look, PageAct, PageAsk, PageAskKind, PageField, PageKey, PageOption, PagePoint,
-    PageReply, PageTab, Reply, Request, WebPages,
+    Event, Look, PageAct, PageAsk, PageAskKind, PageField, PageKey, PageMoment, PageOption,
+    PagePoint, PageReply, PageTab, Reply, Request, WebPages,
 };
 use feresa_protocol::{
-    BrowserLookedParams, BrowserPictureParams, LookedAsk, LookedAskKind, LookedPage, OwnerDeed,
-    OwnerKey, OwnerReply, PageFieldKind, PageLook, RpcError, SessionId, ThreadId,
+    BrowserLookedParams, BrowserPictureParams, LookedAsk, LookedAskKind, LookedPage, MomentKind,
+    OwnerDeed, OwnerKey, OwnerReply, PageFieldKind, PageLook, RpcError, SessionId, ThreadId,
 };
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, ready};
@@ -195,8 +195,13 @@ fn ask_of(LookedAsk { id, what }: LookedAsk) -> PageAsk {
             value,
         },
         LookedAskKind::SignIn { title, text } => PageAskKind::SignIn { title, text },
-        LookedAskKind::List { title, options } => PageAskKind::List {
+        LookedAskKind::List {
             title,
+            options,
+            several,
+        } => PageAskKind::List {
+            title,
+            several,
             options: options
                 .into_iter()
                 .map(|option| PageOption {
@@ -207,7 +212,41 @@ fn ask_of(LookedAsk { id, what }: LookedAsk) -> PageAsk {
                 })
                 .collect(),
         },
-        LookedAskKind::Files { several, accepts } => PageAskKind::Files { several, accepts },
+        LookedAskKind::Files {
+            several,
+            accepts,
+            folder,
+        } => PageAskKind::Files {
+            several,
+            accepts,
+            folder,
+        },
+        LookedAskKind::Moment {
+            title,
+            of,
+            value,
+            min,
+            max,
+            step,
+            from,
+            required,
+        } => PageAskKind::Moment {
+            title,
+            of: match of {
+                MomentKind::Date => PageMoment::Date,
+                MomentKind::Time => PageMoment::Time,
+                MomentKind::DateTime => PageMoment::DateTime,
+                MomentKind::Month => PageMoment::Month,
+                MomentKind::Week => PageMoment::Week,
+            },
+            value,
+            min,
+            max,
+            step,
+            from,
+            required,
+        },
+        LookedAskKind::Color { title, value } => PageAskKind::Color { title, value },
     };
     PageAsk { id, what }
 }
@@ -219,6 +258,7 @@ fn reply_of(core: &Core, phone: &str, reply: PageReply) -> Result<OwnerReply, Rp
         PageReply::Text { text } => OwnerReply::Text { text },
         PageReply::SignIn { user, password } => OwnerReply::SignIn { user, password },
         PageReply::Pick { at } => OwnerReply::Pick { at },
+        PageReply::Picks { at } => OwnerReply::Picks { at },
         PageReply::Files { files } => OwnerReply::Files {
             paths: page_files::paths(core, phone, &files)?,
         },
@@ -271,13 +311,15 @@ pub(super) fn ask(
         },
         Request::PageFilePart {
             file_id,
+            folders,
             name,
             at,
             data,
         } => {
             let (core, phone) = (core.clone(), phone.to_owned());
             let taking = async move {
-                let taken = page_files::take_part(&core, &phone, file_id, name, at, data).await;
+                let taken =
+                    page_files::take_part(&core, &phone, file_id, folders, name, at, data).await;
                 taken.map_or_else(refused, |()| Reply::Done {})
             };
             return Ok(taking.boxed());

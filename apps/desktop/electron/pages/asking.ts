@@ -1,3 +1,4 @@
+import { dirname, join, sep } from "node:path";
 import type { Session } from "electron";
 import { shell as system } from "electron";
 import type { SitePermission } from "../../src/browser/shell";
@@ -12,6 +13,9 @@ const NOTICE_AGAIN_AFTER = 5_000;
 const KINDS: Record<string, SitePermission> = { geolocation: "location", notifications: "notifications", "clipboard-read": "clipboard" };
 /** They show in the page, or need its click. */
 const HARMLESS = new Set(["fullscreen", "automatic-fullscreen", "pointerLock", "keyboardLock", "clipboard-sanitized-write"]);
+
+/** In the data folder, where the core keeps what the phone gives to pages (`page_files.rs`). */
+const GIVEN = "files-for-pages";
 
 /** What pages ask the owner for. An ask that ends in any other way than his answer is a no. */
 export class Asking {
@@ -41,8 +45,15 @@ export class Asking {
   }
 
   guard(pages: Session) {
-    pages.setPermissionCheckHandler((_contents, permission, origin, { mediaType, securityOrigin }) => {
+    const given = join(dirname(this.pages.folder), GIVEN, sep).toLowerCase();
+    const isGiven = (path: string) => path.toLowerCase().startsWith(given);
+    pages.setPermissionCheckHandler((_contents, permission, origin, details) => {
+      const { mediaType, securityOrigin } = details;
       if (HARMLESS.has(permission)) return true;
+      if (permission === "fileSystem") {
+        const { filePath = "", fileAccessType } = details as { filePath?: string; fileAccessType?: string };
+        return fileAccessType === "readable" && isGiven(filePath);
+      }
       const kind = permission === "media" ? (mediaType === "video" ? "camera" : mediaType === "audio" ? "microphone" : undefined) : KINDS[permission];
       const site = rust.siteOf(securityOrigin || origin);
       return kind !== undefined && site !== null && this.decided.isAllowed(site, kind) === true;

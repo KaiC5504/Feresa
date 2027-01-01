@@ -181,13 +181,20 @@ final class DemoLive {
         return nil
     }
 
-    /// `-Ask alert|confirm|prompt|signin|list|sure|long|files` has the page ask that, once.
+    /// `-Ask alert|confirm|prompt|signin|list|sure|long|several|manyseveral|date|today|time|seconds|datetime|month|week|color|folder|files`
+    /// has the page ask that, once.
     private func askSomething(_ model: Model) {
         guard let kind = settings.string(forKey: "Ask"), !asked,
               let at = model.pages?.pages?.tabs.firstIndex(where: { $0.id == model.pages?.pages?.shown }) else { return }
         asked = true
         func option(_ text: String, _ group: String? = nil, chosen: Bool = false, disabled: Bool = false) -> PageOption {
             PageOption(text: text, group: group, chosen: chosen, disabled: disabled)
+        }
+        func moment(
+            _ title: String, _ of: PageMoment, _ value: String, min: String? = nil, max: String? = nil, step: Double, from: String? = nil,
+            required: Bool = false
+        ) -> PageAskKind {
+            .moment(title: title, of: of, value: value, min: min, max: max, step: step, from: from, required: required)
         }
         let site = "lighthouse.test says"
         let what: PageAskKind = switch kind {
@@ -197,11 +204,24 @@ final class DemoLive {
         case "signin": .signIn(title: "Sign in to lighthouse.test", text: "It says: Staff only")
         case "list", "sure": .list(title: "Try again after", options: [
             option("1 minute"), option("5 minutes", chosen: true), option("1 hour"), option("Never", disabled: true),
-        ])
+        ], several: false)
+        case "several": .list(title: "Tell me about", options: [
+            option("Finished uploads", chosen: true), option("Failed uploads"), option("New files"), option("Comments", disabled: true),
+        ], several: true)
         case "long": .list(title: "Country", options: Locale.Region.isoRegions.prefix(80).enumerated().map {
             option("\($1.identifier) \($0 + 1)", $0 < 40 ? "First" : "Then", chosen: $0 == 50)
-        })
-        default: .files(several: true, accepts: ["image/*", ".pdf"])
+        }, several: false)
+        case "manyseveral": .list(title: "Countries", options: (1...40).map { option("Country \($0)", chosen: $0 == 2) }, several: true)
+        case "date": moment("Arrives on", .date, "2027-01-04", min: "2027-01-04", max: "2027-06-30", step: 7, from: "2027-01-04")
+        case "today": moment("Starts on", .date, "", step: 1)
+        case "time": moment("Every day at", .time, "13:45", step: 900)
+        case "seconds": moment("Starts at", .time, "13:45:30", step: 1, required: true)
+        case "datetime": moment("Runs at", .dateTime, "2027-01-15T09:30", step: 60)
+        case "month": moment("Paid until", .month, "2027-03", step: 1)
+        case "week": moment("Sprint", .week, "2026-W53", step: 1)
+        case "color": .color(title: "Label colour", value: "#3a7bd5")
+        case "folder": .files(several: true, accepts: [], folder: true)
+        default: .files(several: true, accepts: ["image/*", ".pdf"], folder: false)
         }
         model.pages?.pages?.tabs[at].ask = PageAsk(id: "ask-1", what: what)
     }
@@ -213,6 +233,7 @@ final class DemoLive {
         case .text(let text): "text \(text)"
         case .signIn(let user, let password): "sign in \(user) \(password)"
         case .pick(let at): "pick \(at)"
+        case .picks(let at): "picks \(at.map(String.init).joined(separator: " "))"
         case .files(let files): "files \(files.joined(separator: " "))"
         }
     }
@@ -221,6 +242,14 @@ final class DemoLive {
         made += 1
         tell("file \(name)")
         return "file-\(made)"
+    }
+
+    /// What the camera would take, as the simulator has none.
+    static var photo: UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 120, height: 90)).image { canvas in
+            UIColor.orange.setFill()
+            canvas.fill(CGRect(x: 0, y: 0, width: 120, height: 90))
+        }
     }
 
     private let searchBox = CGRect(x: 24, y: 172, width: 330, height: 48)

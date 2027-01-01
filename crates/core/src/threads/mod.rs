@@ -19,8 +19,8 @@ use std::time::Duration;
 use feresa_agents::AgentDriver;
 use feresa_protocol::{
     AgentKind, BackgroundTask, ContextReport, Decision, Empty, FileAttachment, ImageInput, Item,
-    ItemId, NoticeKind, ProjectId, QueueEditParams, RewindCheck, RewindParams, RpcError,
-    RunningKind, SessionId, ThreadId, ThreadSendResult, ThreadSnapshot,
+    ItemBody, ItemId, ProjectId, QueueEditParams, RewindCheck, RewindParams, RpcError, RunningKind,
+    SessionId, ThreadId, ThreadSendResult, ThreadSnapshot,
 };
 use futures_util::future::BoxFuture;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -183,10 +183,9 @@ pub(crate) enum Command {
     Freeze {
         done: oneshot::Sender<bool>,
     },
-    /// The core has something to say in the chat; an error is also an alert.
+    /// The core has something to show in the chat; an error is also an alert.
     Say {
-        kind: NoticeKind,
-        text: String,
+        body: Box<ItemBody>,
         reply: Reply<Empty>,
     },
 }

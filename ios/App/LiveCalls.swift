@@ -69,13 +69,14 @@ extension Model {
     }
 
     /// Gives this copy to the page that shows, and deletes it here; answers the id for the answer.
-    func givePageFile(_ item: Shares.Item, in thread: String) async throws -> String {
+    /// For one of a folder, `folder` is the id that all its files share, and `folders` those it lies in.
+    func givePageFile(_ item: Shares.Item, in thread: String, folder: String? = nil, folders: [String] = []) async throws -> String {
         defer { Files.discard([item]) }
         #if DEBUG
-        if demo != nil { return DemoLive.shared.givePageFile(item.name) }
+        if demo != nil { return DemoLive.shared.givePageFile((folders + [item.name]).joined(separator: "/")) }
         #endif
         guard let phone else { throw PhoneError.NotPaired }
-        return try await phone.givePageFile(threadId: thread, path: Files.path(of: item), name: item.name)
+        return try await phone.givePageFile(threadId: thread, path: Files.path(of: item), name: item.name, folder: folder, folders: folders)
     }
 
     private func asked(_ part: String, _ what: String, _ call: (Phone) async throws -> Void) async -> String? {

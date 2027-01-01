@@ -819,12 +819,16 @@ fn unwritten(err: io::Error) -> Stop {
     })
 }
 
+/// `folder` is the id of the folder it belongs to, and `folders` those it lies in, from that one on.
 pub async fn give_to_page(
     device: &Device,
     path: PathBuf,
     name: &str,
+    folder: Option<String>,
+    folders: &[String],
 ) -> Result<String, PhoneError> {
-    let file_id = Uuid::now_v7().to_string();
+    let file_id = folder.unwrap_or_else(|| Uuid::now_v7().to_string());
+    let folders: Vec<String> = folders.iter().map(|one| usable_name(one)).collect();
     let unread = |_| failed(UNREADABLE);
     let bytes = path.metadata().map_err(unread)?.len();
     let mut at = 0;
@@ -833,6 +837,7 @@ pub async fn give_to_page(
         let next = at + part.len() as u64;
         let request = Request::PageFilePart {
             file_id: file_id.clone(),
+            folders: folders.clone(),
             name: usable_name(name),
             at,
             data: BASE64.encode(part),

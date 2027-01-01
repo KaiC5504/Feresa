@@ -323,3 +323,205 @@ nonisolated final class Reading {
         }
     }
 }
+
+/// A date or time field of a page. It counts in days, weeks, months or milliseconds, from the start of 1970 or of the
+/// day, as HTML does: by the Gregorian calendar and without a time zone.
+nonisolated struct Moment {
+    enum Kind { case date, time, dateTime, month, week }
+
+    let kind: Kind
+    private let lowest: Int?
+    private let highest: Int?
+    /// Nil when any value will do.
+    private let step: Int?
+    private let from: Int
+
+    static let second = 1_000, minute = 60_000, day = 86_400_000
+
+    init(_ kind: Kind, min: String? = nil, max: String? = nil, step: Double? = nil, from: String? = nil) {
+        self.kind = kind
+        (lowest, highest) = (min.flatMap { Self.read($0, kind) }, max.flatMap { Self.read($0, kind) })
+        let unit = kind.isTimed ? Double(Self.second) : 1
+        self.step = step.flatMap { $0 > 0 ? Int(exactly: ($0 * unit).rounded()) : nil }.map { Swift.max($0, 1) }
+        self.from = from.flatMap { Self.read($0, kind) } ?? 0
+    }
+
+    func read(_ text: String) -> Int? { Self.read(text, kind) }
+
+    /// Where the field starts: at its value, or else at now.
+    func start(_ value: String, now: Date = .now, zone: TimeZone = .current) -> Int {
+        if let at = read(value) { return fit(at) }
+        let seconds = Int(now.timeIntervalSince1970.rounded(.down)) + zone.secondsFromGMT(for: now)
+        let day = Self.floor(seconds, 86_400)
+        let at = switch kind {
+        case .date: day
+        case .week: Self.floor(day + 3, 7)
+        case .month: Self.months(day)
+        case .time: Self.floor(seconds - day * 86_400, 60) * Self.minute
+        case .dateTime: Self.floor(seconds, 60) * Self.minute
+        }
+        return fit(at)
+    }
+
+    func allows(_ at: Int) -> Bool {
+        ranges.contains { $0.contains(at) } && (step == nil || (at - from) % step! == 0)
+    }
+
+    /// The nearest one that the field takes.
+    func fit(_ at: Int) -> Int {
+        if allows(at) { return at }
+        let near = ranges.flatMap { range -> [Int] in
+            let inside = Swift.min(Swift.max(at, range.lowerBound), range.upperBound)
+            guard let step else { return [inside] }
+            let below = from + Self.floor(inside - from, step) * step
+            return [below, below + step].filter(range.contains)
+        }
+        return near.min { abs($0 - at) < abs($1 - at) } ?? Swift.min(Swift.max(at, ranges[0].lowerBound), ranges[0].upperBound)
+    }
+
+    var limits: ClosedRange<Int>? { ranges.count == 1 ? ranges[0] : nil }
+
+    private var ranges: [ClosedRange<Int>] {
+        let all = kind == .time ? 0...(Self.day - 1) : -25_000_000 * Self.day...100_000_000 * Self.day
+        let (low, high) = (lowest ?? all.lowerBound, highest ?? all.upperBound)
+        if low <= high { return [low...high] }
+        // Over midnight. Any other field that says so takes nothing at all.
+        return kind == .time ? [all.lowerBound...high, low...all.upperBound] : [low...low]
+    }
+
+    /// What every time that fits is a multiple of, in milliseconds.
+    private var beat: Int {
+        guard let step else { return Self.minute }
+        var (a, b) = (step, abs(from))
+        while b != 0 { (a, b) = (b, a % b) }
+        return a
+    }
+
+    /// Between the minutes of a wheel that holds all that fit; iOS takes only parts of an hour.
+    var minutes: Int {
+        let beat = beat
+        guard beat % Self.minute == 0 else { return 1 }
+        return [30, 20, 15, 12, 10, 6, 5, 4, 3, 2].first { beat / Self.minute % $0 == 0 } ?? 1
+    }
+
+    /// Those to pick from, where whole minutes are not enough.
+    func seconds(at: Int) -> [Int] {
+        let whole = beat % Self.minute == 0 && (step != nil || at % Self.minute == 0)
+        if whole { return [] }
+        let every = step == nil ? 1 : [30, 20, 15, 12, 10, 6, 5, 4, 3, 2].first { beat % ($0 * Self.second) == 0 } ?? 1
+        return Array(stride(from: 0, to: 60, by: every))
+    }
+
+    private static func read(_ text: String, _ kind: Kind) -> Int? {
+        func parts(_ text: Substring, _ mark: Character, _ count: Int) -> [Int]? {
+            let parts = text.split(separator: mark, omittingEmptySubsequences: false)
+            guard parts.count == count, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { ("0"..."9").contains($0) } }) else { return nil }
+            let numbers = parts.compactMap { Int($0) }
+            return numbers.count == count ? numbers : nil
+        }
+        func day(_ text: Substring) -> Int? {
+            guard let p = parts(text, "-", 3), (1...9_999_999).contains(p[0]) else { return nil }
+            let at = days(p[0], p[1], p[2])
+            return (1...12).contains(p[1]) && civil(at) == (p[0], p[1], p[2]) ? at : nil
+        }
+        func time(_ text: Substring) -> Int? {
+            let halves = text.split(separator: ".", omittingEmptySubsequences: false)
+            guard let first = halves.first, halves.count <= 2, let p = parts(first, ":", 3) ?? parts(first, ":", 2) else { return nil }
+            var rest = 0
+            if halves.count == 2 {
+                guard p.count == 3, (1...3).contains(halves[1].count), let part = parts(halves[1], ".", 1) else { return nil }
+                rest = part[0] * [100, 10, 1][halves[1].count - 1]
+            }
+            let seconds = p.count == 3 ? p[2] : 0
+            guard p[0] < 24, p[1] < 60, seconds < 60 else { return nil }
+            return ((p[0] * 60 + p[1]) * 60 + seconds) * second + rest
+        }
+        switch kind {
+        case .date: return day(text[...])
+        case .time: return time(text[...])
+        case .dateTime:
+            let halves = text.split(omittingEmptySubsequences: false) { $0 == "T" || $0 == " " }
+            guard halves.count == 2, let date = day(halves[0]), let time = time(halves[1]) else { return nil }
+            return date * Self.day + time
+        case .month:
+            guard let p = parts(text[...], "-", 2), (1...9_999_999).contains(p[0]), (1...12).contains(p[1]) else { return nil }
+            return (p[0] - 1970) * 12 + p[1] - 1
+        case .week:
+            let halves = text.components(separatedBy: "-W")
+            guard halves.count == 2, let p = parts("\(halves[0])-\(halves[1])", "-", 2), (1...9_999_999).contains(p[0]) else { return nil }
+            let at = week(p[0], p[1])
+            return yearAndWeek(at) == (p[0], p[1]) ? at : nil
+        }
+    }
+
+    func write(_ at: Int) -> String {
+        func day(_ at: Int) -> String {
+            let (y, m, d) = Self.civil(at)
+            return "\(Self.digits(y, 4))-\(Self.digits(m))-\(Self.digits(d))"
+        }
+        func time(_ at: Int) -> String {
+            let (seconds, rest) = (at / Self.second % 60, at % Self.second)
+            let short = "\(Self.digits(at / Self.minute / 60)):\(Self.digits(at / Self.minute % 60))"
+            if seconds == 0, rest == 0 { return short }
+            return "\(short):\(Self.digits(seconds))" + (rest == 0 ? "" : ".\(Self.digits(rest, 3))")
+        }
+        switch kind {
+        case .date: return day(at)
+        case .time: return time(at)
+        case .dateTime:
+            let date = Self.floor(at, Self.day)
+            return "\(day(date))T\(time(at - date * Self.day))"
+        case .month:
+            let year = Self.floor(at, 12)
+            return "\(Self.digits(1970 + year, 4))-\(Self.digits(at - year * 12 + 1))"
+        case .week:
+            let (year, week) = Self.yearAndWeek(at)
+            return "\(Self.digits(year, 4))-W\(Self.digits(week))"
+        }
+    }
+
+    private static func digits(_ number: Int, _ least: Int = 2) -> String {
+        let text = String(number)
+        return String(repeating: "0", count: Swift.max(0, least - text.count)) + text
+    }
+
+    static func floor(_ a: Int, _ b: Int) -> Int { (a >= 0 ? a : a - b + 1) / b }
+
+    /// Days since 1970-01-01, by years that begin in March, so that a leap day is their last.
+    static func days(_ year: Int, _ month: Int, _ day: Int) -> Int {
+        let y = month > 2 ? year : year - 1
+        let era = floor(y, 400)
+        let ofYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let inEra = (y - era * 400) * 365 + (y - era * 400) / 4 - (y - era * 400) / 100 + ofYear
+        return era * 146_097 + inEra - 719_468
+    }
+
+    static func civil(_ days: Int) -> (Int, Int, Int) {
+        let at = days + 719_468
+        let era = floor(at, 146_097)
+        let inEra = at - era * 146_097
+        let year = (inEra - inEra / 1_460 + inEra / 36_524 - inEra / 146_096) / 365
+        let ofYear = inEra - (365 * year + year / 4 - year / 100)
+        let month = (5 * ofYear + 2) / 153
+        let real = month < 10 ? month + 3 : month - 9
+        return (year + era * 400 + (real <= 2 ? 1 : 0), real, ofYear - (153 * month + 2) / 5 + 1)
+    }
+
+    private static func months(_ day: Int) -> Int {
+        let (year, month, _) = civil(day)
+        return (year - 1970) * 12 + month - 1
+    }
+
+    /// Weeks since 1970-W01, whose Thursday was the first day of 1970.
+    static func week(_ year: Int, _ number: Int) -> Int { floor(days(year, 1, 4) + 3, 7) + number - 1 }
+
+    /// A week is of the year its Thursday is in.
+    static func yearAndWeek(_ at: Int) -> (Int, Int) {
+        let year = civil(at * 7).0
+        return (year, at - week(year, 1) + 1)
+    }
+}
+
+private nonisolated extension Moment.Kind {
+    var isTimed: Bool { self == .time || self == .dateTime }
+}

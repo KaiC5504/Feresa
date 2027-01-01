@@ -12,8 +12,8 @@ import { native } from "./claude/work";
 import type { Life } from "./life";
 import { type Chooser, Choosers } from "./live/choosers";
 import { late } from "./live/everywhere";
+import { type Caught, catchFields, caughtField, giveField } from "./live/fields";
 import { frameAt } from "./live/frames";
-import { type Caught, catchLists, caughtList, pickIn } from "./live/lists";
 import type { Pages } from "./pages";
 import type { OpenPage } from "./pages/page";
 import { inPage } from "./pages/watch";
@@ -91,7 +91,7 @@ type Shown = {
   asked: Set<() => void>;
 };
 
-type Opened = { id: string; life: Life } & ({ list: Caught } | { chooser: Chooser });
+type Opened = { id: string; life: Life } & ({ field: Caught } | { chooser: Chooser; from: Choosers });
 
 function askOf(box: PageBox): LookedAsk {
   const id = `box-${box.id}`;
@@ -145,7 +145,7 @@ export class Live {
       hurry: () => {},
       told: { id },
       heard: "",
-      choosers: new Choosers(page, life, (chooser) => this.opens(one, { chooser })),
+      choosers: new Choosers(page, life, (chooser) => this.opens(one, { chooser, from: one.choosers })),
       taps: 0,
       asked: new Set(),
     };
@@ -198,13 +198,13 @@ export class Live {
   private asksAnew(one: Shown) {
     const box = this.pages.boxes.asks(one.page);
     const opened = this.opened.get(one.page);
-    const ask = box !== undefined ? askOf(box) : opened === undefined ? undefined : { id: opened.id, what: "list" in opened ? opened.list.what : opened.chooser.what };
+    const ask = box !== undefined ? askOf(box) : opened === undefined ? undefined : { id: opened.id, what: "field" in opened ? opened.field.what : opened.chooser.what };
     const { ask: before, ...rest } = one.told;
     this.tell(one, ask === undefined ? rest : { ...rest, ask });
     if (ask !== undefined && ask.id !== before?.id) for (const heard of [...one.asked]) heard();
   }
 
-  private opens(one: Shown, what: { list: Caught } | { chooser: Chooser }) {
+  private opens(one: Shown, what: { field: Caught } | { chooser: Chooser; from: Choosers }) {
     const { page } = one;
     this.closes(page);
     const life = page.life.part();
@@ -215,9 +215,11 @@ export class Live {
     this.asksAnew(one);
   }
 
-  private closes(page: OpenPage) {
-    if (!this.opened.has(page)) return;
-    this.opened.get(page)?.life.end();
+  private closes(page: OpenPage, isAnswered = false) {
+    const opened = this.opened.get(page);
+    if (opened === undefined) return;
+    opened.life.end();
+    if ("chooser" in opened && !isAnswered) void opened.from.cancel(opened.chooser);
     const one = this.shown.get(page.id);
     if (one !== undefined) this.asksAnew(one);
   }
@@ -339,9 +341,10 @@ export class Live {
       if (reply.reply === "no" || reply.reply === "yes") return;
       throw new Error("The page does not ask for this any more.");
     }
-    this.closes(page);
-    if ("list" in opened && reply.reply === "pick") return pickIn(page.cdp, opened.list.at, reply.at);
-    if ("chooser" in opened && reply.reply === "files") return one.choosers.give(opened.chooser, reply.paths);
+    const isGiven = "chooser" in opened && reply.reply === "files" && reply.paths.length > 0;
+    this.closes(page, isGiven);
+    if (isGiven) return one.choosers.give(opened.chooser, reply.paths, one.drawn.scale);
+    if ("field" in opened && (reply.reply === "pick" || reply.reply === "picks" || reply.reply === "text")) return giveField(page.cdp, opened.field, reply);
   }
 
   private async does(one: Shown, touch: OwnerTouch) {
@@ -387,7 +390,7 @@ export class Live {
     const mouse = (type: string, buttons: number) =>
       cdp.send<void>("Input.dispatchMouseEvent", { type, x, y, buttons, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 }, session);
     await mouse("mouseMoved", 0);
-    await catchLists(cdp);
+    await catchFields(cdp);
     one.choosers.expect();
     page.pressedAfar = true;
     await this.focus.kept(
@@ -395,8 +398,8 @@ export class Live {
       () => mouse("mousePressed", 1),
       () => mouse("mouseReleased", 0),
     );
-    const list = await caughtList(cdp);
-    if (list !== undefined && tap === one.taps && !one.life.isOver) this.opens(one, { list });
+    const field = await caughtField(cdp);
+    if (field !== undefined && tap === one.taps && !one.life.isOver) this.opens(one, { field });
   }
 
   readonly commands: Commands = {

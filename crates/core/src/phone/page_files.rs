@@ -54,11 +54,12 @@ pub(super) async fn take_part(
     core: &Core,
     phone: &str,
     file_id: String,
+    folders: Vec<String>,
     name: String,
     at: u64,
     data: String,
 ) -> Result<(), RpcError> {
-    if !is_id(&file_id) || !is_name(&name) {
+    if !is_id(&file_id) || !folders.iter().chain([&name]).all(|one| is_name(one)) {
         return Err(bad_request("That is not a file for a page."));
     }
     let part = BASE64.decode(data).ok();
@@ -66,11 +67,19 @@ pub(super) async fn take_part(
     let part = part.ok_or_else(|| bad_request("That is not a part of a file."))?;
     let from = given_by(core, phone);
     let is_next = on_disk(move || {
-        let folder = from.join(file_id);
+        let whole = from.join(file_id);
+        let is_alone = folders.is_empty();
+        let folder = folders.iter().fold(whole.clone(), |at, one| at.join(one));
         let path = folder.join(name);
         let mut to = if at == 0 {
             clear(&from, KEPT_FOR);
-            if let Err(err) = fs::remove_dir_all(&folder)
+            // The other files of its folder are there already.
+            let before = if is_alone {
+                fs::remove_dir_all(&whole)
+            } else {
+                fs::remove_file(&path)
+            };
+            if let Err(err) = before
                 && err.kind() != ErrorKind::NotFound
             {
                 return Err(err);
@@ -94,7 +103,7 @@ pub(super) async fn take_part(
     Err(unavailable("A part of a file is missing."))
 }
 
-/// Where the files with these ids are, for the page to read.
+/// Where the files and folders with these ids are, for the page to read.
 pub(super) fn paths(core: &Core, phone: &str, files: &[String]) -> Result<Vec<String>, RpcError> {
     let from = given_by(core, phone);
     let path = |id: &String| {

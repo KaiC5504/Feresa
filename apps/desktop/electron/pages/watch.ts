@@ -1,6 +1,7 @@
 import type { Cdp } from "../cdp";
 import { MARK } from "./mark";
 import { rust } from "./native";
+import { PICKERS } from "./pickers";
 
 export type Watched = {
   typed: boolean;
@@ -124,7 +125,7 @@ export function listen(cdp: Cdp, session?: string) {
   cdp.tell("Page.enable", {}, session);
   cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: look, worldName: WORLD }, session);
   cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS}`, worldName: WORLD }, session);
-  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${UNDECIDED};${PROMPT}` }, session);
+  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${UNDECIDED};${PROMPT};${PICKERS}` }, session);
   // The document that is there already may have started before this.
   void inFrames(cdp, session, `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS};${look}`).catch(() => {});
 }

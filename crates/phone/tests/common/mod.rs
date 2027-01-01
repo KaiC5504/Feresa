@@ -376,11 +376,19 @@ impl Pc {
             }
             Request::PageFilePart {
                 file_id,
+                folders,
                 name,
                 at,
                 data,
             } => {
-                let (_, file) = said.page_files.entry(file_id).or_insert((name, Vec::new()));
+                let path = folders.iter().chain([&name]).map(String::as_str);
+                let path = path.collect::<Vec<_>>().join("/");
+                let key = if folders.is_empty() {
+                    file_id
+                } else {
+                    format!("{file_id}/{path}")
+                };
+                let (_, file) = said.page_files.entry(key).or_insert((path, Vec::new()));
                 assert_eq!(file.len() as u64, at, "a part is missing");
                 file.extend(BASE64.decode(data).unwrap());
                 Reply::Done {}

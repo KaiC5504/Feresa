@@ -373,6 +373,16 @@ impl Lab {
         (thread.id, agent)
     }
 
+    /// What git reaches in place of GitHub from now on, which nobody has made yet, so that no test
+    /// asks the network.
+    pub fn github(&self) -> String {
+        let github = self.folders.path().join("github.git");
+        let github = github.to_str().unwrap().replace('\\', "/");
+        let instead = format!("url.{github}.insteadOf");
+        self.git(&["config", &instead, "https://github.com/o/app.git"]);
+        github
+    }
+
     /// The next Claude the core starts.
     pub async fn started(&mut self) -> Agent {
         tokio::time::timeout(TIMEOUT, self.starts.recv())

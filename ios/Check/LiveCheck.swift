@@ -284,6 +284,8 @@ final class LiveCheck: XCTestCase {
         search.tap()
         app.typeText(" 77")
         let found = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " 77")).firstMatch
+        sleep(1)
+        try keep("ask-long-typed")
         waits("the search found nothing") { found.exists && found.isHittable && !chosen.exists }
         try keep("ask-long-search")
         sleep(1)
@@ -299,6 +301,133 @@ final class LiveCheck: XCTestCase {
         let top = app.staticTexts["Choose files"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 500)))
         waits("putting it away was not told") { acts.last == "answer ask-1 no" }
+    }
+
+    /// Opens what the page asks, and waits until it has come up.
+    @MainActor
+    private func asks(_ kind: String, for what: String) throws {
+        launch("taken", ["-Ask", kind])
+        XCTAssert(app.buttons[what].firstMatch.waitForExistence(timeout: 20), "nothing came up for \(kind)")
+        sleep(1)
+        try keep("ask-\(kind)")
+    }
+
+    @MainActor
+    func testSeveralAreTicked() throws {
+        try asks("several", for: "Done")
+        for name in ["New files", "Finished uploads", "Failed uploads"] { app.buttons[name].firstMatch.tap() }
+        XCTAssert(app.buttons["New files"].firstMatch.isSelected, "the tick is not told")
+        XCTAssertFalse(app.buttons["Finished uploads"].firstMatch.isSelected, "it is still ticked")
+        XCTAssertFalse(acts.contains { $0.hasPrefix("answer") }, "a tick was an answer")
+        try keep("ask-several-ticked")
+        app.buttons["Done"].tap()
+        waits("the ticks did not arrive") { acts.last == "answer ask-1 picks 1 2" }
+
+        try asks("manyseveral", for: "Done")
+        app.textFields["Search"].tap()
+        app.typeText("Country 39")
+        let found = app.buttons["Country 39"].firstMatch
+        waits("the search found nothing") { found.exists && found.isHittable && !app.buttons["Country 2"].exists }
+        found.tap()
+        try keep("ask-manyseveral-search")
+        // The keyboard has one of that name too.
+        func done() -> XCUIElement? { app.buttons.matching(identifier: "Done").allElementsBoundByIndex.first { $0.frame.width > 200 && $0.isHittable } }
+        waits("Done is out of reach while the keyboard is up") { done() != nil }
+        done()?.tap()
+        waits("a tick that the search hid was lost") { acts.last == "answer ask-1 picks 1 38" }
+    }
+
+    @MainActor
+    func testADateIsPicked() throws {
+        try asks("date", for: "Done")
+        func day(_ number: Int) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS 'January'", " \(number)")).firstMatch
+        }
+        waits("no calendar") { day(18).exists }
+        // Only every seventh day fits.
+        day(20).tap()
+        day(18).tap()
+        app.buttons["Done"].tap()
+        waits("the date did not arrive") { acts.last == "answer ask-1 text 2027-01-18" }
+
+        try asks("date", for: "Clear")
+        app.buttons["Clear"].tap()
+        waits("the field was not cleared") { acts.last == "answer ask-1 text " }
+
+        try asks("today", for: "Done")
+        XCTAssertFalse(app.buttons["Clear"].exists, "an empty field can be cleared")
+        app.buttons["Done"].tap()
+        let (year, month, today) = { ($0.year!, $0.month!, $0.day!) }(Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: .now))
+        waits("an empty field does not start today") { acts.last == String(format: "answer ask-1 text %04d-%02d-%02d", year, month, today) }
+
+        try asks("week", for: "Done")
+        XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Week 53 of 2026'")).firstMatch.exists, "the week has no name")
+        app.buttons["Done"].tap()
+        waits("the week did not arrive") { acts.last == "answer ask-1 text 2026-W53" }
+
+        try asks("datetime", for: "Done")
+        day(20).tap()
+        app.buttons["Done"].tap()
+        waits("the date and time did not arrive") { acts.last == "answer ask-1 text 2027-01-20T09:30" }
+    }
+
+    @MainActor
+    func testTheWheelsTurn() throws {
+        try asks("time", for: "Done")
+        let wheels = app.pickerWheels
+        wheels.element(boundBy: 1).adjust(toPickerWheelValue: "15")
+        try keep("ask-time-turned")
+        app.buttons["Done"].tap()
+        waits("the time did not arrive") { acts.last == "answer ask-1 text 13:15" }
+
+        try asks("seconds", for: "Done")
+        XCTAssertFalse(app.buttons["Clear"].exists, "a field that must be filled in can be cleared")
+        wheels.matching(NSPredicate(format: "value == '30'")).firstMatch.adjust(toPickerWheelValue: "07")
+        app.buttons["Done"].tap()
+        waits("the seconds did not arrive") { acts.last == "answer ask-1 text 13:45:07" }
+
+        try asks("month", for: "Done")
+        wheels.element(boundBy: 0).adjust(toPickerWheelValue: "May")
+        app.buttons["Done"].tap()
+        waits("the month did not arrive") { acts.last == "answer ask-1 text 2027-05" }
+    }
+
+    @MainActor
+    func testAColourIsKeptWhenItIsPutAway() throws {
+        try asks("color", for: "Done")
+        app.buttons["Done"].tap()
+        waits("nothing chosen is not No") { acts.last == "answer ask-1 no" }
+
+        for swipes in [false, true] {
+            try asks("color", for: "Done")
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
+            sleep(1)
+            try keep("ask-color-chosen")
+            if swipes {
+                let top = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+                top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 600)))
+            } else {
+                app.buttons["Done"].tap()
+            }
+            waits("the colour was not kept") { acts.last?.range(of: "^answer ask-1 text #[0-9a-f]{6}$", options: .regularExpression) != nil }
+            XCTAssertNotEqual(acts.last, "answer ask-1 text #3a7bd5", "it is the one the page had")
+        }
+    }
+
+    @MainActor
+    func testAFolderAndAPhotoFromTheCamera() throws {
+        try asks("folder", for: "Files")
+        XCTAssert(app.staticTexts["Choose a folder"].exists, "it does not say that it wants a folder")
+        XCTAssertFalse(app.buttons["Photos"].exists || app.buttons["Camera"].exists, "a folder is none of these")
+        // The bar behind the sheet has one too.
+        try XCTUnwrap(app.buttons.matching(identifier: "Files").allElementsBoundByIndex.first { $0.isHittable }, "no way to the folders").tap()
+        sleep(4)
+        try keep("ask-folder-files")
+
+        try asks("files", for: "Camera")
+        app.buttons["Camera"].tap()
+        waits("the photo did not arrive", for: 20) { acts.last == "answer ask-1 files file-1" }
+        XCTAssert(acts.contains { $0.range(of: "^file Photo [0-9-]{10} [0-9.]{8}\\.jpg$", options: .regularExpression) != nil }, "no photo went over: \(acts)")
     }
 
     @MainActor

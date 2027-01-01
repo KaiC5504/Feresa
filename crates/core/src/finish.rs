@@ -1,19 +1,23 @@
-//! Whether a session can go without losing anything, asked by its Claude once the work is done.
+//! Whether a session can go without losing anything, asked by its Claude once the work is done, or
+//! by Feresa itself once a merge it waited for is.
 //! The delete dialog asks the same of `worktrees::survey`, so a session found safe here gets no
 //! warning there.
 
 use std::path::{Path, PathBuf};
 
 use feresa_protocol::{
-    FinishReport, GithubState, OnSessionChanged, RpcError, Session, SessionFinishParams, ThreadId,
-    WorktreeCheck,
+    FinishCard, FinishReport, GithubState, OnSessionChanged, RpcError, Session,
+    SessionFinishParams, SessionId, ThreadId, WorktreeCheck,
 };
 use sha2::{Digest, Sha256};
 
 use crate::handlers::sessions::{shares_worktree, with_its_branch};
+use crate::landing::Stage;
 use crate::made::{self, Agreed, Kind, Outcome, Scope, Why};
+use crate::moves::latest;
 use crate::moves::wire::hex;
 use crate::router::internal;
+use crate::store::landings::{self, Kept, Step};
 use crate::store::{sessions, threads, work_through};
 use crate::worktrees::{Losses, path_key};
 use crate::{Core, chats, git, github, landing, works_in, worktrees};
@@ -25,21 +29,70 @@ pub(crate) async fn finish(
     let SessionFinishParams {
         thread_id: chat,
         scratch_repositories,
+        card,
     } = params;
     let thread = core.chat(&chat).await?;
+    let asks = Asks {
+        chat: Some(&chat),
+        given_up: scratch_repositories.as_deref(),
+        card,
+        row: None,
+    };
+    let (report, _) = check(core, &thread.session_id, asks).await?;
+    Ok(report)
+}
+
+/// The same from Feresa itself, for a hand-over of which nothing is to come. `None` when Claude
+/// works on the session again, or finished it itself meanwhile.
+pub(crate) async fn by_itself(
+    core: &Core,
+    session: &SessionId,
+    row: i64,
+) -> Result<Option<FinishReport>, RpcError> {
+    let asks = Asks {
+        chat: None,
+        given_up: None,
+        card: None,
+        row: Some(row),
+    };
+    let (report, stands) = check(core, session, asks).await?;
+    Ok(stands.then_some(report))
+}
+
+struct Asks<'a> {
+    /// Its own turn does not count as work still running.
+    chat: Option<&'a ThreadId>,
+    /// The code of the scratch repositories that may go.
+    given_up: Option<&'a str>,
+    card: Option<FinishCard>,
+    /// The hand-over Feresa checks the session for by itself.
+    row: Option<i64>,
+}
+
+/// The report, and whether what Feresa checks by itself still stands at the end.
+async fn check(
+    core: &Core,
+    id: &SessionId,
+    asks: Asks<'_>,
+) -> Result<(FinishReport, bool), RpcError> {
     // Held to the end: a move must not pack what this removes.
-    let (session, _working) = core.work_in(&thread.session_id).await?;
+    let (session, _working) = core.work_in(id).await?;
     let session = with_its_branch(core, session).await;
     let id = session.id.clone();
     let by_itself = core.db(move |db| work_through::is_by_itself(db, &id));
-    let merged = if by_itself.await? {
-        merged(core, &session).await?
-    } else {
-        Ok(None)
+    let handed = handed_over(core, &session).await?;
+    let waits = landing::stage_in(&handed).and_then(Stage::merging);
+    // GitHub can still call one open that Feresa has just merged.
+    let by_feresa = handed.iter().rev().find(|kept| !kept.waits());
+    let merged = match by_feresa.and_then(|kept| kept.pull) {
+        _ if !by_itself.await? || waits.is_some() => Ok(None),
+        Some(number) => Ok(Some(merged_in(number))),
+        None => merged(core, &session).await?,
     };
+    let row = asks.row;
     let mut report = match merged {
         Ok(merged) => {
-            let mut report = look(core, &session, &chat, scratch_repositories.as_deref()).await;
+            let mut report = look(core, &session, asks).await;
             if let (Ok(report), Some(merged)) = (&mut report, merged) {
                 report.facts.insert(0, merged);
             }
@@ -54,14 +107,38 @@ pub(crate) async fn finish(
     }
     // One that was safe before is not any more once something is left, or nobody can tell.
     let safe = report.as_ref().is_ok_and(|report| report.safe);
-    core.change(move |db, out| {
+    let ended = core.change(move |db, out| {
+        // A pull request may have been handed over while this looked, or the owner have written.
+        let handed = landings::of_session(db, &session.id)?;
+        let came = landing::stage_in(&handed);
+        let is_ready = |row| move |kept: &Kept| kept.id == row && kept.card.is_some();
+        let stands = row.is_none_or(|row| handed.iter().any(is_ready(row)));
+        let safe = safe && came.is_none() && stands;
+        if safe || row.is_none() {
+            for kept in handed.iter().filter(|kept| kept.step == Step::Ended) {
+                landings::remove(db, kept.id)?;
+            }
+        }
         if let Some(session) = sessions::set_safe_to_remove(db, &session.id, safe)? {
             out.broadcast::<OnSessionChanged>(&session);
         }
-        Ok(())
-    })
-    .await?;
-    report
+        Ok((came, stands))
+    });
+    let (came, stands) = ended.await?;
+    let report = match (came, report?) {
+        (Some(stage), report) if report.safe => not_safe(vec![stage.left()], report.facts),
+        (_, report) => report,
+    };
+    Ok((report, stands))
+}
+
+async fn handed_over(core: &Core, session: &Session) -> Result<Vec<Kept>, RpcError> {
+    let id = session.id.clone();
+    core.db(move |db| landings::of_session(db, &id)).await
+}
+
+fn merged_in(number: u32) -> String {
+    format!("Merged in #{number}")
 }
 
 /// What became of the pull request of a session Claude works in by itself: the fact that it is
@@ -74,7 +151,7 @@ async fn merged(
         return Ok(Ok(None));
     };
     Ok(match pull.state {
-        Some(GithubState::Merged) => Ok(Some(format!("Merged in #{}", pull.number))),
+        Some(GithubState::Merged) => Ok(Some(merged_in(pull.number))),
         Some(GithubState::Open) => Err(format!(
             "Pull request #{} is not merged yet. Hand it to merge_when_passed.",
             pull.number
@@ -138,15 +215,12 @@ fn scratch_repositories(n: usize) -> String {
 }
 
 /// Checks the session, and cleans up what else it made when nothing is left.
-async fn look(
-    core: &Core,
-    session: &Session,
-    chat: &ThreadId,
-    given_up: Option<&str>,
-) -> Result<FinishReport, RpcError> {
+async fn look(core: &Core, session: &Session, asks: Asks<'_>) -> Result<FinishReport, RpcError> {
     let mut facts = Vec::new();
-    let mut left = still_working(core, session, chat).await?;
-    match own_place(core, session).await? {
+    let mut left = still_working(core, session, asks.chat).await?;
+    let stage = landing::stage_in(&handed_over(core, session).await?);
+    let waits = stage.and_then(Stage::merging).is_some();
+    match own_place(core, session, waits).await? {
         Ok(fact) => facts.push(fact),
         Err(unsaved) => left.extend(unsaved),
     }
@@ -171,10 +245,23 @@ async fn look(
         }
     }
     let repos = scratch.repos.clone();
-    let agreed = scratch.given_up(given_up, &temp).unwrap_or_else(|told| {
-        left.push(told);
-        Agreed::Nothing
-    });
+    let agreed = scratch
+        .given_up(asks.given_up, &temp)
+        .unwrap_or_else(|told| {
+            left.push(told);
+            Agreed::Nothing
+        });
+    if let Some(stage) = stage {
+        let later = match asks.card {
+            Some(card) if left.is_empty() => landing::finish_later(core, &session.id, card).await?,
+            _ => false,
+        };
+        left.push(stage.left());
+        return Ok(FinishReport {
+            later,
+            ..not_safe(left, Vec::new())
+        });
+    }
     if !left.is_empty() {
         return Ok(not_safe(left, Vec::new()));
     }
@@ -208,7 +295,7 @@ async fn look(
     }
     facts.extend(removed(&outcomes));
     // Another chat may have begun while the folders went.
-    left.extend(still_working(core, session, chat).await?);
+    left.extend(still_working(core, session, asks.chat).await?);
     if !left.is_empty() {
         return Ok(not_safe(left, facts));
     }
@@ -256,6 +343,7 @@ async fn unmerged(session: &Session, mut branches: Vec<String>) -> Option<String
 fn not_safe(left: Vec<String>, facts: Vec<String>) -> FinishReport {
     FinishReport {
         safe: false,
+        later: false,
         left,
         facts,
         still_here: Vec::new(),
@@ -266,19 +354,11 @@ fn not_safe(left: Vec<String>, facts: Vec<String>) -> FinishReport {
 async fn still_working(
     core: &Core,
     session: &Session,
-    asks: &ThreadId,
+    asks: Option<&ThreadId>,
 ) -> Result<Vec<String>, RpcError> {
     let id = session.id.clone();
     let chats = core.db(move |db| threads::list(db, &id)).await?;
     let mut left = Vec::new();
-    if let Some(number) = landing::waiting(core, &session.id)
-        .await
-        .map_err(internal)?
-    {
-        left.push(format!(
-            "Feresa still waits to merge pull request #{number}. Call this again once it is merged."
-        ));
-    }
     for chat in chats {
         let doing = core.threads.doing(&chat.id).await;
         if !doing.background.is_empty() {
@@ -287,9 +367,14 @@ async fn still_working(
                 "Still running in the background: {}. Wait for it or stop it.",
                 tasks.join(", ")
             ));
-        } else if doing.turn.is_some() && chat.id != *asks {
+        } else if doing.turn.is_some() && asks != Some(&chat.id) {
             left.push(format!(
-                "Another chat of this session, \"{}\", is still working.",
+                "{} of this session, \"{}\", is still working.",
+                if asks.is_some() {
+                    "Another chat"
+                } else {
+                    "A chat"
+                },
                 chat.title
             ));
         }
@@ -297,10 +382,12 @@ async fn still_working(
     Ok(left)
 }
 
-/// What the session's own folder and branch hold: a fact when all is saved, or what is not.
+/// What the session's own folder and branch hold: a fact when all is saved, or what is not. A
+/// branch that Feresa `waits` to merge is no more than that.
 async fn own_place(
     core: &Core,
     session: &Session,
+    waits: bool,
 ) -> Result<Result<String, Vec<String>>, RpcError> {
     let Some(worktree) = &session.worktree else {
         if chats::has(core, &session.id).await.map_err(internal)? {
@@ -318,7 +405,17 @@ async fn own_place(
     }
     let id = session.id.clone();
     let branch_kept = core.db(move |db| sessions::reuses_branch(db, &id)).await?;
-    let check = match worktrees::survey(session, false).await {
+    let is_open = |check: &WorktreeCheck| !branch_kept && !check.merged;
+    let mut found = worktrees::survey(session, false).await;
+    if let Ok(Some(survey)) = &found
+        && is_open(&survey.check)
+        && !waits
+    {
+        // It may be merged on GitHub, which git here knows of only after this.
+        latest::compare(Path::new(session.folder()), false).await;
+        found = worktrees::survey(session, false).await;
+    }
+    let check = match found {
         Ok(survey) => survey.map(|survey| survey.check),
         Err(err) => return Ok(Err(vec![err.message])),
     };
@@ -327,7 +424,7 @@ async fn own_place(
         return Ok(Ok("All work is committed".into()));
     };
     let mut left = unsaved(&check);
-    if !branch_kept && !check.merged {
+    if is_open(&check) && !(waits && check.unpushed == 0) {
         let branch = &check.branch;
         left.push(match check.unpushed {
             0 => format!(
