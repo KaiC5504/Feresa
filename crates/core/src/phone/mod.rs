@@ -64,7 +64,7 @@ use pairing::Code;
 use push::Apple;
 pub(crate) use secrets::{AppleKey, is_apple_key};
 use secrets::{Key, Secrets};
-pub(crate) use tell::test as push_test;
+pub(crate) use tell::{app_waits, test as push_test};
 pub use waits::PhoneWaits;
 
 /// How long changes are gathered before a phone is told, so text that streams is not sent word

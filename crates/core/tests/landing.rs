@@ -1,10 +1,10 @@
 //! Pull requests chats hand over: when Feresa merges one, when it does not and who hears of it, and
-//! the command that runs after a merge.
+//! what follows a merge: the project's command and the install of its iPhone app.
 
 #[path = "common/lab.rs"]
 mod lab;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,7 @@ fn set_up(config: &mut CoreConfig) {
         checks_appear: Duration::ZERO,
         runs_appear: Duration::ZERO,
         old_failures: Duration::ZERO,
+        install_again: Duration::from_millis(20),
         ..LandingTimes::default()
     };
 }
@@ -50,6 +51,11 @@ fn checks_may_come(config: &mut CoreConfig) {
 fn runs_may_come(config: &mut CoreConfig) {
     set_up(config);
     config.landing.runs_appear = NEVER;
+}
+
+fn tries_once(config: &mut CoreConfig) {
+    set_up(config);
+    config.landing.install_again = NEVER;
 }
 
 fn answer(repository: &Value) -> String {
@@ -320,14 +326,54 @@ impl Work {
     }
 
     async fn runs_after_a_merge(&mut self, command: &str) {
+        self.follows(Some(command.into()), None).await;
+    }
+
+    /// An app that is built from `ios` alone.
+    async fn installs_after_a_merge(&mut self, command: &str) {
+        let app = AppInstall {
+            command: command.into(),
+            paths: vec!["./ios/".into()],
+        };
+        self.follows(None, Some(app)).await;
+    }
+
+    async fn follows(&mut self, after_merge: Option<String>, app_install: Option<AppInstall>) {
         let params = SetStartSettingsParams {
             project_id: self.project.id.clone(),
             skill: None,
             files: Vec::new(),
-            after_merge: Some(command.into()),
+            after_merge,
+            app_install,
         };
         let set = self.client.call::<ProjectSetStartSettings>(params).await;
-        assert!(set.is_ok());
+        set.unwrap();
+    }
+
+    /// Commits this file and hands it over, with its checks still running.
+    async fn lands(&mut self, file: &str) {
+        let folder = Path::new(&self.session.workdir);
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &self.head).unwrap();
+        lab::git(folder, &["add", "-A"]);
+        lab::git(folder, &["commit", "-q", "-m", file]);
+        self.head = lab::git(folder, &["rev-parse", "HEAD"]).trim().to_owned();
+        self.is_pushed();
+        self.is_on_github();
+        pull_is("OPEN", &self.head, &[RUNS]);
+        self.hands_over().await.unwrap();
+    }
+
+    fn passes(&self) {
+        pull_is("OPEN", &self.head, &[PASSED]);
+    }
+
+    /// The path of a file beside the project, as a command writes it.
+    fn beside(&self, name: &str) -> (PathBuf, String) {
+        let path = self.lab.repo().with_file_name(name);
+        let text = path.to_str().unwrap().replace('\\', "/");
+        (path, text)
     }
 
     /// Claude says that the work is finished.
@@ -1182,6 +1228,7 @@ async fn only_a_command_the_owner_approved_runs() {
             thread_id: work.chat.clone(),
             command: command.into(),
             why: "The script has a new name.".into(),
+            app_paths: None,
         };
         work.client.call::<AfterMergePropose>(params).await
     };
@@ -1219,11 +1266,223 @@ async fn only_a_command_the_owner_approved_runs() {
         skill: None,
         files: Vec::new(),
         after_merge: None,
+        app_install: None,
     };
     work.client
         .call::<ProjectSetStartSettings>(params)
         .await
         .unwrap();
     assert_eq!(now(&mut work).await, "echo three");
+    work.lab.stop().await;
+}
+
+fn lines_of(path: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+fn count(lines: &[String], part: &str) -> usize {
+    lines.iter().filter(|line| line.contains(part)).count()
+}
+
+fn facts(card: &ItemBody) -> &[String] {
+    let ItemBody::SafeToRemove { facts, .. } = card else {
+        panic!("not a card: {card:?}");
+    };
+    facts
+}
+
+#[tokio::test]
+async fn the_app_is_installed_from_what_was_merged_when_its_files_changed() {
+    let mut work = Work::new().await;
+    let (built, file) = work.beside("built.txt");
+    let command =
+        format!("git rev-parse HEAD >> '{file}'; cat ios/a; echo; echo installed build 7.");
+    work.installs_after_a_merge(&command).await;
+    work.lands("ios/a").await;
+    assert!(work.finishes().await.later);
+    work.ends_turn().await;
+    work.passes();
+    let card = work.until_card().await;
+    let fact = "iPhone app: installed build 7".to_owned();
+    assert!(facts(&card).contains(&fact), "{card:?}");
+    assert_eq!(count(&work.lines().await, &fact), 1);
+    assert_eq!(lines_of(&built), [work.head.clone()]);
+    assert!(
+        !work.lab.repo().join("ios").exists(),
+        "the project's folder is left alone"
+    );
+    let listed = lab::git(&work.lab.repo(), &["worktree", "list"]);
+    assert!(!listed.contains(".app-install"), "{listed}");
+
+    work.lands("docs/b").await;
+    work.passes();
+    work.until_nothing_waits().await;
+    assert_eq!(lines_of(&built).len(), 1, "nothing of the app changed");
+
+    work.lands("ios/c").await;
+    work.passes();
+    let has_both = || lines_of(&built).len() == 2;
+    until("the app is installed again", has_both).await;
+    assert_eq!(lines_of(&built)[1], work.head);
+    work.until_nothing_waits().await;
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_iphone_that_is_away_is_tried_until_it_is_there() {
+    let mut work = Work::new().await;
+    let (here, flag) = work.beside("here.txt");
+    let (tries, log) = work.beside("tries.txt");
+    let command = format!(
+        "git rev-parse HEAD >> '{log}'; [ -f '{flag}' ] && echo installed build 8 || {{ echo unlock the iPhone; exit 75; }}"
+    );
+    work.installs_after_a_merge(&command).await;
+    work.lands("ios/a").await;
+    assert!(work.finishes().await.later);
+    work.ends_turn().await;
+    work.passes();
+    let card = work.until_card().await;
+    let says = "iPhone app not installed yet, Feresa keeps trying: unlock the iPhone".to_owned();
+    assert!(facts(&card).contains(&says), "{card:?}");
+    assert!(
+        work.is_safe().await,
+        "the install needs nothing of the session"
+    );
+    let waits = |it: Option<&Landing>| {
+        it.is_some_and(|it| {
+            it.after == Some(AfterMergeStep::Away)
+                && it.needs.as_deref() == Some("unlock the iPhone")
+        })
+    };
+    work.until_shown("the bar says so", waits).await;
+    until("it is tried again", || lines_of(&tries).len() > 2).await;
+    work.lab = work.lab.restart().await;
+    work.client = work.lab.client().await;
+    let before = lines_of(&tries).len();
+    until("the next core goes on", || lines_of(&tries).len() > before).await;
+
+    std::fs::write(&here, "").unwrap();
+    work.until_line("iPhone app: installed build 8").await;
+    work.until_nothing_waits().await;
+    let lines = work.lines().await;
+    assert_eq!(
+        count(&lines, "iPhone app not installed yet: unlock the iPhone"),
+        1
+    );
+    assert_eq!(count(&lines, "installed build 8"), 1);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_owner_ends_the_wait_for_the_iphone() {
+    let mut work = Work::with(tries_once).await;
+    work.installs_after_a_merge("echo unlock it; exit 75").await;
+    work.lands("ios/a").await;
+    work.passes();
+    let away = |it: Option<&Landing>| it.is_some_and(|it| it.after == Some(AfterMergeStep::Away));
+    work.until_shown("it waits", away).await;
+    let stop = LandingCancelParams {
+        session_id: work.session.id.clone(),
+    };
+    work.client.call::<LandingStop>(stop.clone()).await.unwrap();
+    work.until_nothing_waits().await;
+    let again = work.client.call::<LandingStop>(stop).await;
+    assert!(again.unwrap_err().message.contains("has ended already"));
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_install_that_fails_wakes_the_chat_and_holds_no_command_up() {
+    let mut work = Work::new().await;
+    let app = AppInstall {
+        command: "echo no profile; exit 1".into(),
+        paths: Vec::new(),
+    };
+    work.follows(Some("echo ran >> ran.txt".into()), Some(app))
+        .await;
+    work.lands("docs/a").await;
+    work.passes();
+    work.ends_turn().await;
+    let told = work.is_told().await;
+    let what = "installs the iPhone app after a merge";
+    assert!(told.contains(what), "{told}");
+    assert!(told.contains("ended with exit code 1"), "{told}");
+    assert!(told.contains("\nno profile"), "{told}");
+    work.until_line("What runs after a merge is done").await;
+    assert_eq!(ran(&work.lab), 1);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_command_that_fails_holds_no_install_up() {
+    let mut work = Work::new().await;
+    let app = AppInstall {
+        command: "echo installed build 9".into(),
+        paths: Vec::new(),
+    };
+    work.follows(Some("echo the disk is full; exit 3".into()), Some(app))
+        .await;
+    work.lands("docs/a").await;
+    work.passes();
+    work.ends_turn().await;
+    let told = work.is_told().await;
+    assert!(told.contains("the disk is full"), "{told}");
+    work.until_line("iPhone app: installed build 9").await;
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_suggested_install_stands_beside_the_command() {
+    let mut work = Work::new().await;
+    work.runs_after_a_merge("echo build").await;
+    let suggest = async |work: &mut Work, command: &str, paths: Option<&[&str]>| {
+        let params = AfterMergeProposeParams {
+            thread_id: work.chat.clone(),
+            command: command.into(),
+            why: "The app is new.".into(),
+            app_paths: paths.map(|it| it.iter().map(|path| (*path).to_owned()).collect()),
+        };
+        work.client.call::<AfterMergePropose>(params).await
+    };
+    assert!(
+        suggest(&mut work, "echo app", Some(&["../other"]))
+            .await
+            .is_err()
+    );
+    let app = suggest(&mut work, "echo app", Some(&["ios/"]))
+        .await
+        .unwrap();
+    assert_eq!(app.app_paths.as_deref(), Some(&["ios".to_owned()][..]));
+    let other = suggest(&mut work, "echo newer build", None).await.unwrap();
+    assert_eq!(other.before.as_deref(), Some("echo build"));
+    let params = AfterMergeDecideParams {
+        id: app.id,
+        approve: true,
+    };
+    let approved = work.client.call::<AfterMergeDecide>(params).await.unwrap();
+    assert_eq!(approved.state, AfterMergeState::Approved);
+    let project_id = work.project.id.clone();
+    let params = StartSettingsParams { project_id };
+    let settings = work.client.call::<ProjectStartSettings>(params).await;
+    let settings = settings.unwrap();
+    assert_eq!(settings.after_merge.as_deref(), Some("echo build"));
+    let install = AppInstall {
+        command: "echo app".into(),
+        paths: vec!["ios".into()],
+    };
+    assert_eq!(settings.app_install, Some(install));
+    assert!(
+        suggest(&mut work, "echo app", Some(&["ios"]))
+            .await
+            .is_err()
+    );
+    let wider = suggest(&mut work, "echo app", Some(&["ios", "crates/phone"]));
+    let wider = wider.await.unwrap();
+    assert_eq!(
+        wider.app_paths_before.as_deref(),
+        Some(&["ios".to_owned()][..])
+    );
     work.lab.stop().await;
 }

@@ -614,6 +614,7 @@ async fn a_merged_session_is_done_after_the_command_and_holds_up_no_other() {
         skill: None,
         files: Vec::new(),
         after_merge: Some("until [ -f go ]; do sleep 0.1; done".into()),
+        app_install: None,
     };
     let set = run.client.call::<ProjectSetStartSettings>(params).await;
     set.unwrap();

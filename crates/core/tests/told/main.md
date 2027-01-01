@@ -8,7 +8,7 @@ What to use when in Feresa, the app the owner runs this chat in:
 - Reading this project's GitHub issues and pull requests: read_issue, never gh.
 - Issues to work on together: propose_issue_batch.
 - Work finished, or the owner asks if the session can be removed: finish_session.
-- A pull request of yours that you may merge: merge_when_passed right after the push, then end your turn. Never wait for its checks. What must run after every merge, such as a build: propose_after_merge.
+- A pull request of yours that you may merge: merge_when_passed right after the push, then end your turn. Never wait for its checks. What must run after every merge, such as a build or the install of an iPhone app: propose_after_merge.
 - Feresa stopped you from deleting a folder the owner wants gone: ask_to_delete.
 - A file needs the owner, such as a key only they have or a text to check: open_file, at the line, instead of asking them.
 - Checking or stopping what you started: list_programs, stop_program. Never find or stop processes by name.

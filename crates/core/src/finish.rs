@@ -299,6 +299,9 @@ async fn look(core: &Core, session: &Session, asks: Asks<'_>) -> Result<FinishRe
     if !left.is_empty() {
         return Ok(not_safe(left, facts));
     }
+    let (project, id) = (session.project_id.clone(), session.id.clone());
+    let app = core.db(move |db| landing::install::fact(db, &project, &id));
+    facts.extend(app.await?);
     facts.push("Nothing is still running".into());
     Ok(FinishReport {
         safe: true,

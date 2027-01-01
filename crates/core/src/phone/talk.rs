@@ -37,6 +37,7 @@ use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, 
 use super::{terminals, web};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
+use crate::landing::install;
 use crate::router::internal;
 use crate::threads::Command;
 
@@ -58,6 +59,7 @@ pub(super) async fn serve(core: Arc<Core>, conn: Connection, unknown: OwnedSemap
         return;
     }
     drop(unknown);
+    install::phone_is_here(&core);
     core.phones.announce(&core).await;
     let stream = tokio::time::timeout(STREAM_WAIT, conn.accept_bi()).await;
     if let Ok(Ok((tx, rx))) = stream {

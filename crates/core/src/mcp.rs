@@ -1110,10 +1110,15 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
         ),
         tool(
             "propose_after_merge",
-            "Suggest the command that Feresa runs after every merge in this project, such as a build of the newest version, or a new one when the one that runs now is out of date. It shows in the chat as a card with the command; the one the owner approved before keeps running until they approve this.",
+            "Suggest the command that Feresa runs after every merge in this project, such as a build of the newest version, or a new one when the one that runs now is out of date. With app_paths it is a second command of its own, which puts the project's iPhone app on the owner's iPhone: suggest that one where the project has such an app and Feresa does not install it yet. It shows in the chat as a card with the command; the one the owner approved before keeps running until they approve this.",
             json!({
-                "command": text("For Git Bash, run in the project's own folder, not in this session's worktree. It has to end by itself and fail with an exit code."),
+                "command": text("For Git Bash, run in the project's own folder, not in this session's worktree. It has to end by itself and fail with an exit code. With app_paths it runs in a fresh checkout of what was merged, without submodules. Its last line then tells the owner the build on the iPhone, or what they can do. It ends with exit code 75 when the iPhone is locked or away or the Mac cannot be reached, and Feresa tries again until it works; with any other code for a fault, which this chat is told of."),
                 "why": text("One line for the owner: what it does, and what is new about it."),
+                "app_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Only for the command that installs the iPhone app: every file and folder the app is built from, from the project's folder. A merge that changes none of them installs nothing. Empty for an install after every merge.",
+                },
             }),
             &["command", "why"],
         ),

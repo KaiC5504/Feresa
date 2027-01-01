@@ -1,0 +1,495 @@
+//! Puts what was merged into a project's iPhone app on the owner's iPhone, with the command the
+//! owner approved. That runs in a checkout of its own, so that neither the project's folder nor
+//! another command there matters. An iPhone that is not there is tried again until it is.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use feresa_protocol::{
+    AfterMergeStep, AppInstall, Landing, Project, ProjectId, RpcError, SessionId,
+};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+
+use super::after::{End, Runs};
+use super::{show_now, shown_after};
+use crate::store::landings::{Job, Kept};
+use crate::store::{prefs as stored, projects};
+use crate::worktrees::Made;
+use crate::{Core, copied, git, lock, phone, start_settings, worktrees};
+
+/// The exit code for an iPhone, or a Mac, that is not there now: BSD's EX_TEMPFAIL.
+const AWAY: i32 = 75;
+/// No branch can start with a dot, so no session's worktree has this name.
+const CHECKOUT: &str = ".app-install";
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// The first tries come soon, as the owner was just told; the later ones this many times as far
+/// apart.
+const SOON_TRIES: u32 = 5;
+const LATER: u32 = 5;
+/// How long ago the last try must be for an iPhone that shows up to bring on the next one.
+const NOT_AGAIN_WITHIN: Duration = Duration::from_secs(60);
+const SAID_CHARS: usize = 300;
+/// Starts every line a chat gets.
+const APP: &str = "iPhone app";
+
+/// What Feresa knows of a project's app.
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    /// The commit the app on the iPhone was built from.
+    commit: Option<String>,
+    last: Option<Last>,
+}
+
+/// The last install that was due.
+#[derive(Clone, Serialize, Deserialize)]
+struct Last {
+    /// The newest hand-over of each session it was for.
+    of: Vec<Kept>,
+    how: How,
+    /// The last line the command printed.
+    said: String,
+    tries: u32,
+    /// The owner got a notification that it waits.
+    notified: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum How {
+    Installed,
+    Away,
+    Failed,
+}
+
+/// A project's app that waits for the iPhone.
+pub(super) struct Away {
+    of: Vec<(SessionId, Option<u32>)>,
+    needs: String,
+    tried: Instant,
+    next: Instant,
+}
+
+fn key(project: &ProjectId) -> String {
+    format!("project.install.{}", project.0)
+}
+
+fn read(db: &Connection, project: &ProjectId) -> anyhow::Result<State> {
+    Ok(stored::get(db, &key(project))?.unwrap_or_default())
+}
+
+pub(crate) fn forget(db: &Connection, project: &ProjectId) -> anyhow::Result<()> {
+    stored::remove(db, &key(project))
+}
+
+/// What the card of a session that is safe to remove says of the app.
+pub(crate) fn fact(
+    db: &Connection,
+    project: &ProjectId,
+    session: &SessionId,
+) -> anyhow::Result<Option<String>> {
+    let last = read(db, project)?.last;
+    let last = last.filter(|last| last.of.iter().any(|kept| kept.session == *session));
+    Ok(last.map(|last| match last.how {
+        How::Installed => installed(&last.said),
+        How::Away => format!(
+            "{APP} not installed yet, Feresa keeps trying: {}",
+            last.said
+        ),
+        How::Failed => format!("{APP} not installed, as that failed"),
+    }))
+}
+
+fn installed(said: &str) -> String {
+    match said {
+        "" => format!("{APP}: installed"),
+        said => format!("{APP}: {said}"),
+    }
+}
+
+/// Goes on with what waited for the iPhone when the last core stopped.
+pub(super) async fn take_up(core: &Arc<Core>) {
+    let read = core.store.call(|db| {
+        let mut waiting = Vec::new();
+        for project in projects::list(db)? {
+            let last = read(db, &project.id)?.last;
+            waiting.extend(last.map(|last| (project.id, last)));
+        }
+        Ok(waiting)
+    });
+    let waiting = read.await.unwrap_or_else(|err| {
+        tracing::error!("reading which apps wait for the iPhone failed: {err:#}");
+        Vec::new()
+    });
+    let now = Instant::now();
+    let mut away = lock(&core.landings.away);
+    for (project, last) in waiting {
+        if last.how == How::Away {
+            away.insert(project, Away::new(&last, now, now));
+        }
+    }
+}
+
+impl Away {
+    fn new(last: &Last, tried: Instant, next: Instant) -> Away {
+        let of = last.of.iter().map(|kept| (kept.session.clone(), kept.pull));
+        Away {
+            of: of.collect(),
+            needs: last.said.clone(),
+            tried,
+            next,
+        }
+    }
+}
+
+pub(super) fn waits_for(core: &Core, session: &SessionId) -> Option<Landing> {
+    let away = lock(&core.landings.away);
+    away.values().find_map(|away| {
+        let (_, pull) = away.of.iter().find(|(of, _)| of == session)?;
+        Some(Landing {
+            needs: Some(away.needs.clone()),
+            ..shown_after(session, *pull, AfterMergeStep::Away)
+        })
+    })
+}
+
+pub(super) fn waiting_sessions(core: &Core) -> Vec<SessionId> {
+    let away = lock(&core.landings.away);
+    let of = away.values().flat_map(|away| &away.of);
+    of.map(|(session, _)| session.clone()).collect()
+}
+
+/// The projects whose app is to be tried again now.
+pub(super) fn to_try(core: &Core) -> Vec<ProjectId> {
+    let now = Instant::now();
+    let away = lock(&core.landings.away);
+    let due = away.iter().filter(|(_, away)| away.next <= now);
+    due.map(|(project, _)| project.clone()).collect()
+}
+
+/// When the next one is to be tried that is not being tried now.
+pub(super) fn next_try(core: &Core) -> Option<Instant> {
+    let running = lock(&core.landings.running);
+    let away = lock(&core.landings.away);
+    let idle = away
+        .iter()
+        .filter(|(project, _)| !running.contains_key(&((*project).clone(), Job::Install)));
+    idle.map(|(_, away)| away.next).min()
+}
+
+/// An iPhone is there, so what waits for it is tried now.
+pub(crate) fn phone_is_here(core: &Core) {
+    let now = Instant::now();
+    let mut is_due = false;
+    for away in lock(&core.landings.away).values_mut() {
+        if now - away.tried >= NOT_AGAIN_WITHIN {
+            away.next = now;
+            is_due = true;
+        }
+    }
+    if is_due {
+        core.landings.changed.notify_one();
+    }
+}
+
+/// From the owner: the session's app waits no more, until the next merge. `false` when it did not.
+pub(super) async fn give_up(core: &Arc<Core>, session: &SessionId) -> Result<bool, RpcError> {
+    let found = {
+        let mut away = lock(&core.landings.away);
+        let is_its = |away: &Away| away.of.iter().any(|(of, _)| of == session);
+        let project = away.iter().find(|(_, away)| is_its(away));
+        let project = project.map(|(project, _)| project.clone());
+        project.and_then(|project| away.remove_entry(&project))
+    };
+    let Some((project, away)) = found else {
+        return Ok(false);
+    };
+    core.db(move |db| {
+        let state = read(db, &project)?;
+        stored::set(
+            db,
+            &key(&project),
+            &State {
+                last: None,
+                ..state
+            },
+        )
+    })
+    .await?;
+    for (session, _) in away.of {
+        if let Err(err) = show_now(core, &session).await {
+            tracing::error!("showing that an app waits no more failed: {err:#}");
+        }
+    }
+    Ok(true)
+}
+
+enum Tried {
+    Installed {
+        commit: String,
+        said: String,
+    },
+    /// Whether the command said so itself, and the owner can do something.
+    Away {
+        said: String,
+        by_command: bool,
+    },
+    Stopped,
+    /// What the chat is told.
+    Failed(String),
+}
+
+/// Installs the app as it is on the main branch now, for the hand-overs `ids` and for those that
+/// waited for the iPhone until now.
+pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
+    let core = &runs.core;
+    let id = runs.project.clone();
+    let read = core.store.call(move |db| {
+        let install = start_settings::get(db, &id)?.app_install;
+        let found = projects::get(db, &id)?.zip(install);
+        let merged = Runs::still_due(Job::Install, db, &ids)?;
+        Ok((found, merged, read(db, &id)?))
+    });
+    let (found, merged, state) = read.await?;
+    let waited = state.last.filter(|last| last.how == How::Away);
+    if merged.is_empty() && waited.is_none() {
+        lock(&core.landings.away).remove(&runs.project);
+        return Ok(());
+    }
+    let has_waited = waited.is_some();
+    let (mut of, tries, mut notified) = match waited {
+        Some(last) => (last.of, last.tries, last.notified),
+        None => (Vec::new(), 0, false),
+    };
+    for kept in &merged {
+        of.retain(|it| it.session != kept.session);
+        of.push(Kept {
+            card: None,
+            ..kept.clone()
+        });
+    }
+
+    let target = match &found {
+        Some((project, _)) => Some(newest(core, project).await),
+        None => None,
+    };
+    let is_due = match (&found, &target) {
+        (Some((project, install)), Some(Ok(target))) => {
+            is_changed(project, install, state.commit.as_deref(), target).await
+        }
+        (_, target) => target.is_some(),
+    };
+    let (Some((project, install)), Some(target), true) = (found, target, is_due) else {
+        if has_waited {
+            keep(runs, state.commit, None).await?;
+        }
+        runs.did(&merged, None).await?;
+        runs.shows(Vec::new(), None, &of).await;
+        return Ok(());
+    };
+
+    let (stop, stopped) = oneshot::channel();
+    let sessions = of.iter().map(|kept| (kept.session.clone(), kept.pull));
+    runs.shows(sessions.collect(), Some(stop), &of).await;
+    let tried = match target {
+        Ok(target) => attempt(runs, &project, &install, target, stopped).await,
+        Err(err) => {
+            tracing::warn!("fetching what to install failed: {err:#}");
+            Tried::Away {
+                said: "what was merged could not be fetched from GitHub".into(),
+                by_command: false,
+            }
+        }
+    };
+    let mut told = None;
+    let (commit, last) = match tried {
+        Tried::Installed { commit, said } => {
+            runs.say_to_each(&of, &installed(&said)).await;
+            (Some(commit), Some((How::Installed, said)))
+        }
+        Tried::Away { said, by_command } => {
+            let text = format!("{APP} not installed yet: {said}. Feresa tries again by itself");
+            let new = if tries == 0 { &of } else { &merged };
+            runs.say_to_each(new, &text).await;
+            if by_command && !notified {
+                notified = true;
+                phone::app_waits(core, &project.name, &said).await;
+            }
+            (state.commit, Some((How::Away, said)))
+        }
+        Tried::Stopped => {
+            let text = "You stopped the install of the iPhone app";
+            runs.say_to_each(&of, text).await;
+            (state.commit, None)
+        }
+        Tried::Failed(why) => {
+            told = runs.tell_one(&of, &why).await;
+            (state.commit, Some((How::Failed, String::new())))
+        }
+    };
+    let last = last.map(|(how, said)| Last {
+        of: of.clone(),
+        how,
+        said,
+        tries: tries + 1,
+        notified,
+    });
+    keep(runs, commit, last).await?;
+    runs.did(&merged, told).await?;
+    runs.shows(Vec::new(), None, &of).await;
+    Ok(())
+}
+
+async fn keep(runs: &Runs, commit: Option<String>, last: Option<Last>) -> anyhow::Result<()> {
+    let core = &runs.core;
+    {
+        let mut away = lock(&core.landings.away);
+        match last.as_ref().filter(|last| last.how == How::Away) {
+            Some(last) => {
+                let pause = core.config.landing.install_again;
+                let pause = match last.tries {
+                    0..=SOON_TRIES => pause,
+                    _ => pause * LATER,
+                };
+                let now = Instant::now();
+                away.insert(runs.project.clone(), Away::new(last, now, now + pause));
+            }
+            None => drop(away.remove(&runs.project)),
+        }
+    }
+    let key = key(&runs.project);
+    let state = State { commit, last };
+    core.store
+        .call(move |db| stored::set(db, &key, &state))
+        .await
+}
+
+/// The newest commit of the main branch on GitHub.
+async fn newest(core: &Core, project: &Project) -> anyhow::Result<String> {
+    let repo = Path::new(&project.path);
+    let main = match core.pull_lookups.default_of(&project.id) {
+        Some(main) => main,
+        None => {
+            let head = worktrees::origin_head(repo).await?;
+            let main = head
+                .as_deref()
+                .and_then(|head| head.strip_prefix("origin/"));
+            main.context("the main branch is not known")?.to_owned()
+        }
+    };
+    let here = format!("refs/remotes/origin/{main}");
+    let branch = format!("+refs/heads/{main}:{here}");
+    let fetch = ["fetch", "-q", "origin", &branch];
+    let fetched = git::output_within(repo, &fetch, FETCH_TIMEOUT).await?;
+    anyhow::ensure!(
+        fetched.status.success(),
+        "git said: {}",
+        String::from_utf8_lossy(&fetched.stderr).trim()
+    );
+    Ok(worktrees::rev(repo, &here).await?.trim().to_owned())
+}
+
+/// Whether the app is another one than at `installed`. So it is when nobody can tell.
+async fn is_changed(
+    project: &Project,
+    install: &AppInstall,
+    installed: Option<&str>,
+    now: &str,
+) -> bool {
+    let Some(installed) = installed else {
+        return true;
+    };
+    let mut args = vec!["--literal-pathspecs", "diff", "--quiet", installed, now];
+    args.push("--");
+    args.extend(install.paths.iter().map(String::as_str));
+    let compared = git::output(Path::new(&project.path), &args).await;
+    !compared.is_ok_and(|it| it.status.success())
+}
+
+async fn attempt(
+    runs: &Runs,
+    project: &Project,
+    install: &AppInstall,
+    commit: String,
+    mut stopped: oneshot::Receiver<()>,
+) -> Tried {
+    let core = &runs.core;
+    let _turn = tokio::select! {
+        turn = core.landings.installing.lock() => turn,
+        Ok(()) = &mut stopped => return Tried::Stopped,
+    };
+    let made = match checkout(core, project, &commit).await {
+        Ok(made) => made,
+        Err(err) => {
+            return Tried::Failed(format!(
+                "the iPhone app was not installed, as what was merged could not be checked out: {err:#}. Find the cause and sort it out, or tell the owner. merge_when_passed then has Feresa install it again."
+            ));
+        }
+    };
+    let limit = core.config.landing.install;
+    let ran = runs.run(&made.path, &install.command, limit, &mut stopped);
+    let ran = ran.await;
+    worktrees::discard(project, &made, &core.config.session_temps).await;
+    let said = last_line(&ran.text);
+    match ran.end {
+        End::Code(0) => Tried::Installed { commit, said },
+        End::Code(AWAY) => Tried::Away {
+            said: match said.as_str() {
+                "" => "the iPhone is not there".into(),
+                _ => said,
+            },
+            by_command: true,
+        },
+        End::Stopped => Tried::Stopped,
+        _ => {
+            let what = "installs the iPhone app after a merge";
+            Tried::Failed(ran.failed(what, project, &install.command))
+        }
+    }
+}
+
+/// With the files the project's sessions get besides what git brings, such as its keys.
+async fn checkout(core: &Core, project: &Project, commit: &str) -> anyhow::Result<Made> {
+    let folder = Path::new(&project.path);
+    let name = format!("{}'s iPhone app", project.name);
+    let start = core.starts.begin(folder, name, Box::new(|_| {}));
+    let temps = &core.config.session_temps;
+    let made = worktrees::create_detached(project, CHECKOUT, commit, temps, &start).await?;
+    let id = project.id.clone();
+    let copied = async {
+        let settings = core.store.call(move |db| start_settings::get(db, &id));
+        copied::into_worktree(folder, &made.path, &settings.await?.files, &start).await
+    };
+    if let Err(err) = copied.await {
+        worktrees::discard(project, &made, temps).await;
+        return Err(err);
+    }
+    Ok(made)
+}
+
+/// What the command says for the owner: one line, without the dot at its end.
+fn last_line(printed: &str) -> String {
+    let mut lines = printed.lines().rev().map(str::trim);
+    let line = lines.find(|line| !line.is_empty()).unwrap_or_default();
+    let line = line.strip_suffix('.').unwrap_or(line);
+    line.chars().take(SAID_CHARS).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_line_with_words_is_what_the_command_says() {
+        assert_eq!(
+            last_line("one\r\ninstalled build 7.\r\n\n"),
+            "installed build 7"
+        );
+        assert_eq!(last_line(" \n"), "");
+        assert_eq!(last_line(&"x".repeat(900)).len(), SAID_CHARS);
+    }
+}

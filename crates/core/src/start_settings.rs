@@ -1,11 +1,11 @@
 //! How a project's sessions start: the files its new worktrees get besides what git brings, and
 //! the skill the first message from an issue runs through. Also what runs once work is merged.
 
-use feresa_protocol::{ProjectId, RpcError, SetStartSettingsParams, StartSettings};
+use feresa_protocol::{AppInstall, ProjectId, RpcError, SetStartSettingsParams, StartSettings};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::landing::after;
+use crate::landing::{after, install};
 use crate::prefs;
 use crate::router::bad_request;
 use crate::store::prefs as stored;
@@ -24,6 +24,8 @@ pub struct Kept {
     /// The command that runs in the project's folder after a merge.
     #[serde(default)]
     pub after_merge: Option<String>,
+    #[serde(default)]
+    pub app_install: Option<AppInstall>,
 }
 
 /// What the owner set, checked.
@@ -31,6 +33,8 @@ pub struct Asked {
     kept: Kept,
     /// Whether `after_merge` was among it.
     command: bool,
+    /// Whether `app_install` was.
+    install: bool,
 }
 
 impl Default for Kept {
@@ -39,6 +43,7 @@ impl Default for Kept {
             skill: Some(DEFAULT_SKILL.into()),
             files: DEFAULT_FILES.map(str::to_owned).into(),
             after_merge: None,
+            app_install: None,
         }
     }
 }
@@ -56,14 +61,23 @@ pub fn set(db: &Connection, project: &ProjectId, kept: &Kept) -> anyhow::Result<
 }
 
 pub fn change(db: &Connection, project: &ProjectId, asked: Asked) -> anyhow::Result<()> {
-    let Asked { mut kept, command } = asked;
+    let Asked {
+        mut kept,
+        command,
+        install,
+    } = asked;
+    let before = get(db, project)?;
     if !command {
-        kept.after_merge = get(db, project)?.after_merge;
+        kept.after_merge = before.after_merge;
+    }
+    if !install {
+        kept.app_install = before.app_install;
     }
     set(db, project, &kept)
 }
 
 pub fn forget(db: &Connection, project: &ProjectId) -> anyhow::Result<()> {
+    install::forget(db, project)?;
     stored::remove(db, &key(project))
 }
 
@@ -72,6 +86,7 @@ pub fn shown(db: &Connection, project: &ProjectId) -> anyhow::Result<StartSettin
         skill,
         files,
         after_merge,
+        app_install,
     } = get(db, project)?;
     let commands = prefs::commands(db, project)?;
     let skill_ready = commands
@@ -82,6 +97,7 @@ pub fn shown(db: &Connection, project: &ProjectId) -> anyhow::Result<StartSettin
         skill_ready,
         files,
         after_merge,
+        app_install,
     })
 }
 
@@ -98,6 +114,15 @@ pub fn with_skill(db: &Connection, project: &ProjectId, text: &str) -> anyhow::R
 pub fn checked(params: SetStartSettingsParams) -> Result<Asked, RpcError> {
     let command = params.after_merge.is_some();
     let after_merge = after::checked(&params.after_merge.unwrap_or_default())?;
+    let install = params.app_install.is_some();
+    let app_install = params.app_install.unwrap_or_default();
+    let app_install = match after::checked(&app_install.command)? {
+        Some(command) => Some(AppInstall {
+            command,
+            paths: after::checked_paths(&app_install.paths)?,
+        }),
+        None => None,
+    };
     let skill = params.skill;
     if let Some(name) = &skill
         && (name.is_empty() || name.starts_with('/') || name.contains(char::is_whitespace))
@@ -124,8 +149,10 @@ pub fn checked(params: SetStartSettingsParams) -> Result<Asked, RpcError> {
             skill,
             files,
             after_merge,
+            app_install,
         },
         command,
+        install,
     })
 }
 
@@ -210,6 +237,7 @@ mod tests {
                             skill,
                             files: vec![],
                             after_merge: None,
+                            app_install: None,
                         },
                     )?;
                     with_skill(db, &id, "Go")

@@ -466,6 +466,29 @@ impl Push {
         Push::for_banner(collapse_id(&format!("files-{}", from.id)), &body)
     }
 
+    /// A project's app was not installed on the iPhone yet, and `needs` is what it takes.
+    pub fn app_waits(
+        project: &str,
+        needs: &str,
+        sound: bool,
+        from: &Sender,
+        key: &[u8; 32],
+    ) -> Push {
+        let mut needs = needs.chars();
+        let first = needs.next().map(char::to_uppercase);
+        let note = Note {
+            title: format!("The app of {project} waits to be installed"),
+            body: first.into_iter().flatten().chain(needs).collect(),
+        };
+        let what = ("An app waits to be installed", "Unlock your iPhone");
+        let body = json!({
+            "aps": banner(what, sound),
+            "device": from.id,
+            "sealed": seal_json(key, &note),
+        });
+        Push::for_banner(collapse_id(&format!("app-{project}")), &body)
+    }
+
     /// Lets the app send what the owner left on the phone while this PC was away.
     pub fn wake(now_ms: i64) -> Push {
         let body = json!({ "aps": { "content-available": 1 } });
