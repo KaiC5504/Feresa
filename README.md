@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/readme/logo-white.svg" />
-    <img src="docs/readme/logo-black.svg" alt="Feresa's logo, a crescent moon ringed by a comet" width="104" />
+    <img src="docs/readme/logo-black.svg" alt="Feresa's logo, a crescent moon ringed by a comet" width="114" />
   </picture>
 </p>
 

@@ -114,7 +114,7 @@ const noSidebar = (page) => page.keyboard.press("Control+b");
 const pictures = {
   async logo() {
     // Without the room the icon keeps around the drawing, which reads as a gap above the name.
-    const logo = readFileSync(join(repo, "docs/icon/feresa-logo.svg"), "utf8").replace(/viewBox="[^"]*" width="\d+" height="\d+"/, 'viewBox="2 7 44 33"');
+    const logo = readFileSync(join(repo, "docs/icon/feresa-logo.svg"), "utf8").replace(/viewBox="[^"]*" width="\d+" height="\d+"/, 'viewBox="0 7 48 33"');
     writeFileSync(join(here, "logo-black.svg"), logo);
     writeFileSync(join(here, "logo-white.svg"), logo.replaceAll('"#111"', '"#fff"'));
   },
