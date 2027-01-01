@@ -19,7 +19,7 @@ struct HomePage: View {
         let off = model.offGroups
         VStack(spacing: 0) {
             let words = model.headline(waits: waits, live: live)
-            PlaceTitle(text: words.title, below: words.below).animation(.glide, value: words.title)
+            PlaceTitle(text: words.title ?? "Feresa", below: words.below, hasLogo: words.title == nil).animation(.glide, value: words.title)
             NotifyLine()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -206,8 +206,8 @@ extension Model {
         return home.sessions.filter { !above.contains($0.sessionId) && !isOff($0) }
     }
 
-    /// Whether the owner is needed, in the title's words, and the rest of what goes on.
-    func headline(waits: [Ask], live: [HomeSession]) -> (title: String, below: String?) {
+    /// What needs the owner or has ended, in the title's words, and the rest of what goes on.
+    func headline(waits: [Ask], live: [HomeSession]) -> (title: String?, below: String?) {
         let failed = live.count { $0.mark == .failed }, finished = live.count { $0.group == .unread } - failed
         let working = live.count { $0.group == .working }
         var parts: [String] = []
@@ -216,13 +216,10 @@ extension Model {
         if refused > 0 { parts.append("\(refused) not sent") }
         if failed > 0 { parts.append("\(failed) failed") }
         if finished > 0 { parts.append("\(finished) finished") }
-        // What was saved may be long past, so that nothing waits is only said once every device that is on has told.
-        // An ask that just ran out is not counted above, while its session still says it waits.
-        let isKnown = !allOff && !live.contains { $0.mark == .needsYou } && home.devices.allSatisfy { $0.current || off.contains($0.id) }
-        if parts.isEmpty { parts.append(isKnown ? "Nothing needs you" : "Feresa") }
+        let title = parts.first
         if working > 0 { parts.append("\(working) working") }
-        let rest = parts.dropFirst().joined(separator: ", ")
-        return (parts[0], rest.isEmpty ? nil : rest)
+        let rest = parts.dropFirst(title == nil ? 0 : 1).joined(separator: ", ")
+        return (title, rest.isEmpty ? nil : rest)
     }
 
     var offGroups: [OffGroup] {

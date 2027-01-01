@@ -203,7 +203,7 @@ final class HomeCheck: XCTestCase {
         app.terminate()
         app.launchArguments = ["-Screen", "calm"]
         app.launch()
-        XCTAssert(app.staticTexts["Nothing needs you"].waitForExistence(timeout: 20), "the title does not say that nothing waits")
+        XCTAssert(app.staticTexts["Feresa"].waitForExistence(timeout: 20), "the title is not the app's name when nothing waits")
         XCTAssert(app.staticTexts["3 working"].exists)
         XCTAssert(app.staticTexts["Lighthouse"].firstMatch.exists, "a row does not name its project")
         let does = NSPredicate(format: "label CONTAINS 'Write the tests' OR label CONTAINS 'Running the tests'")
