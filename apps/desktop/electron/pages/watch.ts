@@ -1,7 +1,7 @@
 import type { Cdp } from "../cdp";
 import { MARK } from "./mark";
 import { rust } from "./native";
-import { PICKERS } from "./pickers";
+import { HEARS_FILES, PICKERS } from "./pickers";
 
 export type Watched = {
   typed: boolean;
@@ -124,10 +124,10 @@ export function listen(cdp: Cdp, session?: string) {
   const look = rust.watchScript();
   cdp.tell("Page.enable", {}, session);
   cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: look, worldName: WORLD }, session);
-  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS}`, worldName: WORLD }, session);
+  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS};${HEARS_FILES}`, worldName: WORLD }, session);
   cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${UNDECIDED};${PROMPT};${PICKERS}` }, session);
   // The document that is there already may have started before this.
-  void inFrames(cdp, session, `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS};${look}`).catch(() => {});
+  void inFrames(cdp, session, `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS};${HEARS_FILES};${look}`).catch(() => {});
 }
 
 /** Whether a question is Feresa's own word that the page begins to print, or has printed. */

@@ -1,4 +1,5 @@
 import type { LookedAskKind } from "../../src/protocol/LookedAskKind";
+import type { Cdp } from "../cdp";
 import type { Life } from "../life";
 import type { OpenPage } from "../pages/page";
 import { DROPS } from "../pages/pickers";
@@ -15,6 +16,12 @@ export type Chooser = { session: string | undefined; node: number; handles: bool
 const ABOUT = `function () { return { accept: String(this.accept), folder: this.webkitdirectory === true, handles: this.dataset?.feresa === "handles" }; }`;
 const STATE = "function () { return this.dataset.feresa; }";
 const hears = (event: string) => `function () { this.dispatchEvent(new Event("${event}", { bubbles: true })); }`;
+
+/** Drops the files at a place as far from the left as from the top. */
+export async function dropFiles(cdp: Cdp, session: string | undefined, files: string[], at: number) {
+  const drop = { x: at, y: at, data: { items: [], files, dragOperationsMask: 1 } };
+  for (const type of ["dragEnter", "dragOver", "drop"]) await cdp.send("Input.dispatchDragEvent", { type, ...drop }, session);
+}
 
 /** The file dialogs that taps open, which would else stand on the PC's screen, where nobody may be. */
 export class Choosers {
@@ -92,7 +99,6 @@ export class Choosers {
     await this.on(chooser, hears(DROPS));
     // Something else of the page would get the files.
     if ((await this.on<string>(chooser, STATE)) !== "ready") throw new Error("the page is covered");
-    const at = { x: 5 * scale, y: 5 * scale, data: { items: [], files, dragOperationsMask: 1 } };
-    for (const type of ["dragEnter", "dragOver", "drop"]) await this.page.cdp.send("Input.dispatchDragEvent", { type, ...at }, chooser.session);
+    await dropFiles(this.page.cdp, chooser.session, files, 5 * scale);
   }
 }

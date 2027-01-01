@@ -696,6 +696,15 @@ describe("the cards over a page", () => {
     ]);
     expect(cards()).toEqual([]);
 
+    const file = { page: "a", kind: "file", site: "https://draw.test" } as const;
+    app.browser.emit.ask({ ...file, id: 5, path: "D:\\kites\\red\u202e.txt", folder: false, writes: false });
+    app.browser.emit.ask({ ...file, id: 6, path: "D:\\kites", folder: true, writes: true });
+    expect(cards().map((card) => card.querySelector("p")!.textContent)).toEqual([
+      "draw.test wants to read red.txt",
+      "draw.test wants to save changes in the folder kites",
+    ]);
+    for (const id of [5, 6]) app.browser.emit.askGone(id);
+
     app.browser.emit.ask({ id: 4, page: "a", kind: "permission", site: "https://other.test", permission: "clipboard" });
     app.browser.emit.askGone(4);
     expect(cards()).toEqual([]);

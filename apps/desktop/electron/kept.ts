@@ -188,7 +188,11 @@ export type BoxFrom =
   /** `refused`: the certificate that was not trusted. */
   | { kind: "failed"; refused: string | undefined };
 
-export type Ticket = { site: string; permission?: SitePermission; done(allow: boolean): void };
+/** A file or folder a page wants to read, or to change. */
+export type AskedFile = { path: string; folder: boolean; writes: boolean };
+export type Ticket = { site: string; permission?: SitePermission; file?: AskedFile; done(allow: boolean): void };
+/** What a site may read and change, by its path in small letters. */
+export type GivenFiles = Map<string, Map<string, { folder: boolean; writes: boolean }>>;
 
 export type KeptPages = {
   started: boolean;
@@ -197,7 +201,7 @@ export type KeptPages = {
   /** What the pages of the window before held, as far as it was read; the file has those of this one too. */
   carried: Map<string, CarriedPage> | undefined;
   stored: { all: Map<string, string> | undefined; isUnsaved: boolean };
-  asking: { asks: unknown; tickets: Map<number, Ticket>; last: number; noticedAt: number };
+  asking: { asks: unknown; tickets: Map<number, Ticket>; last: number; noticedAt: number; files: GivenFiles };
   boxes: { last: number; open: { page: string; box: PageBox; from: BoxFrom }[]; trusted: Set<string> };
   popups: {
     coming: [string, { opener: string; url: string; from: Referrer | undefined }][];

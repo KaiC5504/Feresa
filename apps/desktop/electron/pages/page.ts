@@ -294,6 +294,11 @@ export class OpenPage implements PagePlain {
     return Date.now() - Math.max(this.press?.at ?? 0, this.keyAt) < CLICK_COUNTS_FOR;
   }
 
+  /** Whether the last one was Claude's. */
+  wasClaudesPress() {
+    return this.claude && this.claudeAt > Math.max(this.press?.at ?? 0, this.keyAt);
+  }
+
   /** The same, or Claude's: a pop-up may come of either. */
   wasPressed() {
     return this.byOwner() || Date.now() - this.claudeAt < CLICK_COUNTS_FOR;

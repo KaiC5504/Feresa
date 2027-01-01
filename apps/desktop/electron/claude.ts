@@ -7,6 +7,7 @@ import type { KeptClaude } from "./kept";
 import { native } from "./native";
 import type { Pages } from "./pages";
 import type { OpenPage } from "./pages/page";
+import { isOfFiles } from "./pages/pickers";
 import { isOfStores } from "./pages/stores";
 import { isOfPrinting, WORLD } from "./pages/watch";
 import type { Commands, Shell } from "./shell";
@@ -141,7 +142,7 @@ export class Claude {
   }
 
   private answer(page: OpenPage, { type, message }: Dialog) {
-    if (isOfPrinting(message) || isOfStores(message)) return;
+    if (isOfPrinting(message) || isOfStores(message) || isOfFiles(message)) return;
     const { kept, saysYes } = workOf(page);
     const accept = type === "alert" || saysYes;
     // On one line and in its quotes, so that a page cannot write words that seem to be Feresa's.

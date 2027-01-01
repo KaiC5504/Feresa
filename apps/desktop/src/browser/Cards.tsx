@@ -13,7 +13,7 @@ import { IconButton } from "./IconButton";
 import { SearchBox } from "./SearchBox";
 import type { Thing } from "./sending";
 import type { Copied, PageAsk, SitePermission } from "./shell";
-import { plain, shownOrigin } from "./site";
+import { fileName, plain, shownOrigin } from "./site";
 import type { ClaudeWork, ClaudeWorks } from "./works";
 import "./Cards.css";
 
@@ -383,8 +383,13 @@ export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsi
 
 /** `last` puts it under the downloads. */
 function AskCard(props: { ask: PageAsk; last: boolean; hold: Hold; browsing: Browsing }) {
-  const says = (): { icon: IconName; wants: string } => {
+  const says = (): { icon: IconName; wants: string; path?: string } => {
     const { ask } = props;
+    if (ask.kind === "file") {
+      const name = ask.folder ? `the folder ${fileName(ask.path)}` : fileName(ask.path);
+      const wants = ask.writes ? `wants to save changes ${ask.folder ? "in" : "to"} ${name}` : `wants to read ${name}`;
+      return { icon: ask.folder ? "folder" : "file", wants, path: plain(ask.path) };
+    }
     if (ask.kind === "permission") {
       const { icon, to } = WANTS[ask.permission];
       return { icon, wants: `wants to ${to}` };
@@ -404,7 +409,7 @@ function AskCard(props: { ask: PageAsk; last: boolean; hold: Hold; browsing: Bro
       <Icon name={says().icon} />
       <p class="page-note-text">
         <b>{shownOrigin(props.ask.site)}</b>{" "}
-        <span>{says().wants}</span>
+        <span title={says().path}>{says().wants}</span>
       </p>
       <Button size="sm" onClick={() => props.browsing.answer(props.ask, false)}>
         Block

@@ -35,8 +35,18 @@ pub struct SitePermission {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Wish {
-    Permission { permission: Permission },
-    Program { scheme: String },
+    Permission {
+        permission: Permission,
+    },
+    Program {
+        scheme: String,
+    },
+    /// One the owner did not pick just now, or that the page wants to change.
+    File {
+        path: String,
+        folder: bool,
+        writes: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -126,7 +136,7 @@ impl<W: Waits> Asks<W> {
         let same = |ask: &PageAsk| of_page(ask) && ask.site == site && ask.wish == wish;
         if let Some((ask, answers)) = self.open.iter_mut().find(|(ask, _)| same(ask)) {
             // One yes starts one program.
-            if matches!(ask.wish, Wish::Permission { .. }) && answers.len() < MOST_OPEN {
+            if !matches!(ask.wish, Wish::Program { .. }) && answers.len() < MOST_OPEN {
                 answers.push(answer);
             }
             return None;
@@ -335,6 +345,23 @@ mod tests {
     }
 
     #[test]
+    fn a_no_to_reading_a_file_is_none_to_another_or_to_changing_it() {
+        let file = |path: &str, writes| Wish::File {
+            path: path.into(),
+            folder: false,
+            writes,
+        };
+        let mut asked = Asked::default();
+        let ask = asked.add("p", file("a.txt", false), false).unwrap();
+        assert_eq!(asked.add("p", file("a.txt", false), false), None);
+        asked.asks.answer(ask.id, false);
+        assert_eq!(*asked.told.borrow(), [false, false]);
+        assert_eq!(asked.add("p", file("a.txt", false), false), None);
+        assert!(asked.add("p", file("a.txt", true), false).is_some());
+        assert!(asked.add("p", file("b.txt", false), false).is_some());
+    }
+
+    #[test]
     fn one_yes_never_starts_a_program_twice() {
         let mut asked = Asked::default();
         let ask = asked.add("p", mail(), true).unwrap();
@@ -436,6 +463,16 @@ mod tests {
             told(mail()),
             serde_json::json!({ "id": 7, "page": "p", "kind": "program",
                 "site": "https://a.com", "scheme": "mailto" })
+        );
+        let file = Wish::File {
+            path: r"D:\a.txt".into(),
+            folder: false,
+            writes: true,
+        };
+        assert_eq!(
+            told(file),
+            serde_json::json!({ "id": 7, "page": "p", "kind": "file", "site": "https://a.com",
+                "path": r"D:\a.txt", "folder": false, "writes": true })
         );
     }
 

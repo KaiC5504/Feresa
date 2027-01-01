@@ -136,7 +136,7 @@ export class Pages {
   }
 
   get isSettled() {
-    return this.stores.isSettled && ![...this.pages.values()].some((page) => (page.isHalfway || page.soundSteps > 0) && page.alive);
+    return this.stores.isSettled && this.asking.files.isSettled && ![...this.pages.values()].some((page) => (page.isHalfway || page.soundSteps > 0) && page.alive);
   }
 
   keep(): KeptPages {
@@ -272,6 +272,7 @@ export class Pages {
     this.stores.listen(page, kept !== undefined, kept?.stored);
     const arrived = (failed: boolean) => {
       this.asking.end(id);
+      this.asking.files.left();
       page.arrived(failed);
       this.searches.delete(page);
       this.zoomForSite(page);
@@ -331,6 +332,7 @@ export class Pages {
       });
     heard.once("destroyed", () => {
       this.byNumber.delete(number);
+      this.asking.files.left();
       // The pages end with the window too, and their tabs are to be there next time.
       const closed = () => this.pages.get(id) === page && !this.isEnding && this.closedItself(page);
       // Those in the interface's document end a moment before the word that its process has, and their tabs are to stay.

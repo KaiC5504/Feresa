@@ -1,4 +1,3 @@
-import { dirname, join, sep } from "node:path";
 import type { Session } from "electron";
 import { shell as system } from "electron";
 import type { SitePermission } from "../../src/browser/shell";
@@ -7,15 +6,13 @@ import type { Pages } from "../pages";
 import { type Commands, ORIGIN, type Shell } from "../shell";
 import type { OpenPage } from "./page";
 import { type PageAsks, rust, type SitePermissions, type Wanted } from "./native";
+import { type FileDetails, Picked } from "./picked";
 
 /** A script can cause a hundred a second. */
 const NOTICE_AGAIN_AFTER = 5_000;
 const KINDS: Record<string, SitePermission> = { geolocation: "location", notifications: "notifications", "clipboard-read": "clipboard" };
 /** They show in the page, or need its click. */
 const HARMLESS = new Set(["fullscreen", "automatic-fullscreen", "pointerLock", "keyboardLock", "clipboard-sanitized-write"]);
-
-/** In the data folder, where the core keeps what the phone gives to pages (`page_files.rs`). */
-const GIVEN = "files-for-pages";
 
 /** What pages ask the owner for. An ask that ends in any other way than his answer is a no. */
 export class Asking {
@@ -24,6 +21,7 @@ export class Asking {
   private last: number;
   private noticedAt: number;
   private kept: SitePermissions | undefined;
+  readonly files: Picked;
 
   constructor(
     private readonly shell: Shell,
@@ -34,10 +32,12 @@ export class Asking {
     this.tickets = new Map(from?.tickets);
     this.last = from?.last ?? 0;
     this.noticedAt = from?.noticedAt ?? 0;
+    const asks: ConstructorParameters<typeof Picked>[2] = (page, site, file) => this.ask(page, { page: page.id, site, file, byOwner: page.byOwner() });
+    this.files = new Picked(shell, pages, asks, (text) => this.notice(text), from?.files);
   }
 
   keep(): KeptPages["asking"] {
-    return { asks: this.asks.keep(), tickets: this.tickets, last: this.last, noticedAt: this.noticedAt };
+    return { asks: this.asks.keep(), tickets: this.tickets, last: this.last, noticedAt: this.noticedAt, files: this.files.keep() };
   }
 
   private get decided() {
@@ -45,15 +45,11 @@ export class Asking {
   }
 
   guard(pages: Session) {
-    const given = join(dirname(this.pages.folder), GIVEN, sep).toLowerCase();
-    const isGiven = (path: string) => path.toLowerCase().startsWith(given);
+    this.files.guard(pages);
     pages.setPermissionCheckHandler((_contents, permission, origin, details) => {
       const { mediaType, securityOrigin } = details;
       if (HARMLESS.has(permission)) return true;
-      if (permission === "fileSystem") {
-        const { filePath = "", fileAccessType } = details as { filePath?: string; fileAccessType?: string };
-        return fileAccessType === "readable" && isGiven(filePath);
-      }
+      if (permission === "fileSystem") return this.files.mayUse(rust.siteOf(origin), details as FileDetails);
       const kind = permission === "media" ? (mediaType === "video" ? "camera" : mediaType === "audio" ? "microphone" : undefined) : KINDS[permission];
       const site = rust.siteOf(securityOrigin || origin);
       return kind !== undefined && site !== null && this.decided.isAllowed(site, kind) === true;
@@ -83,7 +79,8 @@ export class Asking {
     return this.ask(page, { page: page.id, site, permission, byOwner: page.byOwner() });
   }
 
-  private decide({ site, permission }: Ticket, allow: boolean) {
+  private decide({ site, permission, file }: Ticket, allow: boolean) {
+    if (file !== undefined && allow) this.files.give(site, file);
     // Every file has the same site, so an answer for one must not be kept for all.
     if (permission === undefined || !site.startsWith("http")) return;
     try {
@@ -109,8 +106,8 @@ export class Asking {
   private ask(page: OpenPage, wanted: Wanted): Promise<boolean> {
     return new Promise((resolve) => {
       const ticket = ++this.last;
-      const { site, permission } = wanted;
-      this.tickets.set(ticket, { site, done: resolve, ...(permission === undefined ? {} : { permission }) });
+      const { site, permission, file } = wanted;
+      this.tickets.set(ticket, { site, done: resolve, ...(permission === undefined ? {} : { permission }), ...(file === undefined ? {} : { file }) });
       const ask = this.asks.add(wanted, ticket);
       if (ask !== null) {
         this.pages.toClaude(page, "The page asks for something only the owner can allow, on its tab.");
