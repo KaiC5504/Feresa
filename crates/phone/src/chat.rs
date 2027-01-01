@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use feresa_phone_protocol::{AskState, ChatPage, ReadMark, Row, RowBody, Worked};
+use feresa_phone_protocol::{
+    AskState, ChatPage, PcCard, PcCardState, ReadMark, Row, RowBody, Worked,
+};
 use tokio::sync::oneshot;
 
 use crate::{PhoneError, state::Due};
@@ -166,6 +168,13 @@ impl Chat {
         let rows = self.page.iter().flat_map(|page| &page.rows);
         rows.rev().find_map(|row| match &row.body {
             RowBody::Ask { ask } if ask.item_id == item_id => Some(ask.state),
+            RowBody::Card { card } if row.id == item_id && card.proposal.is_some() => {
+                Some(match card.state {
+                    PcCardState::Open => AskState::Pending,
+                    PcCardState::Done => AskState::Allowed,
+                    PcCardState::Closed => AskState::Denied,
+                })
+            }
             _ => None,
         })
     }
@@ -175,12 +184,12 @@ impl Chat {
         let rows = self.page.iter_mut().flat_map(|page| &mut page.rows);
         let mut found = false;
         for row in rows {
-            if let RowBody::Ask { ask } = &mut row.body
-                && ask.item_id == item_id
-            {
-                ask.state = state;
-                found = true;
+            match &mut row.body {
+                RowBody::Ask { ask } if ask.item_id == item_id => ask.state = state,
+                RowBody::Card { card } if row.id == item_id => close(card, state),
+                _ => continue,
             }
+            found = true;
         }
         found
     }
@@ -212,9 +221,24 @@ fn said(rows: &[Row]) -> impl Iterator<Item = &str> {
     })
 }
 
+/// A card decided on the phone, as the PC will show it.
+fn close(card: &mut PcCard, state: AskState) {
+    let Some(proposal) = &mut card.proposal else {
+        return;
+    };
+    proposal.id = None;
+    let (now, note) = match state {
+        AskState::Pending => return,
+        AskState::Allowed | AskState::AllowedForSession => (PcCardState::Done, "Approved"),
+        AskState::Denied => (PcCardState::Closed, "Declined"),
+        AskState::Expired => (PcCardState::Closed, "No longer needed"),
+    };
+    (card.state, card.note) = (now, note.into());
+}
+
 #[cfg(test)]
 mod tests {
-    use feresa_phone_protocol::Mark;
+    use feresa_phone_protocol::{CardCommand, Mark, PcCardKind, Proposal};
 
     use super::*;
 
@@ -255,6 +279,48 @@ mod tests {
     fn ids(chat: &Chat) -> Vec<&str> {
         let page = chat.page.as_ref().unwrap();
         page.rows.iter().map(|row| row.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_card_decided_here_closes_before_the_pc_says_so() {
+        let card = |id: &str| Row {
+            id: id.into(),
+            at_ms: 1,
+            title: String::new(),
+            body: RowBody::Card {
+                card: PcCard {
+                    kind: PcCardKind::Other,
+                    label: String::new(),
+                    title: String::new(),
+                    text: String::new(),
+                    lines: Vec::new(),
+                    note: String::new(),
+                    state: PcCardState::Open,
+                    proposal: Some(Proposal {
+                        id: Some(format!("a-{id}")),
+                        why: String::new(),
+                        now: None,
+                        new: CardCommand {
+                            label: String::new(),
+                            command: "echo".into(),
+                        },
+                    }),
+                },
+            },
+        };
+        let mut chat = Chat::new(None);
+        chat.take_page(read_to(1, vec![card("one"), card("two")]));
+        assert_eq!(chat.ask_state("one"), Some(AskState::Pending));
+        assert!(chat.set_ask_state("one", AskState::Allowed));
+        assert!(chat.set_ask_state("two", AskState::Denied));
+        assert_eq!(chat.ask_state("one"), Some(AskState::Allowed));
+        assert_eq!(chat.ask_state("two"), Some(AskState::Denied));
+        for row in &chat.page.unwrap().rows {
+            let RowBody::Card { card } = &row.body else {
+                panic!("it is a card");
+            };
+            assert_eq!(card.proposal.as_ref().unwrap().id, None);
+        }
     }
 
     #[test]

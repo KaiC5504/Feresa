@@ -93,7 +93,7 @@ pub enum RowBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compacted: Option<Compacted>,
     },
-    /// Something Claude put to the owner that is decided on the PC, and only read here.
+    /// Something Claude put to the owner. Only one with a `proposal` can be decided here.
     Card {
         card: PcCard,
     },
@@ -164,6 +164,48 @@ pub struct PcCard {
     /// How it stands, or where it is decided.
     #[serde(default)]
     pub note: String,
+    /// An older PC tells it only in the note.
+    #[serde(default)]
+    pub state: PcCardState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Proposal>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum PcCardState {
+    #[default]
+    Open,
+    /// Posted or approved.
+    Done,
+    /// Discarded, declined or gone.
+    #[serde(other)]
+    Closed,
+}
+
+/// A command the owner approves or declines. The card's title, lines and note go with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Proposal {
+    /// Names this very command in `Answer::Proposal`; absent when it cannot be decided here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub why: String,
+    /// What runs until this is approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<CardCommand>,
+    pub new: CardCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CardCommand {
+    /// What is said above it; may be empty.
+    #[serde(default)]
+    pub label: String,
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

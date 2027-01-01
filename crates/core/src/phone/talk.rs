@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, Event, Failure, Look, MAX_FRAME, MOST_FILES, MOST_VIDEOS,
+    Answer, AppInfo, CLOSE_NOT_PAIRED, Event, Failure, Look, MAX_FRAME, MOST_FILES, MOST_VIDEOS,
     NotifyTrouble, OfferedFiles, OtherDevice, PcFrame, Reply, Request, VERSION, decode_request,
 };
 use feresa_protocol::{
@@ -658,6 +658,7 @@ impl Talk {
                 is_new
             }),
             Heard::Draft(draft) => self.each_open(|chat| chat.hear_of_draft(draft.clone())),
+            Heard::Suggestion(it) => self.each_open(|chat| chat.hear_of_suggestion(it.clone())),
             Heard::SessionGone(gone) => {
                 self.gone(|chat| chat.place.session_id == gone.session_id.0)?;
             }
@@ -759,6 +760,38 @@ impl Talk {
         self.due.get_or_insert_with(|| Instant::now() + GATHER);
     }
 
+    /// Reads the commands the open chats suggest since; those chats are told of after that.
+    fn look_up(&mut self) {
+        let mut unknown = Vec::new();
+        for (thread_id, open) in &mut self.chats {
+            if let Open::Ready(chat) = open
+                && chat.changed
+            {
+                let ids = chat.unknown_suggestions();
+                if !ids.is_empty() {
+                    chat.changed = false;
+                    unknown.push((thread_id.clone(), ids));
+                }
+            }
+        }
+        for (thread_id, ids) in unknown {
+            let core = self.core.clone();
+            self.beside(async move {
+                let found = pages::suggestions(&core, ids).await;
+                move |talk: &mut Talk| {
+                    if let Some(Open::Ready(chat)) = talk.chats.get_mut(&thread_id) {
+                        for it in found {
+                            chat.hear_of_suggestion(it);
+                        }
+                        chat.changed = true;
+                        talk.soon();
+                    }
+                    Ok(())
+                }
+            });
+        }
+    }
+
     /// Sends what has changed since the last time.
     fn tell(&mut self) -> Result<(), End> {
         self.due = None;
@@ -766,6 +799,7 @@ impl Talk {
             self.soon();
             return Ok(());
         }
+        self.look_up();
         for open in self.chats.values_mut() {
             if let Open::Ready(chat) = open
                 && std::mem::take(&mut chat.changed)
@@ -862,8 +896,14 @@ fn is_brief(request: &Request) -> bool {
             answer_id,
             thread_id,
             item_id,
-            ..
-        } => are_short([answer_id, thread_id, item_id]),
+            answer,
+        } => {
+            let proposal = match answer {
+                Answer::Proposal { id, .. } => Some(id),
+                _ => None,
+            };
+            are_short([answer_id, thread_id, item_id].into_iter().chain(proposal))
+        }
         Request::SetPush { push } => {
             let card = push
                 .card

@@ -76,7 +76,7 @@ private struct RowView: View {
                 .type(15).monospacedDigit().foregroundStyle(Color.text3)
         case .notice(let text, let error, _, _):
             Text(text).type(15).foregroundStyle(error ? Color.failed : .text3)
-        case .card(let card): PcCardView(card: card)
+        case .card(let card): PcCardView(card: card, item: row.id, thread: thread)
         case .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
         }
     }

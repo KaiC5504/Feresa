@@ -343,7 +343,7 @@ impl Model {
                 self.endings.insert(alert.thread_id, alert.text);
                 Some(Vec::new())
             }
-            Heard::Draft(_) | Heard::Alert(_) => None,
+            Heard::Draft(_) | Heard::Suggestion(_) | Heard::Alert(_) => None,
         }
     }
 
