@@ -20,6 +20,10 @@ project: string,
  */
 command: string, why: string, 
 /**
+ * What the bar says while it runs.
+ */
+about?: string, 
+/**
  * What runs until this is approved.
  */
 before?: string, 

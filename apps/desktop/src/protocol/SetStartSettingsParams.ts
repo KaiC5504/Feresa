@@ -8,6 +8,10 @@ export type SetStartSettingsParams = { project_id: ProjectId, skill?: string, fi
  */
 after_merge?: string, 
 /**
+ * What that does; the same goes for it.
+ */
+after_merge_about?: string, 
+/**
  * With an empty command for nothing; without it that stays as it is.
  */
 app_install?: AppInstall, };

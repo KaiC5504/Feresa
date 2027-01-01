@@ -232,6 +232,8 @@ export function createFakeConnection(seed: {
   proposals?: ProjectProposal[];
   /** The pull requests that wait for their checks. */
   landings?: Landing[];
+  /** What the command after a merge has printed, whichever session asks. */
+  landingOutput?: string[];
   /** The commands Claude suggested to run after a merge. */
   afterMerges?: AfterMerge[];
   /** What `skill.file` answers per path. */
@@ -263,7 +265,7 @@ export function createFakeConnection(seed: {
   };
   let projects = [...seed.projects];
   let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
-  const startSettings = new Map<string, { skill?: string; files: string[]; after_merge?: string; app_install?: AppInstall }>();
+  const startSettings = new Map<string, { skill?: string; files: string[]; after_merge?: string; after_merge_about?: string; app_install?: AppInstall }>();
   const startSettingsOf = (id: string): StartSettings => {
     if (!projects.some((p) => p.id === id)) throw new RpcFailure("not_found", "That project is not in Feresa.");
     const kept = startSettings.get(id) ?? { skill: "efficient", files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/"] };
@@ -883,10 +885,11 @@ export function createFakeConnection(seed: {
       return seed.commands?.[project_id] ?? [];
     },
     "project.start_settings": ({ project_id }) => startSettingsOf(project_id),
-    "project.set_start_settings": ({ project_id, skill, files, after_merge, app_install }) => {
+    "project.set_start_settings": ({ project_id, skill, files, after_merge, after_merge_about, app_install }) => {
       const after = after_merge ?? startSettings.get(project_id)?.after_merge;
+      const about = after && (after_merge_about ?? startSettings.get(project_id)?.after_merge_about);
       const install = app_install ?? startSettings.get(project_id)?.app_install;
-      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files, ...(after ? { after_merge: after } : {}), ...(install?.command ? { app_install: install } : {}) });
+      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files, ...(after ? { after_merge: after } : {}), ...(about ? { after_merge_about: about } : {}), ...(install?.command ? { app_install: install } : {}) });
       return startSettingsOf(project_id);
     },
     "project.untracked": ({ project_id, folder }) => seed.untracked?.[project_id]?.[folder] ?? [],
@@ -1544,12 +1547,14 @@ export function createFakeConnection(seed: {
       changed("landing.changed", { session_id });
       return {};
     },
+    "landing.output": ({ session_id }) =>
+      landings.some((l) => l.session_id === session_id && l.run !== undefined) ? (seed.landingOutput ?? []) : [],
     "landing.cancel": ({ session_id }) => {
       landings = landings.filter((l) => l.session_id !== session_id);
       changed("landing.changed", { session_id });
       return {};
     },
-    "after_merge.propose": ({ thread_id, command, why, app_paths }) => {
+    "after_merge.propose": ({ thread_id, command, why, about, app_paths }) => {
       const project = projects.find(
         (p) => p.id === sessions.find((s) => s.id === threads.find((t) => t.id === thread_id)?.session_id)?.project_id,
       );
@@ -1567,6 +1572,7 @@ export function createFakeConnection(seed: {
         project: project.name,
         command,
         why,
+        ...(about && app_paths === undefined ? { about } : {}),
         ...(before ? { before } : {}),
         ...(app_paths === undefined ? {} : { app_paths }),
         ...(app_paths !== undefined && kept?.app_install ? { app_paths_before: kept.app_install.paths } : {}),
@@ -1581,8 +1587,8 @@ export function createFakeConnection(seed: {
     "after_merge.decide": ({ id, approve }) => {
       const closed = closeAfterMerge(id, approve ? "approved" : "declined");
       const { skill_ready: _, ...kept } = startSettingsOf(closed.project_id);
-      const { command, app_paths } = closed;
-      const now = app_paths === undefined ? { after_merge: command } : { app_install: { command, paths: app_paths } };
+      const { command, about, app_paths } = closed;
+      const now = app_paths === undefined ? { after_merge: command, after_merge_about: about } : { app_install: { command, paths: app_paths } };
       if (approve) startSettings.set(closed.project_id, { ...kept, ...now });
       return closed;
     },

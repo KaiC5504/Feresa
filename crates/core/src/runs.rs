@@ -31,6 +31,7 @@ use tokio::time::{Instant, timeout};
 
 pub(crate) use extra::{elsewhere, learn};
 pub(crate) use here::serve;
+pub(crate) use printed::Printed;
 pub(crate) use room::{keep_small, set_folder, spare, usual_folder};
 pub(crate) use shell::Shell;
 pub(crate) use tasks::{By, show as show_tasks};

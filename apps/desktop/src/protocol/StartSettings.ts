@@ -24,6 +24,10 @@ files: Array<string>,
  */
 after_merge?: string, 
 /**
+ * What that does, for the bar while it runs.
+ */
+after_merge_about?: string, 
+/**
  * How the project's iPhone app is installed after one.
  */
 app_install?: AppInstall, };

@@ -46,6 +46,7 @@ async fn suggest(
         thread_id: thread.id.clone(),
         command: command.into(),
         why: "The script has a new name.".into(),
+        about: None,
         app_paths: None,
     };
     let made = window.call::<AfterMergePropose>(params).await.unwrap();

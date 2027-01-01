@@ -237,6 +237,10 @@ pub struct StartSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after_merge: Option<String>,
+    /// What that does, for the bar while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after_merge_about: Option<String>,
     /// How the project's iPhone app is installed after one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -254,6 +258,10 @@ pub struct SetStartSettingsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after_merge: Option<String>,
+    /// What that does; the same goes for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after_merge_about: Option<String>,
     /// With an empty command for nothing; without it that stays as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -990,6 +998,8 @@ methods! {
     LandingCancel = "landing.cancel": LandingCancelParams => Empty;
     /// Stops the command that runs after the merge of the session's work.
     LandingStop = "landing.stop": LandingCancelParams => Empty;
+    /// The last lines that command printed.
+    LandingOutput = "landing.output": LandingCancelParams => Vec<String>;
     /// Takes the place of the project's open suggestion before it.
     AfterMergePropose = "after_merge.propose": AfterMergeProposeParams => AfterMerge;
     AfterMergeGet = "after_merge.get": AfterMergeParams => AfterMerge;

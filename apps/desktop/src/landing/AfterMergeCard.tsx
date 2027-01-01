@@ -80,6 +80,8 @@ function Open(props: { suggestion: AfterMerge; keep: Keep }) {
   const live = () => moves.placeOf(props.suggestion.thread_id) === undefined;
   const title = () =>
     `${props.suggestion.app_paths === undefined ? "Run this" : "Install the iPhone app"} after a merge in ${props.suggestion.project}?`;
+  /** A new description alone leaves the command as it is. */
+  const changes = () => props.suggestion.app_paths !== undefined || props.suggestion.before !== props.suggestion.command;
   const beforeWords = () =>
     props.suggestion.app_paths === undefined
       ? "the command you approved before keeps running"
@@ -89,11 +91,14 @@ function Open(props: { suggestion: AfterMerge; keep: Keep }) {
     <div class="draft-card after-merge" role="group" aria-label={title()}>
       <p class="after-merge-title">{title()}</p>
       <p class="after-merge-why">{props.suggestion.why}</p>
+      <Show when={props.suggestion.about}>
+        {(about) => <p class="after-merge-why">While it runs, the bar says “{about()}”.</p>}
+      </Show>
       <pre>{props.suggestion.command}</pre>
       <Show when={props.suggestion.app_paths}>
         {(paths) => <p class="after-merge-when">Installed {whenOf(paths())}</p>}
       </Show>
-      <Show when={props.suggestion.before}>
+      <Show when={changes() && props.suggestion.before}>
         {(before) => (
           <p class="after-merge-before">
             Until you approve, {beforeWords()}: <code>{before()}</code>

@@ -472,7 +472,9 @@ impl Shown {
     }
 
     pub fn printed(&self, err: bool, data: &[u8]) {
-        self.change(|entry| entry.printed.add(err, data));
+        self.change(|entry| {
+            entry.printed.add(err, data);
+        });
     }
 
     pub fn silent(&self, silent: bool) {

@@ -9,8 +9,9 @@ const MAX_LINE: usize = 200;
 /// The most bytes of a line that has not ended yet.
 const MAX_OPEN: usize = 4096;
 
-#[derive(Default)]
-pub(super) struct Printed {
+pub(crate) struct Printed {
+    /// How many lines are kept.
+    most: usize,
     /// The line each of stdout and stderr is in the middle of.
     open: [Vec<u8>; 2],
     lines: VecDeque<String>,
@@ -19,8 +20,26 @@ pub(super) struct Printed {
     progress: Option<TaskProgress>,
 }
 
+impl Default for Printed {
+    fn default() -> Self {
+        Printed::of(LINES)
+    }
+}
+
 impl Printed {
-    pub fn add(&mut self, err: bool, data: &[u8]) {
+    pub fn of(most: usize) -> Printed {
+        Printed {
+            most,
+            open: Default::default(),
+            lines: VecDeque::new(),
+            over: false,
+            progress: None,
+        }
+    }
+
+    /// Answers how many lines ended in it.
+    pub fn add(&mut self, err: bool, data: &[u8]) -> usize {
+        let mut ended = 0;
         for &byte in data {
             let open = &mut self.open[usize::from(err)];
             if byte != b'\n' && byte != b'\r' {
@@ -32,15 +51,22 @@ impl Printed {
             let line = plain(&std::mem::take(open));
             if !line.is_empty() {
                 self.line(line);
+                ended += 1;
                 self.over = byte == b'\r';
             } else if byte == b'\n' {
                 self.over = false;
             }
         }
+        ended
     }
 
     pub fn lines(&self) -> Vec<String> {
         self.lines.iter().cloned().collect()
+    }
+
+    /// The last `many`, in order.
+    pub fn newest(&self, many: usize) -> impl Iterator<Item = &String> {
+        self.lines.range(self.lines.len().saturating_sub(many)..)
     }
 
     pub fn progress(&self) -> Option<TaskProgress> {
@@ -52,7 +78,7 @@ impl Printed {
         if std::mem::take(&mut self.over) {
             self.lines.pop_back();
         }
-        if self.lines.len() == LINES {
+        if self.lines.len() == self.most {
             self.lines.pop_front();
         }
         self.lines.push_back(line);

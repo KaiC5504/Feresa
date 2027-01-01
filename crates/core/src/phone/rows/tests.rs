@@ -503,6 +503,7 @@ fn a_command_after_a_merge_can_be_decided_while_it_is_open_and_here() {
         project: "Lighthouse".into(),
         command: "pwsh new.ps1\u{202e}".into(),
         why: "It has a new name.".into(),
+        about: None,
         before: Some("pwsh old.ps1".into()),
         app_paths: None,
         app_paths_before: None,

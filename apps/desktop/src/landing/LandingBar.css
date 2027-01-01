@@ -98,6 +98,119 @@
   margin-left: auto;
 }
 
+/* Its own layer, so that the words turn dark where the white is behind them. */
+.landing-after {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  padding: 0;
+}
+
+.landing-tide {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 42px;
+  pointer-events: none;
+}
+
+.landing-after .landing-row {
+  position: relative;
+  min-height: 42px;
+  padding: 0 66px 0 16px;
+  mix-blend-mode: difference;
+}
+
+.landing-after strong {
+  margin-right: auto;
+  color: #fff;
+}
+
+.landing-after .landing-command {
+  font: 500 12.5px var(--font-code);
+}
+
+.landing-time {
+  flex: none;
+  color: #c8c8c8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.landing-time b {
+  color: #fff;
+  font-weight: 600;
+}
+
+.landing-after .btn,
+.landing-open {
+  flex: none;
+  margin-left: 0;
+  color: #c8c8c8;
+}
+
+.landing-after .btn:hover:enabled {
+  color: #fff;
+}
+
+.landing-open {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 30px;
+  border-radius: var(--r-pill);
+}
+
+.landing-open:hover {
+  color: #fff;
+}
+
+.landing-open .icon {
+  width: 16px;
+  height: 16px;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.landing-open[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
+}
+
+.landing-more {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.landing-more.landing-opened {
+  grid-template-rows: 1fr;
+}
+
+.landing-more > div {
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+.landing-more pre {
+  max-height: 180px;
+  margin: 8px 10px 10px;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--frame);
+  color: var(--text-2);
+  font: 400 12px/18px var(--font-code);
+}
+
+.landing-more .landing-script {
+  max-height: 98px;
+  margin-bottom: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .landing-problem,
 .landing-trouble,
 .landing-away {
@@ -121,14 +234,22 @@
   overflow-wrap: anywhere;
 }
 
+.landing-after .landing-away,
+.landing-after .landing-problem {
+  padding-left: 16px;
+}
+
 @container (max-width: 560px) {
-  .landing-track {
+  .landing-track,
+  .landing-left {
     display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .landing-fold,
+  .landing-more,
+  .landing-open .icon,
   .landing-track i {
     transition: none;
   }

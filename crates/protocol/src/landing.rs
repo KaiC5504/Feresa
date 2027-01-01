@@ -63,6 +63,45 @@ pub struct Landing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub needs: Option<String>,
+    /// The command that runs, once it has started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run: Option<AfterMergeRun>,
+}
+
+/// A command that runs after a merge. All it printed comes from `landing.output`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AfterMergeRun {
+    pub command: String,
+    /// What it does, in the words the owner approved or wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub about: Option<String>,
+    pub started_ms: i64,
+    /// How far it is. Absent until it has ended well once, as only an earlier run tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pace: Option<AfterMergePace>,
+    /// The line it printed last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last: Option<String>,
+    /// It has ended well.
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// Where a command is in the run before, found by the lines both printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AfterMergePace {
+    /// How long the run before took.
+    pub whole_ms: u64,
+    /// How far into that run the newest line they share came.
+    pub reached_ms: u64,
+    /// When this run printed that line.
+    pub since_ms: i64,
+    /// How far into that run the next such line came, or its end. This run is not past it yet.
+    pub next_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -129,6 +168,10 @@ pub struct AfterMerge {
     /// For Git Bash.
     pub command: String,
     pub why: String,
+    /// What the bar says while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub about: Option<String>,
     /// What runs until this is approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -150,6 +193,10 @@ pub struct AfterMergeProposeParams {
     pub thread_id: ThreadId,
     pub command: String,
     pub why: String,
+    /// What the command does, for the bar while it runs. An install has its own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub about: Option<String>,
     /// Makes it the command that installs the project's iPhone app: as in `AppInstall`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

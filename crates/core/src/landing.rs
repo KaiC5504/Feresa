@@ -115,6 +115,7 @@ fn shown(kept: &Kept) -> Option<Landing> {
         after: None,
         trouble: None,
         needs: None,
+        run: None,
     })
 }
 
@@ -128,6 +129,7 @@ fn shown_after(session: &SessionId, pull: Option<u32>, after: AfterMergeStep) ->
         after: Some(after),
         trouble: None,
         needs: None,
+        run: None,
     }
 }
 
