@@ -3,6 +3,7 @@ import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
+import { unzoomed } from "../ui/pixelRatio";
 import { AddressBox } from "./AddressBox";
 import type { Browsing, Popup as Popups } from "./browsing";
 import { Cards, WorkLogo } from "./Cards";
@@ -25,6 +26,8 @@ import "./PageTab.css";
 const AROUND = 18;
 const SCREEN_RADIUS = 14;
 const LEAVE_FULL_MS = 3_000;
+/** Windows keeps the first 5 pixels of a window that is not maximised for resizing it. */
+const LEAVE_FULL_EDGE = 13;
 const DEVICES: { device?: Device; icon: IconName; label: string; note?: string }[] = [
   { icon: "desktop", label: "Fit" },
   { device: "phone", icon: "phone", label: "Phone", note: "390 × 844" },
@@ -275,6 +278,7 @@ function LeaveFull(props: { pages: Pages }) {
   return (
     <div
       class="page-full"
+      style={{ "--edge": `${unzoomed(LEAVE_FULL_EDGE)}px` }}
       onPointerEnter={() => {
         clearTimeout(timer);
         passPages(true);

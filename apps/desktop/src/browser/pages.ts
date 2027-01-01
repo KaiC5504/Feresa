@@ -135,7 +135,7 @@ export function createPages(
   });
 
   /** The page the owner has fill the window, until another tab is in front. */
-  const [filling, setFilling] = createSignal<string>();
+  const [filling, setFilling] = createSignal(carry("filling", (): string | undefined => (isFull() ? filling() : undefined)));
   /** A phone's or tablet's page keeps its size, and one in a full screen of its own fills the window already. */
   const canFill = () => {
     const id = front();
@@ -143,7 +143,8 @@ export function createPages(
     return page !== undefined && !page.gone && !page.full_screen && made().get(page.id) === "open" && area()?.screen !== true;
   };
   const isFull = createMemo(() => filling() !== undefined && filling() === front() && canFill());
-  createEffect(on(front, () => setFilling(undefined), { defer: true }));
+  // The tab an update carried over can come to the front a moment after the start.
+  createEffect(on(front, (id) => id !== filling() && setFilling(undefined), { defer: true }));
 
   /** The page in front that can be shown, and where it goes: its tab's area, or in full screen all of the window. */
   const target = createMemo(

@@ -5,6 +5,7 @@ import type { Pages } from "./pages";
 import type { OpenPage } from "./pages/page";
 import type { Commands, Shell } from "./shell";
 import { HEARD, isWanted, METHODS, withoutCookies } from "./toolTalk";
+import { jpegOfShot, SHOT } from "./trueColours";
 
 /** Before the browser tells every message it kept once more. */
 const AGAIN = "console.again";
@@ -216,14 +217,15 @@ export class Tools {
 
   readonly commands: Commands = {
     browser_tools: ({ id, level }: { id: string; level: ToolLevel }) => this.listen(id, level),
-    browser_tool: ({ id, method, params }: { id: string; method: string; params: { mode?: string } }) => {
+    browser_tool: async ({ id, method, params }: { id: string; method: string; params: { mode?: string; quality?: number } }) => {
       if (!METHODS.has(method)) throw new Error(`${method} is not one of the tools.`);
       const { page, tools } = this.get(id) ?? { page: this.pages.get(id) };
       if (method === "Overlay.setInspectMode" && tools !== undefined) {
         tools.picks = params.mode !== "none";
         this.setMouse(id);
       }
-      return page.cdp.send(method, params);
+      if (method !== "Page.captureScreenshot") return page.cdp.send(method, params);
+      return { data: jpegOfShot(await page.cdp.send<{ data: string }>(method, { ...params, ...SHOT }), params.quality ?? 85) };
     },
     browser_screen: ({ id, screen }: { id: string; screen: Screen | null }) => {
       const found = this.get(id);

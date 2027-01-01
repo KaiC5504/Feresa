@@ -139,6 +139,8 @@ export class Updates {
       const own = this.shell.handle!;
       native.showInPlace(own, from.window);
       await Promise.race([this.drawn(window).catch(() => {}), sleep(DRAWN_WITHIN)]);
+      // To Chromium it still stands beyond every screen, and the web pages in it would take themselves for hidden.
+      if (window.isVisible() && !window.isMinimized()) window.showInactive();
       if (native.isDrawn(own, from.window) && !this.shell.noFocus && this.elsewhere === undefined) window.focus();
     }
     if (this.elsewhere !== undefined) {

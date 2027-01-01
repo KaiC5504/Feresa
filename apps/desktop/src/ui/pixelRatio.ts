@@ -22,5 +22,8 @@ export function zoomedTo(factor: number) {
   zoom = factor;
 }
 
+/** CSS pixels of the interface for a length that the window's own zoom leaves as it is. */
+export const unzoomed = (length: number) => length / zoom;
+
 /** Device pixels per CSS pixel without the window's own zoom: what the screen has, and a web page at 100 %. */
 export const screenRatio = () => window.devicePixelRatio / zoom;

@@ -22,8 +22,8 @@ export default async function check(says) {
 
 async function everywhere(app, isCovered, web, says) {
   app.isCovered = isCovered;
-  // Else the pictures have the colours of the monitor's own profile.
-  app.flags = ["--force-color-profile=srgb"];
+  // As on a monitor with colours far from sRGB, whatever this one is.
+  app.flags = ["--force-color-profile=color-spin-gamma24"];
   const main = await reachMain(app, 45_000);
   await begin(app);
   const page = await WebPage.open(app, web.at("shop"), "Shop");
@@ -32,7 +32,7 @@ async function everywhere(app, isCovered, web, says) {
   const took = [];
   const failed = [];
   const take = async (how, colour) => {
-    const { ms, wrong, size } = await picture(main, page.id, colour ?? COLOURS[took.length % COLOURS.length]);
+    const { ms, wrong, size } = await picture(main, page.id, colour ?? COLOURS[took.length % COLOURS.length], how === "for the chat");
     took.push(`${how} ${ms} ms`);
     // As wide as a phone lays out a page that was not made for one.
     if (how.includes("phone") && size?.[0] !== 980) failed.push(`${how}: the page is ${size}`);
@@ -55,6 +55,7 @@ async function everywhere(app, isCovered, web, says) {
     await inWindow("window.webContents.setBackgroundThrottling(false)");
   }
   await take("in front");
+  await take("for the chat");
   const size = async (label) => {
     await press(`document.querySelector('[aria-label="Screen size"]')`);
     await press(`[...document.querySelectorAll('[role^="menuitem"]')].find(({ textContent }) => textContent.startsWith("${label}"))`);
@@ -86,14 +87,18 @@ async function everywhere(app, isCovered, web, says) {
 const inFeresa = (main, script) => main((electron, script) => electron.BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(script), script);
 
 /** Of a page that has just become `colour`; white is that of a page without a background. */
-async function picture(main, id, colour) {
+async function picture(main, id, colour, isForChat) {
   const background = colour === WHITE ? "" : `rgb(${colour})`;
   const { ms, error, seen, size } = await inFeresa(main, `(async () => {
     const use = (task) => feresaShell.invoke("browser_use", { id: ${JSON.stringify(id)}, task });
     document.querySelector(".web-page").classList.add("is-live");
     await use({ tool: "script", script: "document.documentElement.style.background = '${background}'; 1" });
     const began = performance.now();
-    const { picture, error } = await use({ tool: "screenshot" }).catch((error) => ({ error: String(error) }));
+    const sent = async () => {
+      const { data } = await feresaShell.invoke("browser_tool", { id: ${JSON.stringify(id)}, method: "Page.captureScreenshot", params: { format: "jpeg", quality: 85 } });
+      return { picture: { data, width: innerWidth, height: innerHeight } };
+    };
+    const { picture, error } = await (${isForChat} ? sent() : use({ tool: "screenshot" })).catch((error) => ({ error: String(error) }));
     const ms = Math.round(performance.now() - began);
     if (error) return { ms, error };
     const image = new Image();
@@ -101,7 +106,7 @@ async function picture(main, id, colour) {
     await image.decode();
     const paint = new OffscreenCanvas(image.width, image.height).getContext("2d");
     paint.drawImage(image, 0, 0);
-    const stretched = Math.abs(image.width / image.height / (picture.width / picture.height) - 1);
+    const stretched = ${isForChat} ? 0 : Math.abs(image.width / image.height / (picture.width / picture.height) - 1);
     if (stretched > 0.02) return { ms, error: "a picture of " + [image.width, image.height] + " is said to be " + [picture.width, picture.height] };
     return { ms, size: [picture.width, picture.height], seen: [...paint.getImageData(image.width - 30, image.height - 30, 1, 1).data].slice(0, 3) };
   })()`);

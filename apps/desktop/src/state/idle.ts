@@ -27,8 +27,9 @@ export function quiet(moment: Moment): boolean {
   return moment.now - moment.lastInput >= (moment.focused ? IDLE_MS : AWAY_MS);
 }
 
-// The phone page's code counts too: the owner's hands are on the phone while it is up.
-const POPUPS = '[role="dialog"], [role="menu"], .popover:not(.file-find > *), .phone-code, .question-option[aria-checked="true"]';
+// The phone page's code counts too: the owner's hands are on the phone while it is up. The way out of a page that fills
+// the window is there all the time.
+const POPUPS = '[role="dialog"], [role="menu"], .popover:not(.file-find > *, .page-full > *), .phone-code, .question-option[aria-checked="true"]';
 // The message box keeps its draft, an address goes along with its page, xterm's input box only passes
 // keys on, and what is being found in a file or the tree is quickly typed again; the rest keep nothing
 // across a relaunch.

@@ -174,6 +174,18 @@ export default async function check(says) {
       await when("the pop-up's message", () => inPage(main, home, "heard.length === 1 && popup.closed === false"));
       const views = () => main((electron) => electron.BrowserWindow.getAllWindows()[0].contentView.children.filter((one) => one.children.length && one.getVisible()).map((one) => one.getBounds()));
       const [whole] = await when("the pop-up's view", async () => ((all) => all.length === 1 && all)(await views()));
+      const exit = page.getByRole("button", { name: "Exit full screen" });
+      await page.getByRole("button", { name: "Full screen", exact: true }).click();
+      await page.mouse.move(400, 400);
+      await when("the pop-up over all of the window", async () => (await views())[0].width > whole.width);
+      // Longer than the way out shows over a page that lets the pointer through.
+      await sleep(4_000);
+      const way = await exit.boundingBox();
+      is("the way out over a pop-up", way.y, 12);
+      const [under] = await views();
+      if (under.y < way.y + way.height) fail(`the pop-up lies over the way out: ${JSON.stringify([under, way])}`);
+      await exit.click();
+      await when("the pop-up back in its tab", async () => JSON.stringify((await views())[0]) === JSON.stringify(whole));
       await page.getByRole("button", { name: "Browser menu" }).click();
       const menu = await page.getByRole("menu", { name: "Browser menu" }).boundingBox();
       const apart = (a, b) => a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1 || a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1;
@@ -298,7 +310,6 @@ export default async function check(says) {
       await key(main, home, "Escape");
       await when("the end of full screen", async () => !(await state(home)).full_screen);
       const front = async () => (await page.locator(".web-page.is-front").boundingBox()).y;
-      const exit = page.getByRole("button", { name: "Exit full screen" });
       const leave = async () => {
         await page.mouse.move(400, 400);
         for (const comesBack of [true, false]) {
@@ -312,6 +323,11 @@ export default async function check(says) {
       await key(main, home, "F11");
       await when("a page over all of the window by F11", async () => (await front()) === 0);
       is("a site's own full screen", (await state(home)).full_screen, false);
+      is("a maximised window", await main((electron) => electron.BrowserWindow.getAllWindows()[0].isMaximized()), false);
+      const strip = (await page.locator(".page-full").boundingBox()).height;
+      const felt = (await hits(Array.from({ length: strip }, (_, y) => [720, y]))).filter((one) => one === 1).length;
+      if (felt === strip) fail("Windows keeps nothing of the top edge, so this proves nothing");
+      if (felt < 8) fail(`only ${felt} of the ${strip} pixels that bring back the way out feel the pointer`);
       await leave();
       await when("the page back in its tab", async () => (await front()) > 0);
       await page.getByRole("button", { name: "Full screen", exact: true }).click();

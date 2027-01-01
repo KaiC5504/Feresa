@@ -12,8 +12,9 @@ import { inPage, reachMain } from "../main-process.mjs";
 import { begin, same, WebPage } from "../pages.mjs";
 
 const VIEW = { width: 393, height: 700, scale: 3 };
+const COLOUR = [30, 160, 30];
 const HTML = `<!doctype html><title>Trial</title><meta name="viewport" content="width=device-width">
-<style>body{margin:0;font:16px sans-serif}input,button{display:block;margin:16px;width:200px;height:44px;font-size:18px}li{height:60px}</style>
+<style>body{margin:0;font:16px sans-serif;background:rgb(${COLOUR})}input,button{display:block;margin:16px;width:200px;height:44px;font-size:18px}li{height:60px}</style>
 <button id="press">Press me</button><input id="name" type="email"><div id="count">0</div><ul id="list"></ul>
 <script>
   window.clicks = [];
@@ -96,7 +97,7 @@ class Phone {
   }
 }
 
-/** Each in a program of its own: a page lets no list open once the window was in the tray. `phone-pages.asks` runs one alone. */
+/** Each in a program of its own: after the tray Chromium finds the window beyond every screen, and lets no list open there. `phone-pages.asks` runs one alone. */
 export const parts = {
   uses: (says) => check(says, [uses]),
   asks: (says) => check(says, [asks]),
@@ -113,6 +114,8 @@ async function check(says, parts) {
       const { spawn } = app;
       app.spawn = (env, args) => spawn.call(app, { ...env, FERESA_PHONE_NET: "local" }, args);
       app.isCovered = true;
+      // As on a monitor with colours far from sRGB, whatever this one is.
+      app.flags = ["--force-color-profile=color-spin-gamma24"];
       const main = await reachMain(app, 45_000);
       await begin(app);
       const page = await WebPage.open(app, `http://127.0.0.1:${port}/`, "Trial");
@@ -198,6 +201,13 @@ async function uses({ main, phone, page, thread, port, says }) {
 
     const data = Buffer.from(phone.pictures.at(-1).data, "base64");
     writeFileSync(join(target, `phone-page ${where}.jpg`), data);
+    const seen = await main((electron, data) => {
+      const image = electron.nativeImage.createFromBuffer(Buffer.from(data, "base64"));
+      const { width, height } = image.getSize();
+      const at = 4 * (Math.floor(height * 0.8) * width + width - 20);
+      return [...image.toBitmap().subarray(at, at + 3)].reverse();
+    }, phone.pictures.at(-1).data);
+    if (seen.some((part, i) => Math.abs(part - COLOUR[i]) > 12)) fail(`${where} the page shows ${seen}, not ${COLOUR}`);
     await phone.ask("look", {});
     await until(`the size to be back ${where}`, 5_000, async () => (await size()) === before).catch(async () => fail(`${where} the size was ${before} and is ${await size()}`));
     says(`${where}: a picture after ${first} ms, ${rate.toFixed(1)} a second, ${Math.round(data.length / 1024)} KB; tap, type and scroll land; the size is back`);
