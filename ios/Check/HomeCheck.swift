@@ -2,6 +2,12 @@ import XCTest
 
 /// Home and its places, a session and its bar, a chat written in and left with a swipe. Run by `scripts/mac.py sim --home`.
 final class HomeCheck: XCTestCase {
+    /// By the button: in a row with one text only, that text is no element of its own.
+    @MainActor
+    private func sessionRow(_ session: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", session)).firstMatch
+    }
+
     @MainActor
     func testThePlacesStayAsTheyWereLeft() throws {
         let app = XCUIApplication()
@@ -12,6 +18,8 @@ final class HomeCheck: XCTestCase {
         XCTAssert(app.staticTexts["1 failed, 1 finished, 3 working"].exists, "nothing says what else goes on")
         for name in ["Home", "Files", "Devices", "New session"] {
             let button = app.buttons[name].firstMatch
+            // The app still grows out of its icon when its words are there already.
+            for _ in 0..<40 where !button.isHittable || button.frame.width < 44 { usleep(250_000) }
             XCTAssert(button.isHittable, "\(name) is not there")
             XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 44, "\(name) is too small to touch")
         }
@@ -32,8 +40,7 @@ final class HomeCheck: XCTestCase {
                 withVelocity: 260, thenHoldForDuration: 0.4)
             XCTAssertEqual(title.frame, place, "the title moved")
         }
-        // A row with a bin holds one text, which then counts as the button itself.
-        let old = app.buttons["Old logs"].firstMatch
+        let old = sessionRow("Old logs", in: app)
         XCTAssertFalse(old.exists, "old sessions are not folded away")
         drag(from: 0.7, to: 0.5)
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Harbor, '")).firstMatch.tap()
@@ -650,7 +657,7 @@ final class HomeCheck: XCTestCase {
             for _ in 0..<4 where !row.exists || row.frame.maxY > low { app.swipeUp(velocity: .slow) }
             sleep(1)
         }
-        let maps = app.buttons["Offline maps"].firstMatch, logs = app.buttons["Old logs"].firstMatch
+        let maps = sessionRow("Offline maps", in: app), logs = sessionRow("Old logs", in: app)
         let remove = app.buttons["Delete session"].firstMatch
         XCTAssert(bin("Offline maps").waitForExistence(timeout: 20), "a session that is safe to remove has no bin")
         XCTAssertFalse(bin("Shorter readme").exists, "one that is not safe has a bin")

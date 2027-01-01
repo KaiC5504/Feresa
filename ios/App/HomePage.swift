@@ -45,6 +45,10 @@ struct HomePage: View {
         .sheet(item: Binding { canAsk ? model.removal : nil } set: { if $0 == nil, canAsk { model.removal = nil } }) {
             DeleteSheet(removal: $0)
         }
+        .onChange(of: canAsk) {
+            // By the time Home is back the question may not be true any more; an answer still is.
+            if !canAsk, case .ask = model.removal?.step { model.removal = nil }
+        }
         #if DEBUG
         .onAppear { if DemoScreen.asked == .bins { open = Set(quiet.map(\.id)) } }
         #endif

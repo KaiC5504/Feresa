@@ -18,9 +18,8 @@ struct Removal: Identifiable {
 extension Model {
     /// Takes the session off Home at once. It comes back with the reason when its device keeps it.
     func delete(_ session: HomeSession) async {
-        // iOS would otherwise pause the app halfway through.
-        let time = UIApplication.shared.beginBackgroundTask()
-        defer { UIApplication.shared.endBackgroundTask(time) }
+        let time = MoreTime()
+        defer { time.end() }
         withAnimation(.leave) { _ = deleting.insert(session.sessionId) }
         do {
             let note = try await deleted(session)
@@ -41,8 +40,9 @@ extension Model {
     private func deleted(_ session: HomeSession) async throws -> String? {
         #if DEBUG
         if demo != nil {
-            try? await Task.sleep(for: .seconds(1))
+            // At once, when the sheet that asked is still on its way out.
             if session.title == "Old logs" { throw PhoneError.Failed(message: "Something is still running in it.") }
+            try? await Task.sleep(for: .seconds(1))
             return nil
         }
         #endif
@@ -159,7 +159,8 @@ struct DeleteSheet: View {
             side {
                 Button("Keep") { dismiss() }.buttonStyle(WideButton())
                 Button("Delete session") {
-                    dismiss()
+                    // Not by `dismiss`, which could take a quick refusal away with it.
+                    model.removal = nil
                     Task { await model.delete(session) }
                 }
                 .buttonStyle(WideButton(white: true))
