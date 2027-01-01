@@ -167,7 +167,7 @@ final class HomeCheck: XCTestCase {
                     forDuration: 0.02, thenDragTo: command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: to)))
                 sleep(1)
             }
-            drag(from: 0.9, to: 0.1)
+            drag(from: 0.8, to: 0.2)
             XCTAssertLessThan(words.frame.minY, wordsAt - 100, "the command did not scroll in \(screen)")
             XCTAssertEqual(button.frame.minY, buttonAt, accuracy: 1, "the page scrolled along in \(screen)")
             drag(from: 0.1, to: 0.9)
