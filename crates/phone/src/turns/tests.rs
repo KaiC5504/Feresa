@@ -1,4 +1,6 @@
-use feresa_phone_protocol::{About, Ask, AskState, Compacting, PcCard, PcCardKind, StepKind};
+use feresa_phone_protocol::{
+    About, Ask, AskState, Compacting, PcCard, PcCardKind, PcCardState, StepKind,
+};
 
 use super::*;
 
@@ -267,6 +269,8 @@ fn what_the_owner_answers_or_must_see_stays() {
                     text: String::new(),
                     lines: Vec::new(),
                     note: String::new(),
+                    state: PcCardState::Open,
+                    proposal: None,
                 },
             },
         ),

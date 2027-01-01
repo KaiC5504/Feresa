@@ -247,7 +247,7 @@ const AREAS: &[Area] = &[
         tools: &["merge_when_passed", "propose_after_merge"],
         main: Main::Line(
             When::Always,
-            "A pull request of yours that you may merge: merge_when_passed right after the push, then end your turn. Never wait for its checks. What must run after every merge, such as a build: propose_after_merge.",
+            "A pull request of yours that you may merge: merge_when_passed right after the push, then end your turn. Never wait for its checks. What must run after every merge, such as a build or the install of an iPhone app: propose_after_merge.",
         ),
         agents: Agents::Nothing("the main agent pushes and merges"),
         guide: None,

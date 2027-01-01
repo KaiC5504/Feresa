@@ -1124,7 +1124,7 @@ describe("deleting a worktree session", () => {
       name === "session.delete_check" ? { id: "check-toast", after_merge: true } : request(name, params);
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
-    dialog.getByText(/What runs after a merge has not ended/);
+    dialog.getByText(/What follows a merge has not ended/);
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", agreed: "check-toast" }]);

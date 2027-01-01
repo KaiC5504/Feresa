@@ -368,22 +368,34 @@ pub(super) async fn files_wait(core: &Arc<Core>, phone: &str, count: u32) {
     let Some(phone) = to.phones.iter().find(|known| known.id == phone) else {
         return;
     };
+    let from = core.phones.sender(core);
+    let push = Push::files(count, phone.setup.sound, &from, &phone.key.0);
+    send_once(core, &to, phone, &push, "files").await;
+}
+
+/// Tells the owner on every phone that a project's app could not be installed yet.
+pub(crate) async fn app_waits(core: &Arc<Core>, project: &str, needs: &str) {
+    let to = core.phones.push_to().borrow().clone();
+    let from = core.phones.sender(core);
+    let told = to.phones.iter().map(async |phone| {
+        let push = Push::app_waits(project, needs, phone.setup.sound, &from, &phone.key.0);
+        send_once(core, &to, phone, &push, "an app that waits").await;
+    });
+    join_all(told).await;
+}
+
+/// One push that is not tried again, `of` something for the log.
+async fn send_once(core: &Arc<Core>, to: &PushTo, phone: &PushPhone, push: &Push, of: &str) {
     let token = phone.setup.device_token.as_ref();
     let (Some(key), Some(token)) = (&to.key, token.filter(|_| phone.setup.notify)) else {
         match core.phones.trouble(&phone.id) {
             Some(NotifyTrouble::SwitchedOff) => {}
-            trouble => tracing::warn!("a phone was not told of files: {trouble:?}"),
+            trouble => tracing::warn!("a phone was not told of {of}: {trouble:?}"),
         }
         return;
     };
-    let push = Push::files(
-        count,
-        phone.setup.sound,
-        &core.phones.sender(core),
-        &phone.key.0,
-    );
-    if let Err(err) = send(core, key, phone, token, &push).await {
-        tracing::warn!("a phone was not told of files: {err}");
+    if let Err(err) = send(core, key, phone, token, push).await {
+        tracing::warn!("a phone was not told of {of}: {err}");
     }
 }
 

@@ -1,4 +1,6 @@
-use feresa_protocol::{Approval, Completed, GithubKind, ItemId, KeptIssue, ProjectId, Question};
+use feresa_protocol::{
+    Approval, Completed, GithubKind, ItemId, KeptIssue, ProjectId, Question, ThreadId,
+};
 use serde_json::Value;
 
 use super::*;
@@ -54,6 +56,7 @@ fn place() -> Place {
         is_git: true,
         runs: SessionPlace::Here,
         drafts: Vec::new(),
+        suggestions: Vec::new(),
         issue_titles: Vec::new(),
         device: None,
     }
@@ -450,6 +453,7 @@ fn a_draft_issue_is_shown_as_it_stands_now() {
     assert_eq!(title, "Draft issue: Uploads vanish after a failure");
     assert_eq!(card.text, "They should be tried again.");
     assert_eq!(card.lines, ["bug"]);
+    assert_eq!(card.state, PcCardState::Open);
 
     let posted = IssueDraft {
         state: DraftState::Posted,
@@ -457,14 +461,124 @@ fn a_draft_issue_is_shown_as_it_stands_now() {
             kind: GithubKind::Issue,
             number: 131,
             title: String::new(),
-            url: String::new(),
+            url: "https://github.com/o/app/issues/131".into(),
             state: None,
             head: None,
         }),
+        ..draft.clone()
+    };
+    let (title, card) = shown(known(), vec![posted.clone()]);
+    assert_eq!(title, "#131 Posted: Uploads vanish after a failure");
+    assert_eq!(card.label, "#131 Posted");
+    assert_eq!(card.state, PcCardState::Done);
+    assert_eq!(card.lines, ["bug"]);
+
+    let mut kept_here = posted;
+    kept_here.posted.as_mut().unwrap().url.clear();
+    let (_, card) = shown(known(), vec![kept_here]);
+    assert_eq!(card.label, "#131 on your PC");
+
+    let discarded = IssueDraft {
+        state: DraftState::Discarded,
         ..draft
     };
-    assert_eq!(shown(known(), vec![posted]).1.note, "Posted as #131");
-    assert_eq!(shown(known(), Vec::new()).1.note, "This draft is gone");
+    for (drafts, label) in [
+        (vec![discarded], "Discarded"),
+        (Vec::new(), "This draft is gone"),
+    ] {
+        let (_, card) = shown(known(), drafts);
+        assert_eq!(card.label, label);
+        assert_eq!(card.state, PcCardState::Closed);
+        assert!(card.text.is_empty() && card.lines.is_empty());
+    }
+}
+
+#[test]
+fn a_command_after_a_merge_can_be_decided_while_it_is_open_and_here() {
+    let it = AfterMerge {
+        id: "a-k3x9qa".into(),
+        revision: 1,
+        thread_id: ThreadId("t".into()),
+        project_id: ProjectId("p".into()),
+        project: "Lighthouse".into(),
+        command: "pwsh new.ps1\u{202e}".into(),
+        why: "It has a new name.".into(),
+        before: Some("pwsh old.ps1".into()),
+        app_paths: None,
+        app_paths_before: None,
+        state: AfterMergeState::Open,
+    };
+    let shown = |it: &AfterMerge, runs| {
+        let body = ItemBody::AfterMergeCard {
+            suggestion_id: Some(it.id.clone()),
+            command: "what the chat said".into(),
+            status: StepStatus::Done,
+        };
+        let place = Place {
+            suggestions: vec![it.clone()],
+            runs,
+            ..place()
+        };
+        match rows(&[item("m", body)], &place).remove(0).body {
+            RowBody::Card { card } => card,
+            _ => panic!("it is a card"),
+        }
+    };
+    let card = shown(&it, SessionPlace::Here);
+    assert_eq!(card.title, "Run this after a merge in Lighthouse?");
+    let proposal = card.proposal.unwrap();
+    assert_eq!(proposal.id.as_deref(), Some("a-k3x9qa"));
+    assert_eq!(proposal.why, "It has a new name.");
+    assert_eq!(proposal.now.unwrap().command, "pwsh old.ps1");
+    assert_eq!(proposal.new.command, "pwsh new.ps1\u{fffd}");
+
+    let device = "Laptop".to_owned();
+    let card = shown(&it, SessionPlace::Moving { device });
+    assert_eq!(card.proposal.unwrap().id, None);
+    assert_eq!(card.note, "Approve or decline it on your PC");
+
+    for (state, now, note) in [
+        (
+            AfterMergeState::Approved,
+            PcCardState::Done,
+            "Runs after every merge",
+        ),
+        (AfterMergeState::Declined, PcCardState::Closed, "Declined"),
+        (
+            AfterMergeState::Replaced,
+            PcCardState::Closed,
+            "A newer card has the latest command",
+        ),
+    ] {
+        let card = shown(
+            &AfterMerge {
+                state,
+                ..it.clone()
+            },
+            SessionPlace::Here,
+        );
+        assert_eq!((card.state, card.note.as_str()), (now, note));
+        assert_eq!(card.proposal.unwrap().id, None);
+    }
+
+    let install = AfterMerge {
+        app_paths: Some(vec!["ios".into(), "crates/phone".into()]),
+        app_paths_before: Some(Vec::new()),
+        ..it
+    };
+    let card = shown(&install, SessionPlace::Here);
+    assert_eq!(
+        card.title,
+        "Install the iPhone app after a merge in Lighthouse?"
+    );
+    assert_eq!(
+        card.lines,
+        ["Installed only when ios or crates/phone changes"]
+    );
+    assert_eq!(
+        card.proposal.unwrap().now.unwrap().label,
+        "Runs now, after every merge, until you approve"
+    );
 }
 
 #[test]

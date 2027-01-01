@@ -1,6 +1,7 @@
 import { createEffect, createSignal, on, onCleanup, Show, untrack } from "solid-js";
 import { useConnection } from "../client/connection";
 import { PullMark } from "../drafts/icons";
+import type { AfterMergeStep } from "../protocol/AfterMergeStep";
 import type { Landing } from "../protocol/Landing";
 import type { SessionId } from "../protocol/SessionId";
 import { createAsk } from "../state/ask";
@@ -53,10 +54,14 @@ function titleOf({ pull, after }: Landing): string {
   return pull === undefined ? "Merged" : `#${pull} is merged`;
 }
 
-const beforeCount = ({ after }: Landing) => {
-  if (after === undefined) return "Waiting for the checks to start";
-  return after === "runs" ? "Running the command that follows" : "The command that follows runs soon";
+const stepWords: Record<AfterMergeStep, string> = {
+  due: "The command that follows runs soon",
+  runs: "Running the command that follows",
+  installs: "Installing the iPhone app",
+  away: "The app waits for the iPhone",
 };
+
+const beforeCount = ({ after }: Landing) => (after === undefined ? "Waiting for the checks to start" : stepWords[after]);
 
 function Bar(props: { landing: Landing; onEnd(landing: Landing): Promise<unknown> }) {
   const { busy, problem, run } = createAsk();
@@ -85,6 +90,12 @@ function Bar(props: { landing: Landing; onEnd(landing: Landing): Promise<unknown
             Can’t merge yet: {why()}
           </p>
         )}
+      </Show>
+      <Show when={props.landing.after === "away"}>
+        <div class="landing-away" role="status">
+          <Show when={props.landing.needs}>{(needs) => <p class="landing-needs">{needs()}</p>}</Show>
+          <p>Feresa tries again by itself.</p>
+        </div>
       </Show>
       <Show when={problem()}>
         {(text) => (

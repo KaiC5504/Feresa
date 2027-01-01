@@ -35,10 +35,65 @@ pub enum Step {
         /// How often GitHub would not merge it.
         refused: u8,
     },
-    /// It is merged, and the project's command has yet to run.
-    Merged { at_ms: i64 },
+    /// It is merged, and not all that follows has been done.
+    Merged {
+        at_ms: i64,
+        /// The project's command has ended, or there is none.
+        #[serde(default)]
+        ran: bool,
+        /// The project's iPhone app was tried, or needs no install.
+        #[serde(default)]
+        installed: bool,
+    },
     /// All of that is done, and the session has yet to be checked for the card.
     Ended,
+}
+
+/// What follows a merge. Neither holds the other one up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Job {
+    Command,
+    Install,
+}
+
+impl Step {
+    pub fn merged(at_ms: i64) -> Step {
+        Step::Merged {
+            at_ms,
+            ran: false,
+            installed: false,
+        }
+    }
+
+    /// Since when the job is due; `None` when it is not.
+    pub fn due(&self, job: Job) -> Option<i64> {
+        let Step::Merged {
+            at_ms,
+            ran,
+            installed,
+        } = *self
+        else {
+            return None;
+        };
+        let done = match job {
+            Job::Command => ran,
+            Job::Install => installed,
+        };
+        (!done).then_some(at_ms)
+    }
+
+    pub fn did(&mut self, job: Job) {
+        let Step::Merged { ran, installed, .. } = self else {
+            return;
+        };
+        match job {
+            Job::Command => *ran = true,
+            Job::Install => *installed = true,
+        }
+        if *ran && *installed {
+            *self = Step::Ended;
+        }
+    }
 }
 
 impl Kept {

@@ -3,24 +3,24 @@ use ts_rs::TS;
 
 use crate::{
     AfterMerge, AfterMergeDecideParams, AfterMergeParams, AfterMergeProposeParams, AgentKind,
-    AppAsked, AppPrograms, AppUseParams, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked,
-    BrowserForgetParams, BrowserHistoryParams, BrowserLookedParams, BrowserPictureParams,
-    BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams, BrowserVisitParams, Changes,
-    ChatPrograms, Completed, ContextReport, Decision, DefaultBranches, DeleteCheck,
-    DeviceCheckProjectParams, DeviceCheckUp, DeviceCheckUpParams, DeviceDefaultBranchParams,
-    DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams,
-    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
-    DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams, DeviceSendProjectParams,
-    DeviceSetRunsFolderParams, DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks,
-    DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams,
-    DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
-    FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
-    FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangeParams, GithubChangedIssue,
-    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams, GithubStatus,
-    GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
+    AppAsked, AppInstall, AppPrograms, AppUseParams, AtWork, Bookmark, BrowserAnswerParams,
+    BrowserAsked, BrowserForgetParams, BrowserHistoryParams, BrowserLookedParams,
+    BrowserPictureParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
+    BrowserVisitParams, Changes, ChatPrograms, Completed, ContextReport, Decision, DefaultBranches,
+    DeleteCheck, DeviceCheckProjectParams, DeviceCheckUp, DeviceCheckUpParams,
+    DeviceDefaultBranchParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams,
+    DeviceSendProjectParams, DeviceSetRunsFolderParams, DeviceStopFilesParams,
+    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
+    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
+    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubChangeIssueParams,
+    GithubChangeParams, GithubChangedIssue, GithubComment, GithubCommentParams, GithubCounts,
+    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
+    GithubProjectParams, GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams,
+    GithubStatus, GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
     GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Landing, LandingAnswer,
     LandingAskParams, LandingCancelParams, LandingChanged, Load, LocalFiles, LocalIssueChanged,
     LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams,
@@ -237,6 +237,10 @@ pub struct StartSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after_merge: Option<String>,
+    /// How the project's iPhone app is installed after one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_install: Option<AppInstall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -250,6 +254,10 @@ pub struct SetStartSettingsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after_merge: Option<String>,
+    /// With an empty command for nothing; without it that stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_install: Option<AppInstall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

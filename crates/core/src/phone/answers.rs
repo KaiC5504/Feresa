@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use feresa_phone_protocol::{Answer, Answered, AskState, Failure, Reply};
 use feresa_protocol::{
-    ApprovalAnswer, ApprovalAnswerParams, Decision, Empty, ErrorCode, Item, ItemBody, ItemId,
-    PlanAnswer, PlanAnswerParams, QuestionAnswer, QuestionAnswerParams, RpcError, ThreadEvent,
-    ThreadId,
+    AfterMergeDecide, AfterMergeDecideParams, AfterMergeState, ApprovalAnswer,
+    ApprovalAnswerParams, Decision, Empty, ErrorCode, Item, ItemBody, ItemId, PlanAnswer,
+    PlanAnswerParams, QuestionAnswer, QuestionAnswerParams, RpcError, ThreadEvent, ThreadId,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -18,6 +18,7 @@ use super::once::once;
 use super::{Client, Heard, rows, store};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
+use crate::landing::after;
 use crate::router::not_found;
 use crate::store::now_ms;
 use crate::threads::{Command, Wanted};
@@ -87,6 +88,12 @@ async fn decide(
     if !fits(answer, &item.body) {
         return failed(Failure::Other, "That cannot be answered this way.");
     }
+    if let Answer::Proposal { id, approve } = answer {
+        return match decide_proposal(core, &client, thread_id, id.clone(), *approve).await {
+            Ok(answered) => keep(core, key, answered).await,
+            Err(err) => refused(err),
+        };
+    }
     let state = state_of(&item);
     if state != AskState::Pending {
         // Decided before this came, unless it came once already and was passed on.
@@ -127,6 +134,37 @@ async fn decide(
         yours: passed_on && is_from(answer, &item.body),
     };
     keep(core, key, answered).await
+}
+
+/// The suggestion decides itself whether it is still open.
+async fn decide_proposal(
+    core: &Arc<Core>,
+    client: &Client,
+    thread_id: &ThreadId,
+    id: String,
+    approve: bool,
+) -> Result<Answered, RpcError> {
+    let session = core.chat(thread_id).await?.session_id;
+    let (_, _working) = core.work_in(&session).await?;
+    let params = AfterMergeDecideParams {
+        id: id.clone(),
+        approve,
+    };
+    let decided = core
+        .phones
+        .call::<AfterMergeDecide>(core, &client.conn, params);
+    let (it, yours) = match decided.await {
+        Ok(it) => (it, true),
+        Err(err) if err.code == ErrorCode::Conflict => (after::get(core, id).await?, false),
+        Err(err) => return Err(err),
+    };
+    let state = match it.state {
+        AfterMergeState::Open => AskState::Pending,
+        AfterMergeState::Approved => AskState::Allowed,
+        AfterMergeState::Declined => AskState::Denied,
+        AfterMergeState::Replaced => AskState::Expired,
+    };
+    Ok(Answered { state, yours })
 }
 
 /// The item as it stands; `client` hears of its changes from then on.
@@ -188,6 +226,7 @@ async fn pass_on(
             };
             phones.call::<PlanAnswer>(core, conn, params).await?
         }
+        Answer::Proposal { .. } => unreachable!("it goes to no agent"),
     };
     Ok(())
 }
@@ -231,6 +270,16 @@ fn state_of(item: &Item) -> AskState {
 }
 
 fn fits(answer: &Answer, body: &ItemBody) -> bool {
+    if let (
+        Answer::Proposal { id, .. },
+        ItemBody::AfterMergeCard {
+            suggestion_id: Some(shown),
+            ..
+        },
+    ) = (answer, body)
+    {
+        return id == shown;
+    }
     matches!(
         (answer, body),
         (
@@ -267,6 +316,7 @@ fn is_from(answer: &Answer, body: &ItemBody) -> bool {
             matches!(state, Decision::Allowed | Decision::AllowedForSession)
         }
         Answer::Plan { approve: false, .. } => state == Decision::Denied,
+        Answer::Proposal { .. } => false,
     }
 }
 

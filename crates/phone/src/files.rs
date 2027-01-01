@@ -428,15 +428,38 @@ impl State {
         }
     }
 
-    /// Where they are on the phone, still to be moved out of there with `hand_back`.
-    pub fn take_back_videos(&mut self, send_id: &str) -> Vec<NewFile> {
+    /// Their message goes from here, and the PC keeps nothing of them.
+    pub fn let_videos_go(&mut self, send_id: &str) -> Option<Kept> {
         let kept = &mut self.files.saved.kept;
-        let Some(at) = kept.iter().position(|kept| kept.id == send_id) else {
-            return Vec::new();
-        };
-        let infos = kept.remove(at).infos;
+        let at = kept.iter().position(|kept| kept.id == send_id)?;
+        let kept = kept.remove(at);
         self.call_off(send_id.to_owned());
         self.files_changed();
+        Some(kept)
+    }
+
+    /// The message's videos as a device gets them that has none of them yet.
+    pub fn videos_anew(&self, send_id: &str) -> Option<Kept> {
+        let mut kept = self.files.saved.kept.iter();
+        let kept = kept.find(|kept| kept.id == send_id)?;
+        let (id, infos) = (kept.id.clone(), kept.infos.clone());
+        Some(Kept {
+            chat: kept.chat.clone(),
+            ..Kept::new(id, false, infos, kept.at_ms)
+        })
+    }
+
+    pub fn take_over_videos(&mut self, videos: Kept) {
+        // Called off when the message left this device before, they would be dropped again.
+        self.files.saved.dropped.retain(|id| *id != videos.id);
+        self.files.saved.kept.push(videos);
+        self.files_changed();
+    }
+
+    /// Where they are on the phone, still to be moved out of there with `hand_back`.
+    pub fn take_back_videos(&mut self, send_id: &str) -> Vec<NewFile> {
+        let kept = self.let_videos_go(send_id);
+        let infos = kept.map(|kept| kept.infos).unwrap_or_default();
         let video = |info: FileInfo| NewFile {
             path: String::new(),
             name: info.name,
@@ -962,6 +985,18 @@ pub fn take_videos(
     kept.chat = Some(thread_id.to_owned());
     list(shared, kept, &videos)?;
     Ok(names)
+}
+
+/// With both folders' `Shared::disk` held.
+pub fn copy_videos(from: &Path, to: &Path, videos: &Kept) -> io::Result<()> {
+    fs::create_dir_all(folder_of(to, &videos.id))?;
+    for at in 0..videos.infos.len() {
+        fs::copy(
+            part_path(from, &videos.id, at),
+            part_path(to, &videos.id, at),
+        )?;
+    }
+    Ok(())
 }
 
 /// Gives the app the files of a message that was taken back; `videos` are those of

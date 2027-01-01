@@ -1,28 +1,33 @@
-//! The command a project runs after a merge. The owner sets or approves it; a chat can only
-//! suggest one. It runs once for all that was merged meanwhile, as only the newest build counts.
+//! What a project runs after a merge: its own command, and the install of its iPhone app, which
+//! `install` does. The owner sets or approves both; a chat can only suggest one. Each runs once for
+//! all that was merged meanwhile, as only the newest build counts.
 
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use feresa_protocol::{
     AfterMerge, AfterMergeDecideParams, AfterMergeProposeParams, AfterMergeState, AfterMergeStep,
-    Empty, Landing, NoticeKind, OnAfterMergeChanged, Project, ProjectId, RpcError, SessionId,
+    AppInstall, Empty, Landing, NoticeKind, OnAfterMergeChanged, Project, ProjectId, RpcError,
+    SessionId,
 };
+use rusqlite::Connection;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::{millis, show_now, shown_after, tell};
+use super::{install, millis, show_now, shown_after, tell};
 use crate::router::{bad_request, conflict, not_found, refuse};
 use crate::runs::Shell;
-use crate::store::landings::{self as store, Kept, Step};
+use crate::store::landings::{self as store, Job, Kept, Step};
 use crate::store::{now_ms, projects, threads};
 use crate::{Core, lock, start_settings};
 
 const LONGEST_COMMAND: usize = 2000;
 const LONGEST_WHY: usize = 300;
+const MOST_PATHS: usize = 50;
 /// How much of the output is kept in its file, and how much a chat is told.
 const KEPT_BYTES: usize = 1 << 20;
 const TOLD_CHARS: usize = 3000;
@@ -38,6 +43,8 @@ pub(crate) async fn propose(
             "Say in why, in one line of at most {LONGEST_WHY} characters, what the command does and why it is needed or changed."
         )));
     }
+    let app_paths = params.app_paths.map(|paths| checked_paths(&paths));
+    let app_paths = app_paths.transpose()?;
     let thread = core.chat(&params.thread_id).await?;
     let session = core.session(&thread.session_id).await?;
     let project = core.project(&session.project_id).await?;
@@ -47,13 +54,15 @@ pub(crate) async fn propose(
         ));
     }
     core.change(move |db, out| {
-        let before = start_settings::get(db, &project.id)?.after_merge;
-        if before.as_ref() == Some(&command) {
+        let (before, app_paths_before) = before(db, &project.id, app_paths.is_some())?;
+        if before.as_ref() == Some(&command) && app_paths_before == app_paths {
             return Err(refuse(conflict("That already runs after a merge here.")));
         }
-        for mut older in store::open_suggestions(db, &project.id)? {
+        let mut older = store::open_suggestions(db, &project.id)?;
+        older.retain(|older| older.app_paths.is_some() == app_paths.is_some());
+        for mut older in older {
             older.state = AfterMergeState::Replaced;
-            older.before = None;
+            (older.before, older.app_paths_before) = (None, None);
             store::save_suggestion(db, &mut older)?;
             out.broadcast::<OnAfterMergeChanged>(&older);
         }
@@ -66,12 +75,47 @@ pub(crate) async fn propose(
             command,
             why,
             before,
+            app_paths,
+            app_paths_before,
             state: AfterMergeState::Open,
         };
         store::save_suggestion(db, &mut made)?;
         Ok(made)
     })
     .await
+}
+
+/// What runs now in place of a suggestion, and the paths of an install.
+fn before(
+    db: &Connection,
+    project: &ProjectId,
+    installs: bool,
+) -> anyhow::Result<(Option<String>, Option<Vec<String>>)> {
+    let settings = start_settings::get(db, project)?;
+    Ok(match installs {
+        false => (settings.after_merge, None),
+        true => settings
+            .app_install
+            .map(|it| (it.command, it.paths))
+            .unzip(),
+    })
+}
+
+pub(crate) fn checked_paths(paths: &[String]) -> Result<Vec<String>, RpcError> {
+    if paths.len() > MOST_PATHS {
+        return Err(bad_request(format!(
+            "Name at most {MOST_PATHS} files and folders the app is built from."
+        )));
+    }
+    let mut named: Vec<String> = Vec::new();
+    for path in paths {
+        let path = path.trim();
+        let path = start_settings::inside(path.strip_prefix("./").unwrap_or(path))?;
+        if !named.contains(&path) {
+            named.push(path);
+        }
+    }
+    Ok(named)
 }
 
 /// `None` for an empty one.
@@ -94,7 +138,8 @@ pub(crate) async fn get(core: &Core, id: String) -> Result<AfterMerge, RpcError>
         let mut found = store::suggestion(db, &id)?.ok_or_else(|| refuse(gone()))?;
         // The owner may have changed it since.
         if found.state == AfterMergeState::Open {
-            found.before = start_settings::get(db, &found.project_id)?.after_merge;
+            (found.before, found.app_paths_before) =
+                before(db, &found.project_id, found.app_paths.is_some())?;
         }
         Ok(found)
     })
@@ -116,14 +161,18 @@ pub(crate) async fn decide(
         if it.state != AfterMergeState::Open {
             return Err(refuse(conflict("This card is closed.")));
         }
-        it.before = None;
+        (it.before, it.app_paths_before) = (None, None);
         it.state = match params.approve {
             true => AfterMergeState::Approved,
             false => AfterMergeState::Declined,
         };
         if params.approve {
             let mut settings = start_settings::get(&tx, &it.project_id)?;
-            settings.after_merge = Some(it.command.clone());
+            let command = it.command.clone();
+            match it.app_paths.clone() {
+                Some(paths) => settings.app_install = Some(AppInstall { command, paths }),
+                None => settings.after_merge = Some(command),
+            }
             start_settings::set(&tx, &it.project_id, &settings)?;
         }
         store::save_suggestion(&tx, &mut it)?;
@@ -134,33 +183,68 @@ pub(crate) async fn decide(
     .await
 }
 
-/// A project's command from when it is due.
+/// What runs for a project from when it is due.
 #[derive(Default)]
 pub(super) struct Running {
     /// The sessions it runs for, and their pull requests. None before it has started.
     of: Vec<(SessionId, Option<u32>)>,
     /// For the owner.
     stop: Option<oneshot::Sender<()>>,
+    /// The owner pressed Stop, which can come too late for `stop`.
+    pub(super) halted: bool,
 }
 
-/// The command that runs for the session.
+/// In the order the bar shows them.
+const JOBS: [Job; 2] = [Job::Command, Job::Install];
+
+/// What runs for the session.
 pub(super) fn runs_for(core: &Core, session: &SessionId) -> Option<Landing> {
     let running = lock(&core.landings.running);
-    let mut of = running.values().flat_map(|it| it.of.iter().rev());
-    let (_, pull) = of.find(|(of, _)| of == session)?;
-    Some(shown_after(session, *pull, AfterMergeStep::Runs))
+    JOBS.into_iter().find_map(|job| {
+        let its = running.iter().filter(|((_, its), _)| *its == job);
+        let mut of = its.flat_map(|(_, it)| it.of.iter().rev());
+        let (_, pull) = of.find(|(of, _)| of == session)?;
+        let step = match job {
+            Job::Command => AfterMergeStep::Runs,
+            Job::Install => AfterMergeStep::Installs,
+        };
+        Some(shown_after(session, *pull, step))
+    })
 }
 
-/// From the owner, in one of the sessions it runs for.
-pub(crate) fn stop(core: &Core, session: SessionId) -> Result<Empty, RpcError> {
-    let mut running = lock(&core.landings.running);
-    let is_its = |it: &&mut Running| it.of.iter().any(|(of, _)| *of == session);
-    let stop = running.values_mut().find(is_its).map(|it| it.stop.take());
-    match stop {
-        // A second press finds it stopping already.
-        Some(stop) => stop.map(|stop| stop.send(())),
-        None => return Err(conflict("What runs after the merge has ended already.")),
+/// Those something runs for, or whose app waits for the iPhone.
+pub(super) fn shown_sessions(core: &Core) -> Vec<SessionId> {
+    let mut sessions = install::waiting_sessions(core);
+    let running = lock(&core.landings.running);
+    let of = running.values().flat_map(|it| &it.of);
+    sessions.extend(of.map(|(session, _)| session.clone()));
+    sessions
+}
+
+/// From the owner, in one of the sessions it runs for: what the bar shows there.
+pub(crate) async fn stop(core: &Arc<Core>, session: SessionId) -> Result<Empty, RpcError> {
+    let stop = {
+        let mut running = lock(&core.landings.running);
+        JOBS.into_iter().find_map(|job| {
+            let its = running.iter_mut().filter(|((_, its), _)| *its == job);
+            let mut its = its.map(|(_, it)| it);
+            let its = its.find(|it| it.of.iter().any(|(of, _)| *of == session))?;
+            its.halted = true;
+            Some((job, its.stop.take()))
+        })
     };
+    let runs = stop.as_ref().map(|(job, _)| *job);
+    // A second press finds it stopping already.
+    if let Some((_, Some(stop))) = stop {
+        let _ = stop.send(());
+    }
+    if runs != Some(Job::Command) {
+        // An install that just ended may wait for the iPhone by now.
+        let gave_up = install::give_up(core, &session).await?;
+        if !gave_up && runs.is_none() {
+            return Err(conflict("What runs after the merge has ended already."));
+        }
+    }
     Ok(Empty {})
 }
 
@@ -172,74 +256,101 @@ enum Ended {
     Failed(String),
 }
 
-/// Starts each project's command that is due and does not run yet. What is `stuck` cannot be merged
-/// for now, so no command waits for it.
+/// Starts all that is due in each project and does not run yet. What is `stuck` cannot be merged
+/// for now, so nothing waits for it.
 pub(super) fn start_due(
     core: &Arc<Core>,
     all: &[Kept],
     stuck: &HashSet<i64>,
     commands: &mut JoinSet<()>,
 ) {
-    let mut due: Vec<(ProjectId, i64)> = Vec::new();
+    let mut due: Vec<(ProjectId, Job, i64)> = Vec::new();
+    let mut add = |project: &ProjectId, job, since_ms| {
+        if !due.iter().any(|(of, its, _)| of == project && *its == job) {
+            due.push((project.clone(), job, since_ms));
+        }
+    };
     for kept in all {
-        if let Step::Merged { at_ms } = kept.step
-            && !due.iter().any(|(project, _)| *project == kept.project)
-        {
-            due.push((kept.project.clone(), at_ms));
+        for job in JOBS {
+            if let Some(since_ms) = kept.step.due(job) {
+                add(&kept.project, job, since_ms);
+            }
         }
     }
-    for (project, since_ms) in due {
+    for project in install::to_try(core) {
+        add(&project, Job::Install, 0);
+    }
+    for (project, job, since_ms) in due {
         let comes = |it: &Kept| it.waits() && !stuck.contains(&it.id);
         let more_to_come = all.iter().any(|it| comes(it) && it.project == project);
-        if more_to_come && now_ms() - since_ms < millis(core.config.landing.gather) {
+        let left = since_ms + millis(core.config.landing.gather) - now_ms();
+        if more_to_come && left > 0 {
+            if job == Job::Install {
+                let left = Duration::from_millis(left.unsigned_abs());
+                install::not_before(core, &project, left);
+            }
             continue;
         }
-        match lock(&core.landings.running).entry(project.clone()) {
+        match lock(&core.landings.running).entry((project.clone(), job)) {
             Entry::Occupied(_) => continue,
             Entry::Vacant(free) => free.insert(Running::default()),
         };
-        let is_due = |it: &Kept| matches!(it.step, Step::Merged { .. });
-        let its = |it: &&Kept| is_due(it) && it.project == project;
+        let its = |it: &&Kept| it.step.due(job).is_some() && it.project == project;
         let ids: Vec<i64> = all.iter().filter(its).map(|it| it.id).collect();
         let runs = Runs {
             core: core.clone(),
             project,
+            job,
         };
         commands.spawn(async move {
-            if let Err(err) = runs.it(ids).await {
+            let ended = match job {
+                Job::Command => runs.command(ids).await,
+                Job::Install => install::run(&runs, ids).await,
+            };
+            if let Err(err) = ended {
                 tracing::error!("what follows a merge failed: {err:#}");
+                if runs.job == Job::Install {
+                    let pause = runs.core.config.landing.install_again;
+                    install::not_before(&runs.core, &runs.project, pause);
+                }
             }
         });
     }
 }
 
-/// A project's command while it runs.
-struct Runs {
-    core: Arc<Core>,
-    project: ProjectId,
+/// One of a project's jobs while it runs.
+pub(super) struct Runs {
+    pub(super) core: Arc<Core>,
+    pub(super) project: ProjectId,
+    job: Job,
 }
 
 impl Drop for Runs {
     fn drop(&mut self) {
-        lock(&self.core.landings.running).remove(&self.project);
+        lock(&self.core.landings.running).remove(&(self.project.clone(), self.job));
         // What was merged meanwhile is next.
         self.core.landings.changed.notify_one();
     }
 }
 
 impl Runs {
-    /// Runs it for all of `merged`, which stay kept until it has ended: a core that stops before
-    /// leaves them to the next one.
-    async fn it(&self, mut ids: Vec<i64>) -> anyhow::Result<()> {
+    /// Of `ids` what the job is still due for: the run before may have ended only now, and been
+    /// for these.
+    pub(super) fn still_due(job: Job, db: &Connection, ids: &[i64]) -> anyhow::Result<Vec<Kept>> {
+        let mut merged = store::list(db)?;
+        merged.retain(|kept| ids.contains(&kept.id) && kept.step.due(job).is_some());
+        Ok(merged)
+    }
+
+    /// Runs the project's command for all of `ids`, which stay kept until it has ended: a core
+    /// that stops before leaves them to the next one.
+    async fn command(&self, ids: Vec<i64>) -> anyhow::Result<()> {
         let core = &self.core;
         let id = self.project.clone();
         let read = core.store.call(move |db| {
             let command = start_settings::get(db, &id)?.after_merge;
             let found = projects::get(db, &id)?.zip(command);
-            // The run before may have ended only now, and been for these.
-            let mut merged = store::list(db)?;
-            merged.retain(|kept| ids.contains(&kept.id));
-            Ok((found, merged))
+            Ok((found, Runs::still_due(Job::Command, db, &ids)?))
         });
         let (found, merged) = read.await?;
         if merged.is_empty() {
@@ -255,48 +366,57 @@ impl Runs {
             Some(Ended::Done(took)) => {
                 let text = format!("What runs after a merge is done ({took})");
                 if let Some(newest) = merged.last() {
-                    let say = core.threads.say(core, &newest.chat, NoticeKind::Info, text);
-                    say.await;
+                    self.say_to_each(std::slice::from_ref(newest), &text).await;
                 }
             }
             Some(Ended::Stopped) => {
-                for (at, kept) in merged.iter().enumerate() {
-                    if merged[at + 1..].iter().any(|it| it.session == kept.session) {
-                        continue;
-                    }
-                    let text = "You stopped what runs after a merge before it had ended";
-                    let say = core
-                        .threads
-                        .say(core, &kept.chat, NoticeKind::Info, text.into());
-                    say.await;
-                }
+                let text = "You stopped what runs after a merge before it had ended";
+                self.say_to_each(&merged, text).await;
             }
             Some(Ended::Failed(why)) => told = self.tell_one(&merged, &why).await,
         }
-        ids = merged.iter().map(|kept| kept.id).collect();
-        let next = core.store.call(move |db| {
+        self.did(&merged, told).await?;
+        self.shows(Vec::new(), None, &merged).await;
+        Ok(())
+    }
+
+    /// The job is over for `merged`. A session that was `told` of a failure is done with all of it
+    /// once it finishes again.
+    pub(super) async fn did(&self, merged: &[Kept], told: Option<SessionId>) -> anyhow::Result<()> {
+        let ids: Vec<i64> = merged.iter().map(|kept| kept.id).collect();
+        let job = self.job;
+        let next = self.core.store.call(move |db| {
             let mut ended = store::list(db)?;
             ended.retain(|kept| ids.contains(&kept.id));
             for mut kept in ended {
-                // The one that looks into the failure finishes again after that.
-                if told.as_ref() == Some(&kept.session) {
+                kept.step.did(job);
+                if told.as_ref() == Some(&kept.session) && kept.step == Step::Ended {
                     store::remove(db, kept.id)?;
                 } else {
-                    kept.step = Step::Ended;
                     store::set(db, &kept)?;
                 }
             }
             Ok(())
         });
-        next.await?;
-        self.shows(Vec::new(), None, &merged).await;
-        Ok(())
+        next.await
+    }
+
+    /// A line in the newest chat of each session.
+    pub(super) async fn say_to_each(&self, merged: &[Kept], text: &str) {
+        for (at, kept) in merged.iter().enumerate() {
+            if merged[at + 1..].iter().any(|it| it.session == kept.session) {
+                continue;
+            }
+            let threads = &self.core.threads;
+            let say = threads.say(&self.core, &kept.chat, NoticeKind::Info, text.to_owned());
+            say.await;
+        }
     }
 
     /// The chat merged last that can still be told. When all of them are gone, the project's
     /// newest chat shows it and its Claude is left alone.
     /// Answers the session that was told.
-    async fn tell_one(&self, merged: &[Kept], why: &str) -> Option<SessionId> {
+    pub(super) async fn tell_one(&self, merged: &[Kept], why: &str) -> Option<SessionId> {
         for kept in merged.iter().rev() {
             match tell(&self.core, kept, why).await {
                 Ok(()) => return Some(kept.session.clone()),
@@ -319,20 +439,42 @@ impl Runs {
 
     /// Runs it while the sessions of `merged` show that it does.
     async fn seen(&self, merged: &[Kept], project: &Project, command: &str) -> Ended {
-        let (stop, stopped) = oneshot::channel();
+        let (stop, mut stopped) = oneshot::channel();
         let of = merged.iter().map(|kept| (kept.session.clone(), kept.pull));
         self.shows(of.collect(), Some(stop), merged).await;
-        self.run(project, command, stopped).await
+        let started = Instant::now();
+        let limit = self.core.config.landing.command;
+        let folder = Path::new(&project.path);
+        let ran = self.run(folder, command, limit, &mut stopped).await;
+        match ran.end {
+            End::Stopped => Ended::Stopped,
+            End::Code(0) => {
+                let took = started.elapsed().as_secs();
+                Ended::Done(match took / 60 {
+                    0 => format!("{took}s"),
+                    minutes => format!("{minutes}m {}s", took % 60),
+                })
+            }
+            _ => Ended::Failed(ran.failed("runs after a merge", project, command)),
+        }
     }
 
-    async fn shows(
+    /// Whether the owner pressed Stop since the job began.
+    pub(super) fn is_halted(&self) -> bool {
+        let running = lock(&self.core.landings.running);
+        let its = running.get(&(self.project.clone(), self.job));
+        its.is_some_and(|it| it.halted)
+    }
+
+    pub(super) async fn shows(
         &self,
         of: Vec<(SessionId, Option<u32>)>,
         stop: Option<oneshot::Sender<()>>,
         merged: &[Kept],
     ) {
-        if let Some(it) = lock(&self.core.landings.running).get_mut(&self.project) {
-            *it = Running { of, stop };
+        let key = (self.project.clone(), self.job);
+        if let Some(it) = lock(&self.core.landings.running).get_mut(&key) {
+            (it.of, it.stop) = (of, stop);
         }
         for kept in merged {
             if let Err(err) = show_now(&self.core, &kept.session).await {
@@ -341,29 +483,35 @@ impl Runs {
         }
     }
 
-    async fn run(&self, project: &Project, command: &str, stopped: oneshot::Receiver<()>) -> Ended {
-        let started = Instant::now();
+    /// Runs the job's command in `folder`, and keeps what it printed.
+    pub(super) async fn run(
+        &self,
+        folder: &Path,
+        command: &str,
+        limit: Duration,
+        stopped: &mut oneshot::Receiver<()>,
+    ) -> Ran {
         let mut printed = Vec::new();
-        let limit = self.core.config.landing.command;
-        let (ended, stopped) = {
-            let run = tokio::time::timeout(limit, execute(project, command, &mut printed));
+        let end = {
+            let run = tokio::time::timeout(limit, execute(folder, command, &mut printed));
             tokio::select! {
-                ended = run => (ended, false),
-                Ok(()) = stopped => (Ok(Ok(0)), true),
+                ended = run => match ended {
+                    Ok(Ok(code)) => End::Code(code),
+                    Ok(Err(err)) => End::Failed(format!("did not run: {err:#}")),
+                    Err(_) => End::Failed(format!(
+                        "was stopped, as it ran for {} minutes",
+                        limit.as_secs() / 60
+                    )),
+                },
+                Ok(()) = stopped => End::Stopped,
             }
         };
         let log = self.core.config.data_dir.join("after-merge");
-        let log = log.join(format!("{}.log", project.id.0));
+        let log = log.join(match self.job {
+            Job::Command => format!("{}.log", self.project.0),
+            Job::Install => format!("{}-app.log", self.project.0),
+        });
         let text = String::from_utf8_lossy(&printed).into_owned();
-        let how = match ended {
-            Ok(Ok(0)) => None,
-            Ok(Ok(code)) => Some(format!("ended with exit code {code}")),
-            Ok(Err(err)) => Some(format!("did not run: {err:#}")),
-            Err(_) => Some(format!(
-                "was stopped, as it ran for {} minutes",
-                limit.as_secs() / 60
-            )),
-        };
         let wrote = {
             let (log, text) = (log.clone(), text.clone());
             tokio::task::spawn_blocking(move || write(&log, &text)).await
@@ -371,27 +519,43 @@ impl Runs {
         if let Ok(Err(err)) = wrote {
             tracing::warn!("cannot write {}: {err}", log.display());
         }
-        if stopped {
-            return Ended::Stopped;
-        }
-        let Some(how) = how else {
-            let took = started.elapsed().as_secs();
-            return Ended::Done(match took / 60 {
-                0 => format!("{took}s"),
-                minutes => format!("{minutes}m {}s", took % 60),
-            });
-        };
-        Ended::Failed(format!(
-            "the command that runs after a merge in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner. The session is not shown as safe to remove before you call finish_session again.",
-            project.name,
-            log.display(),
-            tail(&text)
-        ))
+        Ran { end, text, log }
     }
 }
 
-async fn execute(project: &Project, command: &str, printed: &mut Vec<u8>) -> anyhow::Result<i32> {
-    let mut shell = Shell::start(command, Path::new(&project.path), &std::env::temp_dir()).await?;
+pub(super) enum End {
+    Code(i32),
+    Stopped,
+    /// How it ended otherwise.
+    Failed(String),
+}
+
+pub(super) struct Ran {
+    pub(super) end: End,
+    /// What it printed, or the end of that.
+    pub(super) text: String,
+    log: PathBuf,
+}
+
+impl Ran {
+    /// What the chat is told of a command that does `what`.
+    pub(super) fn failed(&self, what: &str, project: &Project, command: &str) -> String {
+        let how = match &self.end {
+            End::Code(code) => format!("ended with exit code {code}"),
+            End::Stopped => "was stopped".into(),
+            End::Failed(how) => how.clone(),
+        };
+        format!(
+            "the command that {what} in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner. The session is not shown as safe to remove before you call finish_session again.",
+            project.name,
+            self.log.display(),
+            tail(&self.text)
+        )
+    }
+}
+
+async fn execute(folder: &Path, command: &str, printed: &mut Vec<u8>) -> anyhow::Result<i32> {
+    let mut shell = Shell::start(command, folder, &std::env::temp_dir()).await?;
     while let Some((_, bytes)) = shell.next().await {
         printed.extend(bytes);
         if printed.len() > 2 * KEPT_BYTES {

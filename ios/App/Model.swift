@@ -333,13 +333,17 @@ import UserNotifications
         var at = 0
     }
 
-    /// A second press while the first is on its way gets what the first comes to.
     @discardableResult
     func answer(_ ask: Ask, _ answer: Answer) async -> Outcome {
-        let item = ask.itemId
+        await self.answer(ask.itemId, in: ask.threadId, answer)
+    }
+
+    /// A second press while the first is on its way gets what the first comes to.
+    @discardableResult
+    func answer(_ item: String, in thread: String, _ answer: Answer) async -> Outcome {
         guard let phone, paired else { return .refused(trouble ?? PhoneError.NotPaired.description) }
         if let first = going[item] { return await first.value }
-        let sending = Task { await send(phone, ask.threadId, item, answer) }
+        let sending = Task { await send(phone, thread, item, answer) }
         going[item] = sending
         return await sending.value
     }

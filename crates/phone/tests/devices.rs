@@ -5,8 +5,8 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{OnAnswer, Pc, TestPhone, reply, session, soon, until};
-use feresa_phone::{LinkState, PhoneError, SessionPicks, new_key};
+use common::{Off, OnAnswer, Pc, TestPhone, reply, session, soon, until};
+use feresa_phone::{LinkState, NewFile, NewPicture, NewVideos, PhoneError, SessionPicks, new_key};
 use feresa_phone_protocol::{Event, Group, HomeSession, NotifyTrouble, Request, RowBody};
 use tempfile::tempdir;
 
@@ -328,7 +328,7 @@ fn arrive(laptop: &Pc) {
 
 /// A phone that was away as the PC's session went to the laptop and the PC was shut down. It
 /// holds the PC's last word from before that.
-async fn away_for_a_move(dir: &Path, key: &[u8]) -> (TestPhone, String, Pc) {
+async fn away_for_a_move(dir: &Path, key: &[u8]) -> (TestPhone, Off, String, Pc) {
     let (phone, pc, laptop) = with_both(dir, key).await;
     pc.tell(Event::Home {
         changed: vec![moved(Group::Working, None, 0)],
@@ -343,15 +343,15 @@ async fn away_for_a_move(dir: &Path, key: &[u8]) -> (TestPhone, String, Pc) {
     phone.close_chat(HERE.into());
     drop(phone);
     let pc_id = pc.endpoint.id().to_string();
-    pc.off().await;
+    let off = pc.off().await;
     arrive(&laptop);
-    (TestPhone::new(dir, key), pc_id, laptop)
+    (TestPhone::new(dir, key), off, pc_id, laptop)
 }
 
 #[tokio::test]
 async fn a_session_that_moved_while_the_phone_was_away_is_on_its_new_device() {
     let (dir, key) = (tempdir().unwrap(), new_key());
-    let (phone, pc_id, laptop) = away_for_a_move(dir.path(), &key).await;
+    let (phone, _off, pc_id, laptop) = away_for_a_move(dir.path(), &key).await;
     let laptop_id = laptop.endpoint.id().to_string();
     assert_eq!(phone.home().on["one"], pc_id, "nobody has told yet");
 
@@ -378,7 +378,7 @@ async fn a_session_that_moved_while_the_phone_was_away_is_on_its_new_device() {
 #[tokio::test]
 async fn a_notification_tells_of_a_move_before_home_does() {
     let (dir, key) = (tempdir().unwrap(), new_key());
-    let (phone, _, laptop) = away_for_a_move(dir.path(), &key).await;
+    let (phone, _off, _, laptop) = away_for_a_move(dir.path(), &key).await;
     assert_eq!(phone.device_of(HERE.into()).unwrap().name, "Desk");
     phone.sleep_for(Duration::from_secs(1));
     phone.is_on(HERE.into(), laptop.endpoint.id().to_string(), None);
@@ -454,4 +454,160 @@ async fn a_session_that_moved_shows_only_until_its_new_device_has_told() {
     soon(phone.connect()).await;
     until("the PC told its Home", || phone.devices()[0].current).await;
     assert_eq!(sessions(&phone), ["two", "one"], "where it went is unknown");
+}
+
+/// Keeps a message for the chat while its device is out of reach.
+async fn keep(phone: &TestPhone, text: &str, pictures: Vec<NewPicture>) {
+    let sent = phone.send(HERE.into(), text.into(), pictures, None, 0);
+    soon(sent).await.unwrap_err();
+}
+
+fn sends(pc: &Pc) -> usize {
+    pc.count(|r| matches!(r, Request::Send { .. }))
+}
+
+/// What waits, with the device it waits for.
+fn waiting(phone: &TestPhone) -> Vec<(String, String)> {
+    let waiting = phone.home().waiting.into_iter();
+    waiting.map(|it| (it.text, it.device)).collect()
+}
+
+#[tokio::test]
+async fn messages_for_a_device_their_session_has_left_go_to_its_new_one() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, off, pc_id, laptop) = away_for_a_move(dir.path(), &key).await;
+    let picture = NewPicture {
+        media_type: "image/png".into(),
+        data: vec![7; 300_000],
+    };
+    keep(&phone, "first", vec![picture.clone()]).await;
+    keep(&phone, "second", Vec::new()).await;
+    keep(&phone, "third", Vec::new()).await;
+    let for_the_pc = |text: &str| (text.to_owned(), pc_id.clone());
+    let all = ["first", "second", "third"].map(for_the_pc);
+    assert_eq!(waiting(&phone), all);
+    drop(phone);
+
+    let phone = TestPhone::new(dir.path(), &key);
+    soon(phone.connect()).await;
+    until("the laptop has them", || sent_to(&laptop).len() == 3).await;
+    assert_eq!(sent_to(&laptop), ["first", "second", "third"]);
+    assert_eq!(laptop.said().messages[0].2, [picture.data]);
+    until("none waits", || waiting(&phone).is_empty()).await;
+
+    let pc = off.on().await;
+    soon(phone.connect()).await;
+    until("the PC is back", || phone.devices()[0].current).await;
+    assert_eq!((sends(&pc), sends(&laptop)), (0, 3));
+}
+
+#[tokio::test]
+async fn a_message_the_old_device_may_have_goes_to_that_one_alone() {
+    let dir = tempdir().unwrap();
+    let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
+    let pc_id = pc.endpoint.id().to_string();
+    pc.said().on_send = OnAnswer::Nothing;
+    keep(&phone, "maybe", Vec::new()).await;
+    until("the PC was sent it", || sends(&pc) == 1).await;
+    keep(&phone, "after", Vec::new()).await;
+    let off = pc.off().await;
+    arrive(&laptop);
+    laptop.tell(Event::Home {
+        changed: vec![moved(Group::Working, None, 1)],
+        removed: Vec::new(),
+    });
+    until("the laptop has the other", || sent_to(&laptop) == ["after"]).await;
+    assert_eq!(waiting(&phone), [("maybe".to_owned(), pc_id)]);
+
+    let pc = off.on().await;
+    pc.said().on_send = OnAnswer::Confirm;
+    soon(phone.connect()).await;
+    until("the PC has it", || sent_to(&pc) == ["maybe"]).await;
+    until("none waits", || waiting(&phone).is_empty()).await;
+    assert_eq!(sent_to(&laptop), ["after"]);
+}
+
+#[tokio::test]
+async fn a_message_waits_for_the_device_the_old_one_names() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, pc, laptop) = with_both(dir.path(), &key).await;
+    drop(phone);
+    pc.said().home = vec![moved(Group::Quiet, Some("Laptop"), 1)];
+    arrive(&laptop);
+    let laptop_id = laptop.endpoint.id().to_string();
+    let off = laptop.off().await;
+
+    let phone = TestPhone::new(dir.path(), &key);
+    keep(&phone, "go on", Vec::new()).await;
+    soon(phone.connect()).await;
+    let there = [("go on".to_owned(), laptop_id)];
+    until("it waits for the laptop", || waiting(&phone) == there).await;
+    let back = phone.take_back(phone.home().waiting[0].send_id.clone());
+    assert_eq!(back.unwrap().text, "go on");
+    assert!(waiting(&phone).is_empty());
+
+    drop(phone);
+    let phone = TestPhone::new(dir.path(), &key);
+    keep(&phone, "changed", Vec::new()).await;
+    let laptop = off.on().await;
+    soon(phone.connect()).await;
+    until("the laptop has it", || sent_to(&laptop) == ["changed"]).await;
+    assert_eq!(sends(&pc), 0);
+}
+
+#[tokio::test]
+async fn the_videos_of_a_message_go_along_to_its_new_device() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, _off, _, laptop) = away_for_a_move(dir.path(), &key).await;
+    let path = dir.path().join("clip");
+    std::fs::write(&path, "moving pictures").unwrap();
+    let send_id = "0193a7f0-aaaa-7bbb-8ccc-0123456789ab";
+    let videos = NewVideos {
+        send_id: send_id.into(),
+        again: Vec::new(),
+        files: vec![NewFile {
+            path: path.to_str().unwrap().into(),
+            name: "clip.mov".into(),
+            modified_ms: None,
+        }],
+    };
+    let sent = phone.send(HERE.into(), "look".into(), Vec::new(), Some(videos), 0);
+    soon(sent).await.unwrap_err();
+    soon(phone.connect()).await;
+    let brought = |r: &Request| matches!(r, Request::BringVideos { .. });
+    until("the laptop is offered them", || laptop.count(brought) == 1).await;
+    // This laptop is too old to take any, so the message comes to rest there.
+    until("it is refused", || {
+        let waiting = phone.home().waiting;
+        waiting.first().is_some_and(|it| it.refused.is_some())
+    })
+    .await;
+    drop(phone);
+    let phone = TestPhone::new(dir.path(), &key);
+    let back = phone.take_back(send_id.into()).unwrap();
+    assert_eq!(back.videos[0].name, "clip.mov");
+    let video = std::fs::read_to_string(&back.videos[0].path).unwrap();
+    std::fs::remove_file(&back.videos[0].path).unwrap();
+    assert_eq!(video, "moving pictures");
+}
+
+#[tokio::test]
+async fn a_message_kept_at_both_as_the_app_ended_goes_once() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, _off, _, laptop) = away_for_a_move(dir.path(), &key).await;
+    keep(&phone, "once", Vec::new()).await;
+    drop(phone);
+    let kept = std::fs::read_to_string(dir.path().join("messages.json")).unwrap();
+    let mut kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    kept[0]["handed_over"] = 1.into();
+    let others = std::fs::read_dir(dir.path().join("devices")).unwrap();
+    let there = others.flatten().next().unwrap().path();
+    std::fs::write(there.join("messages.json"), kept.to_string()).unwrap();
+
+    let phone = TestPhone::new(dir.path(), &key);
+    let laptop_id = laptop.endpoint.id().to_string();
+    assert_eq!(waiting(&phone), [("once".to_owned(), laptop_id)]);
+    soon(phone.connect()).await;
+    until("none waits", || waiting(&phone).is_empty()).await;
+    assert_eq!((sent_to(&laptop), sends(&laptop)), (vec!["once".into()], 1));
 }

@@ -116,7 +116,7 @@ struct PermissionButtons: View {
 }
 
 /// Two buttons in a row, the second one wider.
-private struct Uneven: Layout {
+struct Uneven: Layout {
     private let gap: CGFloat = 10
     private let share: CGFloat = 1 / 2.6
 
@@ -141,8 +141,12 @@ private struct Uneven: Layout {
 
 /// Why an answer is not there; nothing when none is missing.
 struct UnsentLine: View {
-    let ask: Ask
+    let item: String
+    let thread: String
     @Environment(Model.self) private var model
+
+    init(item: String, thread: String) { (self.item, self.thread) = (item, thread) }
+    init(ask: Ask) { self.init(item: ask.itemId, thread: ask.threadId) }
 
     var body: some View {
         if let words {
@@ -154,9 +158,9 @@ struct UnsentLine: View {
     }
 
     private var words: String? {
-        let pc = model.pc(of: ask.threadId)
-        if model.unsent.contains(ask.itemId) { return "Your answer has not reached \(pc). It goes again by itself." }
-        return model.refusals[ask.itemId].map { "\(pc.leading) did not take your answer. \($0)" }
+        let pc = model.pc(of: thread)
+        if model.unsent.contains(item) { return "Your answer has not reached \(pc). It goes again by itself." }
+        return model.refusals[item].map { "\(pc.leading) did not take your answer. \($0)" }
     }
 }
 

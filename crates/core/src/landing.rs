@@ -3,6 +3,7 @@
 //! database, so a restart carries on.
 
 pub(crate) mod after;
+pub(crate) mod install;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -17,12 +18,13 @@ use feresa_protocol::{
 use rusqlite::Connection;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::events::Outbox;
 use crate::github::{self, PullNow};
 use crate::router::{bad_request, conflict, github_unavailable, internal, refuse as said};
 use crate::session_work::not_here;
-use crate::store::landings::{self as store, Kept, Step};
+use crate::store::landings::{self as store, Job, Kept, Step};
 use crate::store::{now_ms, sessions, threads, work_through as by_itself};
 use crate::{Core, finish, git, lock, start_settings, trips, work_through};
 
@@ -43,6 +45,10 @@ pub struct LandingTimes {
     pub gather: Duration,
     /// How long that command may take.
     pub command: Duration,
+    /// How long installing the iPhone app may take, a wait for another build on the Mac included.
+    pub install: Duration,
+    /// The pause before the app is tried again on an iPhone that was not there.
+    pub install_again: Duration,
 }
 
 impl Default for LandingTimes {
@@ -54,6 +60,8 @@ impl Default for LandingTimes {
             old_failures: Duration::from_secs(45),
             gather: Duration::from_secs(10 * 60),
             command: Duration::from_secs(60 * 60),
+            install: Duration::from_secs(3 * 60 * 60),
+            install_again: Duration::from_secs(2 * 60),
         }
     }
 }
@@ -63,8 +71,12 @@ pub(crate) struct Landings {
     changed: Notify,
     /// Held while one is merged, so that it is not called off in the same moment.
     acting: tokio::sync::Mutex<()>,
-    /// The projects whose command runs.
-    running: Mutex<HashMap<ProjectId, after::Running>>,
+    /// What runs after a merge, by project.
+    running: Mutex<HashMap<(ProjectId, Job), after::Running>>,
+    /// The projects whose app waits for the iPhone.
+    away: Mutex<HashMap<ProjectId, install::Away>>,
+    /// One app at a time is built and installed, as all of them share one Mac and one iPhone.
+    installing: tokio::sync::Mutex<()>,
     /// The rows GitHub could not be asked about the last time.
     troubles: Mutex<HashMap<i64, Trouble>>,
     /// The rows whose session Feresa checks by itself right now.
@@ -72,7 +84,7 @@ pub(crate) struct Landings {
 }
 
 impl Landings {
-    /// How many projects' commands run, and sessions are being checked after one.
+    /// How many commands and installs run, and sessions are being checked after one.
     pub(crate) fn under_way(&self) -> u32 {
         (lock(&self.running).len() + lock(&self.checking).len()) as u32
     }
@@ -102,6 +114,7 @@ fn shown(kept: &Kept) -> Option<Landing> {
         total,
         after: None,
         trouble: None,
+        needs: None,
     })
 }
 
@@ -114,6 +127,7 @@ fn shown_after(session: &SessionId, pull: Option<u32>, after: AfterMergeStep) ->
         total: 0,
         after: Some(after),
         trouble: None,
+        needs: None,
     }
 }
 
@@ -142,6 +156,7 @@ fn now(core: &Core, session: &SessionId, kept: &[Kept]) -> Option<Landing> {
     waits
         .or_else(|| after::runs_for(core, session))
         .or_else(due)
+        .or_else(|| install::waits_for(core, session))
 }
 
 fn tell_windows(
@@ -172,6 +187,7 @@ fn changed(kept: &Kept, now: Option<Landing>) -> LandingChanged {
 pub(crate) async fn list(core: &Core) -> Result<Vec<Landing>, RpcError> {
     let kept = core.db(|db| store::list(db)).await?;
     let mut sessions: Vec<SessionId> = kept.iter().map(|kept| kept.session.clone()).collect();
+    sessions.extend(after::shown_sessions(core));
     sessions.sort_by(|a, b| a.0.cmp(&b.0));
     sessions.dedup();
     Ok(sessions
@@ -340,10 +356,10 @@ async fn hand_over(
     let folder = Path::new(session.folder());
     let head = git::text(folder, &["rev-parse", "HEAD"]);
     let head = head.await.map_err(internal)?.trim().to_owned();
-    let command = {
+    let follows = {
         let id = session.project_id.clone();
         let settings = core.db(move |db| start_settings::get(db, &id));
-        settings.await?.after_merge
+        follows(&settings.await?)
     };
     let mut kept = Kept {
         id: 0,
@@ -354,7 +370,7 @@ async fn hand_over(
         head,
         subject: subject.to_owned(),
         body: body.to_owned(),
-        step: Step::Merged { at_ms: now_ms() },
+        step: Step::merged(now_ms()),
         card: None,
     };
 
@@ -389,11 +405,9 @@ async fn hand_over(
             refused: 0,
         };
         keep(core, kept).await?;
-        let after = match command {
-            Some(command) => format!(
-                "After the merge Feresa runs this project's command, so do not run it yourself: {command}"
-            ),
-            None => "Nothing runs after a merge in this project. If something has to, such as a build, suggest it with propose_after_merge.".into(),
+        let after = match follows {
+            Some(follows) => format!("After the merge Feresa does the rest by itself. {follows}"),
+            None => "Nothing runs after a merge in this project. If something has to, such as a build or the install of an iPhone app, suggest it with propose_after_merge.".into(),
         };
         return Ok(format!(
             "Feresa merges #{number} once all of its checks have passed. Do not wait for them or look at them: say that it merges by itself and end your turn. Feresa writes in this chat if a check fails or the merge does not work. A push after this needs merge_when_passed again. Never say now that the session is safe to remove or can be deleted. If its work is finished, call finish_session now, before you end your turn: Feresa checks it once the merge and what follows it are done, and shows the owner then that it is safe to remove. {after}"
@@ -407,13 +421,29 @@ async fn hand_over(
             "This session's branch has no open pull request, and its work is not on the main branch. Push it and open a pull request first.",
         ));
     }
-    let Some(command) = command else {
+    let Some(follows) = follows else {
         return Ok("This work is on the main branch already, and nothing runs after a merge in this project.".into());
     };
     keep(core, kept).await?;
     Ok(format!(
-        "This work is on the main branch already. Feresa now runs what this project runs after a merge, so do not run it yourself: {command}\nDo not wait for it: Feresa writes in this chat if it fails. If the work is finished, call finish_session now: Feresa shows the owner that the session is safe to remove once that has ended, and never say so before."
+        "This work is on the main branch already. Feresa now does what follows a merge in this project. {follows}\nDo not wait for it: Feresa writes in this chat if it fails. If the work is finished, call finish_session now: Feresa shows the owner that the session is safe to remove once that has ended, and never say so before."
     ))
+}
+
+/// What Claude is told of what follows a merge; `None` when nothing does.
+fn follows(settings: &start_settings::Kept) -> Option<String> {
+    let command = settings.after_merge.as_ref().map(|command| {
+        format!("It runs this project's command, so do not run it yourself: {command}")
+    });
+    let install = settings.app_install.as_ref().map(|install| {
+        let when = match install.paths.is_empty() {
+            true => String::new(),
+            false => format!(" if the merge changes {}", install.paths.join(", ")),
+        };
+        format!("It builds and installs the iPhone app{when}, and waits for the iPhone when it is not there. So do not install the app yourself, also where your instructions say to after every change: the owner would get it twice.")
+    });
+    let told: Vec<String> = command.into_iter().chain(install).collect();
+    (!told.is_empty()).then(|| told.join("\n"))
 }
 
 fn short(commit: &str) -> &str {
@@ -453,6 +483,7 @@ async fn keep(core: &Arc<Core>, kept: Kept) -> Result<(), RpcError> {
 
 pub(crate) async fn keep_going(core: Arc<Core>) {
     core.all_taken_back().await;
+    install::take_up(&core).await;
     let mut commands = JoinSet::new();
     loop {
         while commands.try_join_next().is_some() {}
@@ -505,9 +536,12 @@ pub(crate) async fn keep_going(core: Arc<Core>) {
             Err(err) => tracing::error!("reading what follows a merge failed: {err:#}"),
         }
         let look = tokio::time::sleep(core.config.landing.look_every);
+        let next_try = install::next_try(&core);
+        let try_again = tokio::time::sleep_until(next_try.unwrap_or_else(Instant::now));
         tokio::select! {
             () = core.landings.changed.notified() => {}
             () = look, if !all.is_empty() => {}
+            () = try_again, if next_try.is_some() => {}
         }
     }
 }
@@ -741,10 +775,10 @@ async fn merged(
         let by_itself = by_itself::is_by_itself(db, &of.session)?;
         let now = store::get(db, of.id)?;
         let finished = now.is_some_and(|now| now.card.is_some());
-        Ok((settings.after_merge, by_itself, finished))
+        Ok((follows(&settings).is_some(), by_itself, finished))
     });
-    let (command, by_itself, finished) = read.await?;
-    let due = command.is_some().then(|| Step::Merged { at_ms: now_ms() });
+    let (follows, by_itself, finished) = read.await?;
+    let due = follows.then(|| Step::merged(now_ms()));
     if by_itself && !finished {
         // Told while it still counts as waiting, or it would be asked to go on in between.
         github::link_session_pull_or_log(core, &session.id).await;

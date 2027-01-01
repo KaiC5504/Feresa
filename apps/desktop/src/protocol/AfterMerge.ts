@@ -4,7 +4,7 @@ import type { ProjectId } from "./ProjectId";
 import type { ThreadId } from "./ThreadId";
 
 /**
- * A command a chat suggests to run in the project's folder after a merge.
+ * A command a chat suggests to run after a merge.
  */
 export type AfterMerge = { id: string, 
 /**
@@ -22,4 +22,12 @@ command: string, why: string,
 /**
  * What runs until this is approved.
  */
-before?: string, state: AfterMergeState, };
+before?: string, 
+/**
+ * Only for the command that installs the project's iPhone app: as in `AppInstall`.
+ */
+app_paths?: Array<string>, 
+/**
+ * The paths that go with `before`.
+ */
+app_paths_before?: Array<string>, state: AfterMergeState, };

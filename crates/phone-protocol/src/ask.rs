@@ -90,6 +90,11 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feedback: Option<String>,
     },
+    /// To a card's `Proposal`, by its id: the card may show another one by the time this comes.
+    Proposal {
+        id: String,
+        approve: bool,
+    },
 }
 
 /// What an answer came to.

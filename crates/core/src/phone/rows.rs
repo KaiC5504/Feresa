@@ -4,14 +4,16 @@
 use feresa_phone_protocol as phone;
 use feresa_phone_protocol::card::{called, visible};
 use feresa_phone_protocol::{
-    Ask, AskKind, AskState, Mark, PcCard, PcCardKind, Prompt, PromptOption, Row, RowBody, Step,
-    StepKind, StepState,
+    Ask, AskKind, AskState, CardCommand, Mark, PcCard, PcCardKind, PcCardState, Prompt,
+    PromptOption, Proposal, Row, RowBody, Step, StepKind, StepState,
 };
 use feresa_protocol::{
-    Approval, Compacted, Decision, DraftState, FileAttachment, GithubLink, IssueDraft, Item,
-    ItemBody, NoticeKind, SessionPlace, StepStatus, Thread, ThreadStatus, ToolKind, ToolResult,
-    ToolStep, TurnOutcome, Worked,
+    AfterMerge, AfterMergeState, Approval, Compacted, Decision, DraftState, FileAttachment,
+    GithubLink, IssueDraft, Item, ItemBody, NoticeKind, SessionPlace, StepStatus, Thread,
+    ThreadStatus, ToolKind, ToolResult, ToolStep, TurnOutcome, Worked,
 };
+
+use crate::local_issues::is_local;
 
 const TITLE_CHARS: usize = 120;
 /// Past this a text is cut, so one row cannot fill a frame.
@@ -31,6 +33,8 @@ pub(super) struct Place {
     pub runs: SessionPlace,
     /// The issue drafts its chat shows, as they stand now.
     pub drafts: Vec<IssueDraft>,
+    /// The commands after a merge its chat suggests, as they stand now.
+    pub suggestions: Vec<AfterMerge>,
     /// What the project's open issues are called, as far as this PC knows.
     pub issue_titles: Vec<(u32, String)>,
     /// This device's name, when the phone has several.
@@ -155,11 +159,10 @@ pub(super) fn tokens_of(compacted: Compacted) -> phone::Compacted {
     }
 }
 
-/// What Claude put to the owner that only the PC decides; `None` for any other item.
+/// What Claude put to the owner beside its asks; `None` for any other item.
 fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
     let is_open = |status: &StepStatus| matches!(status, StepStatus::Pending | StepStatus::Running);
     let pc = called(place.device.as_deref());
-    let numbered = |link: &GithubLink| format!("Posted as #{}", link.number);
     let bare = |kind, label: &str| PcCard {
         kind,
         label: label.into(),
@@ -167,6 +170,8 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
         text: String::new(),
         lines: Vec::new(),
         note: String::new(),
+        state: PcCardState::Open,
+        proposal: None,
     };
     let card = match body {
         ItemBody::IssueDraft {
@@ -176,22 +181,42 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
         } => {
             let same = |draft: &&IssueDraft| Some(&draft.id) == draft_id.as_ref();
             let draft = place.drafts.iter().find(same);
-            let note = match draft {
+            let (state, label, note) = match draft {
                 Some(draft) => match (draft.state, &draft.posted) {
-                    (DraftState::Draft, _) => format!("Edit and post it on {pc}"),
-                    (DraftState::Posted, Some(link)) => numbered(link),
-                    (DraftState::Posted, None) => "Posted".into(),
-                    (DraftState::Discarded, _) => "Discarded".into(),
+                    (DraftState::Draft, _) => (
+                        PcCardState::Open,
+                        "Draft issue".into(),
+                        format!("Edit and post it on {pc}"),
+                    ),
+                    (DraftState::Posted, Some(link)) => {
+                        (PcCardState::Done, posted(link, pc), String::new())
+                    }
+                    (DraftState::Posted, None) => {
+                        (PcCardState::Done, "Posted".into(), String::new())
+                    }
+                    (DraftState::Discarded, _) => {
+                        (PcCardState::Closed, "Discarded".into(), String::new())
+                    }
                 },
-                None if is_open(status) => "Being drafted".into(),
-                None => "This draft is gone".into(),
+                None if is_open(status) => (
+                    PcCardState::Open,
+                    "Draft issue".into(),
+                    "Being drafted".into(),
+                ),
+                None => (
+                    PcCardState::Closed,
+                    "This draft is gone".into(),
+                    String::new(),
+                ),
             };
+            let shown = draft.filter(|_| state != PcCardState::Closed);
             PcCard {
                 title: draft.map_or(title, |draft| &draft.title).clone(),
-                text: draft.map(|draft| draft.body.clone()).unwrap_or_default(),
-                lines: draft.map(|draft| draft.labels.clone()).unwrap_or_default(),
+                text: shown.map(|draft| draft.body.clone()).unwrap_or_default(),
+                lines: shown.map(|draft| draft.labels.clone()).unwrap_or_default(),
                 note,
-                ..bare(PcCardKind::DraftIssue, "Draft issue")
+                state,
+                ..bare(PcCardKind::DraftIssue, &label)
             }
         }
         ItemBody::IssueBatch {
@@ -290,18 +315,113 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             note: format!("Create the project on {pc}"),
             ..bare(PcCardKind::Other, "New project")
         },
-        ItemBody::AfterMergeCard { command, .. } => PcCard {
-            title: "Run this after a merge?".into(),
-            text: command.clone(),
-            note: format!("Approve or decline it on {pc}"),
-            ..bare(PcCardKind::Other, "After a merge")
-        },
+        ItemBody::AfterMergeCard {
+            suggestion_id,
+            command,
+            status,
+        } => {
+            let same = |it: &&AfterMerge| Some(&it.id) == suggestion_id.as_ref();
+            match place.suggestions.iter().find(same) {
+                Some(it) => after_merge(it, pc, place.runs == SessionPlace::Here),
+                None => {
+                    let (state, note) = match (is_open(status), suggestion_id) {
+                        (true, _) => (PcCardState::Open, "Getting its card ready"),
+                        (false, None) => (PcCardState::Closed, "This card was not made"),
+                        (false, Some(_)) => (PcCardState::Closed, "No longer kept"),
+                    };
+                    PcCard {
+                        text: visible(command),
+                        note: note.into(),
+                        state,
+                        ..bare(PcCardKind::Other, "After a merge")
+                    }
+                }
+            }
+        }
         _ => return None,
     };
     Some(PcCard {
         title: cut(&card.title, TITLE_CHARS),
         text: cut(&card.text, TEXT_CHARS),
         ..card
+    })
+}
+
+fn posted(link: &GithubLink, pc: &str) -> String {
+    match is_local(link) {
+        true => format!("#{} on {pc}", link.number),
+        false => format!("#{} Posted", link.number),
+    }
+}
+
+/// `here` while its session is on this device, which alone can take the owner's word for it.
+fn after_merge(it: &AfterMerge, pc: &str, here: bool) -> PcCard {
+    let open = it.state == AfterMergeState::Open;
+    let paths = it.app_paths.as_deref();
+    let (label, title, approved, newer) = match paths {
+        None => (
+            "After a merge",
+            format!("Run this after a merge in {}?", it.project),
+            "Runs after every merge",
+            "A newer card has the latest command",
+        ),
+        Some(_) => (
+            "iPhone app",
+            format!("Install the iPhone app after a merge in {}?", it.project),
+            "Installs the iPhone app after a merge",
+            "A newer card has the latest way to install the app",
+        ),
+    };
+    let when = |paths: &[String]| match paths {
+        [] => "after every merge".to_owned(),
+        paths => format!("only when {} changes", visible(&paths.join(" or "))),
+    };
+    let (state, note) = match it.state {
+        AfterMergeState::Open => (PcCardState::Open, format!("Approve or decline it on {pc}")),
+        AfterMergeState::Approved => (PcCardState::Done, approved.into()),
+        AfterMergeState::Declined => (PcCardState::Closed, "Declined".into()),
+        AfterMergeState::Replaced => (PcCardState::Closed, newer.into()),
+    };
+    let command = visible(&it.command);
+    let now = it.before.as_ref().map(|before| CardCommand {
+        label: match it.app_paths_before.as_deref() {
+            Some(before) if paths.is_some() => {
+                format!("Runs now, {}, until you approve", when(before))
+            }
+            _ => "Runs now, until you approve".into(),
+        },
+        command: visible(before),
+    });
+    let instead = now.as_ref().map(|_| "Runs instead once you approve".into());
+    PcCard {
+        kind: PcCardKind::Other,
+        label: label.into(),
+        title,
+        // For an app that does not know proposals.
+        text: command.clone(),
+        lines: paths
+            .map(|paths| format!("Installed {}", when(paths)))
+            .into_iter()
+            .collect(),
+        note,
+        state,
+        proposal: Some(Proposal {
+            id: (open && here).then(|| it.id.clone()),
+            why: visible(&it.why),
+            now,
+            new: CardCommand {
+                label: instead.unwrap_or_default(),
+                command,
+            },
+        }),
+    }
+}
+
+/// The suggestions these items show, by id.
+pub(super) fn suggested(items: &[Item]) -> impl Iterator<Item = &String> {
+    items.iter().filter_map(|item| match &item.body {
+        ItemBody::AfterMergeCard { suggestion_id, .. } => suggestion_id.as_ref(),
+        _ => None,
     })
 }
 

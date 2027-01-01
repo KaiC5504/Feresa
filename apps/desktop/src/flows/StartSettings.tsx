@@ -1,6 +1,8 @@
 import { createMemo, createSignal, createUniqueId, For, onMount, Show } from "solid-js";
 import { KindIcon } from "../chat/FileChip";
 import { ChatIcon } from "../chat/icons";
+import type { AppInstall } from "../protocol/AppInstall";
+import type { SetStartSettingsParams } from "../protocol/SetStartSettingsParams";
 import type { SlashCommand } from "../protocol/SlashCommand";
 import type { StartSettings } from "../protocol/StartSettings";
 import { createAsk } from "../state/ask";
@@ -19,22 +21,36 @@ export function StartSettingsDialog(props: {
   commands: SlashCommand[];
   /** Named from the project's folder, a folder with a slash after it. */
   pickFiles(): Promise<string[]>;
-  /** `afterMerge` is empty for nothing, and absent when it stays as it is. */
-  onSave(skill: string | undefined, files: string[], afterMerge: string | undefined): Promise<void>;
+  onSave(settings: Omit<SetStartSettingsParams, "project_id">): Promise<void>;
   onClose(): void;
 }) {
   const [skill, setSkill] = createSignal(props.settings.skill);
   const [files, setFiles] = createSignal(props.settings.files);
   const [afterMerge, setAfterMerge] = createSignal(props.settings.after_merge ?? "");
+  const [install, setInstall] = createSignal(props.settings.app_install?.command ?? "");
+  const [paths, setPaths] = createSignal((props.settings.app_install?.paths ?? []).join("\n"));
   const { busy, problem, run } = createAsk({ done: () => props.onClose() });
   const skillId = createUniqueId();
   const filesId = createUniqueId();
   const afterId = createUniqueId();
+  const installId = createUniqueId();
+  const pathsId = createUniqueId();
   const missing = () => skill() !== undefined && !props.commands.some((command) => command.name === skill());
 
   // Sent only when it was changed here: a card in a chat may have set another one meanwhile.
   const before = props.settings.after_merge ?? "";
-  const save = () => props.onSave(skill(), files(), afterMerge() === before ? undefined : afterMerge().trim());
+  const appInstall = (): AppInstall => {
+    const command = install().trim();
+    return { command, paths: command === "" ? [] : pathsIn(paths()) };
+  };
+  const installBefore = JSON.stringify(appInstall());
+  const save = () =>
+    props.onSave({
+      skill: skill(),
+      files: files(),
+      after_merge: afterMerge() === before ? undefined : afterMerge().trim(),
+      app_install: JSON.stringify(appInstall()) === installBefore ? undefined : appInstall(),
+    });
 
   async function add() {
     const picked = await props.pickFiles();
@@ -102,22 +118,56 @@ export function StartSettingsDialog(props: {
         <label for={afterId} class="start-settings-label start-settings-after">
           Run after a merge
         </label>
-        <textarea
-          id={afterId}
-          class="start-settings-command"
-          rows={2}
-          spellcheck={false}
-          autocomplete="off"
-          aria-describedby={`${afterId}-help`}
-          disabled={busy()}
-          value={afterMerge()}
-          onInput={(event) => setAfterMerge(event.currentTarget.value)}
-        />
+        <CodeField id={afterId} value={afterMerge()} disabled={busy()} onInput={setAfterMerge} />
         <p id={`${afterId}-help`} class="start-settings-help">
           In Git Bash in the project's folder, once Feresa has merged a pull request. Leave empty for nothing.
         </p>
+        <label for={installId} class="start-settings-label start-settings-after">
+          Install the iPhone app after a merge
+        </label>
+        <CodeField id={installId} value={install()} disabled={busy()} onInput={setInstall} />
+        <p id={`${installId}-help`} class="start-settings-help">
+          In Git Bash in a fresh checkout of what was merged. Exit code 75 says the iPhone is away, and Feresa tries
+          again. Leave empty for nothing.
+        </p>
+        <Show when={install().trim() !== ""}>
+          <label for={pathsId} class="start-settings-label start-settings-after">
+            What the app is built from
+          </label>
+          <CodeField id={pathsId} value={paths()} disabled={busy()} onInput={setPaths} />
+          <p id={`${pathsId}-help`} class="start-settings-help">
+            Files and folders from the project's folder, one on each line. The app is installed only when one of them
+            changed. Leave empty for always.
+          </p>
+        </Show>
       </Show>
     </Dialog>
+  );
+}
+
+const pathsIn = (text: string) => [
+  ...new Set(
+    text
+      .split(/[,\n]/)
+      .map((path) => path.trim().replace(/\\/g, "/"))
+      .filter((path) => path !== ""),
+  ),
+];
+
+/** Its help has the field's id with `-help` after it. */
+function CodeField(props: { id: string; value: string; disabled: boolean; onInput(text: string): void }) {
+  return (
+    <textarea
+      id={props.id}
+      class="start-settings-command"
+      rows={2}
+      spellcheck={false}
+      autocomplete="off"
+      aria-describedby={`${props.id}-help`}
+      disabled={props.disabled}
+      value={props.value}
+      onInput={(event) => props.onInput(event.currentTarget.value)}
+    />
   );
 }
 

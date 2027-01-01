@@ -84,6 +84,32 @@ pub async fn create_at(
     add_dated(repo, options, now_ms, base, commit).await
 }
 
+/// A checkout of `commit` with no branch and no session, in the folder `name` beside the project's
+/// worktrees. One that a stopped core left there goes first.
+pub(crate) async fn create_detached(
+    project: &Project,
+    name: &str,
+    commit: &str,
+    temps: &Path,
+    going: &Start,
+) -> anyhow::Result<Made> {
+    let repo = Path::new(&project.path);
+    let made = Made {
+        path: worktrees_root(repo)?.join(name),
+        branch: String::new(),
+        base: commit.to_owned(),
+        made_branch: false,
+    };
+    if made.path.exists() {
+        discard(project, &made, temps).await;
+    }
+    let _turn = going.adding().await;
+    let add = ["worktree", "add", "--force", "--detach"];
+    let add = [&add[..], &[path_text(&made.path)?, commit]].concat();
+    git::run_within(repo, &add, ADD_TIMEOUT).await?;
+    Ok(made)
+}
+
 async fn add_dated(
     repo: &Path,
     options: &[&str],

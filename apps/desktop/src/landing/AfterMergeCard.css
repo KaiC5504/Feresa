@@ -23,6 +23,16 @@
   overflow-wrap: anywhere;
 }
 
+.after-merge-when {
+  color: var(--text-2);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.after-merge-when + .after-merge-before {
+  margin-top: 6px;
+}
+
 .after-merge-before {
   color: var(--text-3);
   font-size: 12.5px;

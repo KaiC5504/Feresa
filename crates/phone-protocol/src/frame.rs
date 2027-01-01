@@ -665,6 +665,21 @@ mod tests {
     }
 
     #[test]
+    fn a_card_of_another_age_is_read() {
+        let read = |card: Value| serde_json::from_value::<crate::PcCard>(card).unwrap();
+        let older = read(json!({ "kind": "draft_issue", "label": "Draft issue", "title": "T" }));
+        assert_eq!(older.state, crate::PcCardState::Open);
+        assert_eq!(older.proposal, None);
+        let newer = read(json!({
+            "kind": "after_all", "label": "", "title": "", "state": "paused",
+            "proposal": { "new": { "command": "echo", "shell": "bash" }, "more": 1 },
+        }));
+        assert_eq!(newer.kind, crate::PcCardKind::Other);
+        assert_eq!(newer.state, crate::PcCardState::Closed);
+        assert_eq!(newer.proposal.unwrap().new.command, "echo");
+    }
+
+    #[test]
     fn rows_and_a_page_of_another_age_are_read() {
         let row = |body: Value| {
             let row = json!({ "id": "r", "at_ms": 1, "title": "", "body": body });

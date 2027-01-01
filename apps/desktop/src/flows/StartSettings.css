@@ -6,6 +6,19 @@
   padding-top: 4px;
 }
 
+.start-settings:has(.start-settings-files) {
+  max-height: calc(100vh - 32px);
+}
+
+/* Only the long one scrolls: in the short one of a folder without git that would cut off the skill list. */
+.start-settings:has(.start-settings-files) .dialog-body {
+  min-height: 0;
+  margin: 0 -20px;
+  padding: 4px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .start-settings-label {
   color: var(--text);
   font-weight: 600;

@@ -35,7 +35,7 @@ async fn asks(agent: &Agent, id: &str) {
     agent.status(ThreadStatus::NeedsApproval).await;
 }
 
-fn give(id: &str, thread: &Thread, item: &str, answer: Answer) -> Request {
+pub fn give(id: &str, thread: &Thread, item: &str, answer: Answer) -> Request {
     Request::Answer {
         answer_id: id.into(),
         thread_id: thread.id.0.clone(),
@@ -44,7 +44,7 @@ fn give(id: &str, thread: &Thread, item: &str, answer: Answer) -> Request {
     }
 }
 
-fn answered(state: AskState, yours: bool) -> Reply {
+pub fn answered(state: AskState, yours: bool) -> Reply {
     Reply::Answered(Answered { state, yours })
 }
 
@@ -398,7 +398,7 @@ async fn two_asks_in_one_chat_are_told_apart() {
 }
 
 /// The chat's rows as a phone keeps them, and how many of the changes were text at the end.
-async fn follow(link: &mut Link, rows: &mut Vec<Row>, until: impl Fn(&[Row]) -> bool) -> usize {
+pub async fn follow(link: &mut Link, rows: &mut Vec<Row>, until: impl Fn(&[Row]) -> bool) -> usize {
     let mut appends = 0;
     while !until(rows) {
         match link.event().await {

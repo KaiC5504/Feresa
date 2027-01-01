@@ -4,10 +4,10 @@ import SwiftUI
 
 /// `-Screen <name>` opens a debug build on made-up data, for the simulator's pictures.
 enum DemoScreen: String {
-    case home, calm, cardworking, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, chats, new, issues
+    case home, calm, cardworking, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, proposals, chats, new, issues
     case held, heldhome, heldwaits
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
-    case turns, thinking, compacting, rewound, rewind, videos
+    case turns, thinking, compacting, rewound, rewind, videos, select
     case nonotify, nonotifydevices
     case laptopoff, files, send, sendgone, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
@@ -22,13 +22,13 @@ enum DemoScreen: String {
         case .nonotify, .nonotifydevices: "no_notify"
         case .fullscreen: "full_screen"
         case .taken: "taken"
-        case .calm, .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
+        case .calm, .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards, .proposals: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .held, .heldhome, .heldwaits: "held"
         case .rewind: "turns"
         case .videos: "quiet"
         case .folded: "turns"
-        case .sheet, .browser, .terminal, .changes, .diff, .new, .issues, .files, .send, .sendgone, .nofiles, .folders, .landed: "working"
+        case .sheet, .browser, .terminal, .changes, .diff, .new, .issues, .files, .send, .sendgone, .nofiles, .folders, .landed, .select: "working"
         case .cardworking: "calm"
         case .home, .waits, .devices, .pair, .joined, .card, .chats, .share, .sharecopying, .shareunpaired: "needs_you"
         }
@@ -50,6 +50,7 @@ enum DemoScreen: String {
             (third.id, third.name) = ("demo-mac", "Mac mini")
             demo.home.devices.append(third)
         }
+        if self == .select { demo.chat.rows = Self.longReply }
         model.show(demo, cards: self == .card || self == .cardworking)
         let thread = demo.chat.threadId
         switch self {
@@ -61,7 +62,7 @@ enum DemoScreen: String {
             model.inside[thread] = [.browser, .taken].contains(self) ? .browser : self == .changes || self == .diff ? .changes : .terminal
             model.changed[thread] = demo.files
             if self == .diff, let file = demo.files.first { model.path.append(.file(thread: thread, path: file.path)) }
-        case .chat, .held, .unsent, .cards, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind:
+        case .chat, .held, .unsent, .cards, .proposals, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind, .select:
             model.path = [.chat(thread: thread)]
         case .videos:
             model.path = [.chat(thread: thread)]
@@ -88,6 +89,61 @@ enum DemoScreen: String {
             Task { await model.files.takeShares() }
         default: break
         }
+    }
+
+    /// A reply with everything Markdown has, and the message before it.
+    private static var longReply: [Row] {
+        let question = "Why do *failed* uploads vanish?\nThe log is in D:\\Work\\lighthouse\\logs\\uploads.log"
+        let reply = """
+            ## Failed uploads are tried again
+
+            An upload was dropped as soon as its error came in. It now goes **back in the queue**, as `queue.rs` says \
+            and [the docs](https://example.com/retries) explain.
+
+            - A restart keeps the queue, and sends what was waiting in the order it was typed
+            - Each try waits longer:
+              - 1 second
+              - then 2 and 4 seconds
+            - After the third try the file is marked as *failed*
+
+            ```rust
+            let wait = Duration::from_secs(1 << tries);
+
+            if tries < TRIES {
+                queue.push_later(upload, wait);
+            }
+            ```
+
+            ### What changed
+
+            | File | Lines | State |
+            |---|---|---|
+            | `queue.rs` | +38 | done |
+            | `store.rs` | +12 | done |
+
+            1. Run the tests:
+
+               ```powershell
+               cargo test -p uploads --test retry
+               ```
+            2. Look at the log
+
+            > A file that is gone is not tried again.
+
+            ---
+
+            | Setting | What it does | Where it is kept |
+            |---|---|---|
+            | `TRIES` | How often an upload is tried before it is marked as failed | `uploads/src/settings.rs` |
+            | `WAIT` | The first wait, which doubles with each try | `uploads/src/settings.rs` |
+
+            That is all.
+            """
+        return [
+            Row(id: "why", atMs: 1, title: question, body: .you(
+                text: question, pictures: 0, pictureIds: [], files: [], queued: false, given: false, worked: nil)),
+            Row(id: "because", atMs: 2, title: "Failed uploads", body: .reply(text: reply, streaming: false, turn: nil)),
+        ]
     }
 
     /// The share button's sheet, which the simulator has no other way to picture.

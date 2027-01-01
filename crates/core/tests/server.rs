@@ -906,6 +906,7 @@ async fn copy_into_worktrees(client: &mut Client, project: &ProjectId, files: &[
             skill: None,
             files: files.iter().map(|file| (*file).to_owned()).collect(),
             after_merge: None,
+            app_install: None,
         })
         .await
         .unwrap();

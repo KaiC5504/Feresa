@@ -40,6 +40,7 @@ pub struct Wait {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[expect(clippy::large_enum_variant, reason = "nearly every line is a row")]
 pub enum Line {
     Turn {
         id: String,

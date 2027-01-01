@@ -276,6 +276,7 @@ fn keep_message(
         tried_ms: None,
         start,
         refused: None,
+        handed_over: 0,
     };
     Ok(shared.with(|state| state.keep_message(message, bytes)))
 }
