@@ -119,7 +119,7 @@ struct QuietCard: View {
         ArrangedRow(
             space: Self.space, isHeld: held?.item == item, isArranging: arranging,
             placed: { frames.rows[item] = $0 }, gone: { gone(item) },
-            hasRoom: { hasRoom(item, $0) }, lift: { lift(item, $0) }, step: { step(item, by: $0) })
+            hasRoom: { hasRoom(item, $0, past: $1) }, lift: { lift(item, $0) }, step: { step(item, by: $0) })
     }
 
     /// The held row itself, over the gap it left. The card's edge would cut off what goes past it.
@@ -171,10 +171,16 @@ struct QuietCard: View {
         if held?.item == item { held = nil }
     }
 
-    private func hasRoom(_ item: Item, _ way: HoldToDrag.Way) -> Bool {
+    /// Also until the row itself is in sight, which in its last place may be under the bar.
+    private func hasRoom(_ item: Item, _ way: HoldToDrag.Way, past edge: CGFloat) -> Bool {
         guard let held, held.item == item, !held.isDown, let among = rows(of: item) else { return false }
         let top = held.top - among.start
-        return way == .up ? top > among.rows.kept(-.infinity) : top < among.rows.kept(.infinity)
+        switch way {
+        case .up: return top > among.rows.kept(-.infinity) || held.top < held.finger + edge
+        case .down:
+            let end = held.top + (frames.rows[item]?.height ?? 0)
+            return top < among.rows.kept(.infinity) || end > held.finger - edge
+        }
     }
 
     private func follow(_ item: Item, to y: CGFloat) {
@@ -287,7 +293,7 @@ private struct ArrangedRow: ViewModifier {
     let isArranging: Bool
     let placed: (CGRect) -> Void
     let gone: () -> Void
-    let hasRoom: (HoldToDrag.Way) -> Bool
+    let hasRoom: (HoldToDrag.Way, CGFloat) -> Bool
     let lift: (HoldToDrag.Move) -> Void
     let step: (Int) -> Void
 
@@ -333,7 +339,8 @@ struct HoldToDrag: UIGestureRecognizerRepresentable {
 
     let after: TimeInterval
     let space: String
-    let hasRoom: (Way) -> Bool
+    /// Whether the list may go on that way, with the finger that far past where its edge begins.
+    let hasRoom: (Way, CGFloat) -> Bool
     let move: (Move) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> EdgeScroll { EdgeScroll() }
@@ -364,7 +371,7 @@ struct HoldToDrag: UIGestureRecognizerRepresentable {
 final class EdgeScroll: NSObject, UIGestureRecognizerDelegate {
     private weak var press: UIGestureRecognizer?
     private weak var list: UIScrollView?
-    private var hasRoom: (HoldToDrag.Way) -> Bool = { _ in false }
+    private var hasRoom: (HoldToDrag.Way, CGFloat) -> Bool = { _, _ in false }
     private var moved: (CGFloat) -> Void = { _ in }
     private var began: CGFloat = 0
     private var link: CADisplayLink?
@@ -372,7 +379,7 @@ final class EdgeScroll: NSObject, UIGestureRecognizerDelegate {
     private static let (top, end): (CGFloat, CGFloat) = (60, 150)
     private static let fastest: CGFloat = 600
 
-    func start(with press: UIGestureRecognizer, hasRoom: @escaping (HoldToDrag.Way) -> Bool, moved: @escaping (CGFloat) -> Void) {
+    func start(with press: UIGestureRecognizer, hasRoom: @escaping (HoldToDrag.Way, CGFloat) -> Bool, moved: @escaping (CGFloat) -> Void) {
         stop()
         guard let window = press.view?.window else { return }
         var at = window.hitTest(press.location(in: window), with: nil)
@@ -400,7 +407,7 @@ final class EdgeScroll: NSObject, UIGestureRecognizerDelegate {
         let part = above > 0 ? -min(above / Self.top, 1) : below > 0 ? min(below / Self.end, 1) : 0
         // A row can be held right at an edge without being dragged there.
         let dragged = press.location(in: nil).y - began
-        guard part != 0, abs(dragged) > 10, (dragged > 0) == (part > 0), hasRoom(part > 0 ? .down : .up) else { return }
+        guard part != 0, abs(dragged) > 10, (dragged > 0) == (part > 0), part > 0 ? hasRoom(.down, below) : hasRoom(.up, above) else { return }
         let inset = list.adjustedContentInset
         let most = max(-inset.top, list.contentSize.height + inset.bottom - list.bounds.height)
         let to = min(max(list.contentOffset.y + part * Self.fastest * link.duration, -inset.top), most)

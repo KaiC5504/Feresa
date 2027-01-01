@@ -149,6 +149,7 @@ final class HomeCheck: XCTestCase {
         sleep(1)
         XCTAssertLessThan(harbor.frame.minY, line - 50, "the page did not scroll under a finger at its end")
         XCTAssertGreaterThan(font.frame.minY, sketch.frame.minY, "it did not go below those that were out of sight")
+        XCTAssertLessThan(font.frame.maxY, app.frame.height - 110, "it was put down under the bar")
         font.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(
             forDuration: 0.7, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.4, dy: 0.02)), withVelocity: 300,
             thenHoldForDuration: 3)
