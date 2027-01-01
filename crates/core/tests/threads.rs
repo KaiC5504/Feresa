@@ -1355,8 +1355,10 @@ async fn send_now_hands_a_queued_message_to_the_agent() {
         item_id: item_id.clone(),
     };
 
-    // Only a queued message can be sent now.
-    let err = a.call::<ThreadSendNow>(send_now(&first)).await.unwrap_err();
+    // One that has gone out by itself is sent already.
+    a.call::<ThreadSendNow>(send_now(&first)).await.unwrap();
+    let unknown = send_now(&ItemId("unknown".into()));
+    let err = a.call::<ThreadSendNow>(unknown).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Conflict);
 
     let urgent = a.send(&thread_id, "Stop, use the new version number").await;
@@ -1387,11 +1389,8 @@ async fn send_now_hands_a_queued_message_to_the_agent() {
         &events.last().unwrap().event,
         ThreadEvent::Upsert { item } if matches!(item.body, ItemBody::UserMessage { queued: false, .. })
     ));
-    let err = a
-        .call::<ThreadSendNow>(send_now(&urgent))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::Conflict);
+    a.call::<ThreadSendNow>(send_now(&urgent)).await.unwrap();
+    assert!(agent.alive(), "asked to make way for what it has read");
     h.stop().await;
 }
 

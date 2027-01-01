@@ -1,6 +1,7 @@
 //! What survives the app being closed. A file is written whole beside its place and then
 //! renamed into it; one that cannot be read counts as missing.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,11 @@ pub struct Pairing {
 pub struct SavedHome {
     pub sessions: Vec<HomeSession>,
     pub seen_ms: Option<i64>,
+    #[serde(default)]
+    pub off: bool,
+    /// As in `State`.
+    #[serde(default)]
+    pub passed: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

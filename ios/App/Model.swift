@@ -8,12 +8,9 @@ import UserNotifications
 
     private(set) var home = HomeView(
         sessions: [], on: [:], devices: [], link: .unpaired, pcName: "", seenMs: nil, current: false, waiting: []
-    ) { didSet { noteOff() } }
-    /// The devices that could not be reached and have not told of their sessions since. Kept, as after a start it takes a while to find out,
-    /// and trying again says nothing yet.
-    private(set) var off = Set(UserDefaults.standard.stringArray(forKey: "off") ?? []) {
-        didSet { UserDefaults.standard.set(Array(off), forKey: "off") }
-    }
+    )
+    /// The devices that could not be reached and have not told of their sessions since.
+    var off: Set<String> { Set(home.devices.filter(\.off).map(\.id)) }
     private(set) var paired = false { didSet { files.tellShare() } }
     private(set) var chats: [String: ChatPage] = [:]
     /// Answers on their way, by item.
@@ -42,6 +39,8 @@ import UserNotifications
     var chatTrouble: [String: String] = [:]
     /// Queued messages handed over by Send now that their device does not show as the agent's yet, by chat.
     var sentNow: [String: Set<String>] = [:]
+    /// Those of them that their device has yet to answer.
+    @ObservationIgnored var pressedNow: Set<String> = []
     @ObservationIgnored var rewinds: [String: PutBack] = [:]
     /// The picture that is open large.
     var shownPicture: PictureLink?
@@ -278,6 +277,7 @@ import UserNotifications
         #endif
         phone?.closeChat(threadId: thread)
         chats[thread] = nil
+        forgetTaken(thread)
         chatTrouble[thread] = nil
         inside[thread] = nil
         changed[thread] = nil
@@ -409,15 +409,6 @@ import UserNotifications
     /// Rows that move while another page covers Home would lie over each other when it goes.
     private var homeMoves: Animation? { path.isEmpty ? .glide : nil }
 
-    private func noteOff() {
-        var now = off.intersection(home.devices.map(\.id))
-        for device in home.devices {
-            // Connected alone is too early: what it says of its sessions comes a moment later.
-            if device.isAway { now.insert(device.id) } else if device.current { now.remove(device.id) }
-        }
-        if now != off { off = now }
-    }
-
     fileprivate func homeChanged(_ new: HomeView) {
         let others = new.devices.map(\.id) != home.devices.map(\.id)
         withAnimation(homeMoves) { home = new }
@@ -425,6 +416,7 @@ import UserNotifications
         icons.homeChanged(new)
         // Which of them can still be changed goes with the link.
         for thread in waiting.keys where shows(thread) { readWaiting(thread) }
+        for thread in sentNow.keys where !isCurrent(thread) { forgetTaken(thread) }
         readUnsent()
         Log.shared.takeFromExtensions()
         cards.homeChanged()
@@ -510,11 +502,13 @@ import UserNotifications
 
     func add(_ row: Row, to thread: String) { chats[thread]?.rows.append(row) }
 
-    func show(_ demo: Demo, cards shown: Bool) {
+    /// With `answered`, what waits on a device that is off has an answer that has yet to go there.
+    func show(_ demo: Demo, cards shown: Bool, answered: Bool = false) {
         self.demo = demo
         inFront = true
         waiting[demo.chat.threadId] = demo.waiting
         home = demo.home
+        if answered { unsent = Set(home.sessions.filter(isOff).flatMap(\.asks).map(\.itemId)) }
         icons.showDemo(demo.home)
         paired = true
         chats[demo.chat.threadId] = demo.chat
