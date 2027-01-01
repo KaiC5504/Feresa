@@ -223,6 +223,7 @@
 }
 
 .flow-error {
+  white-space: pre-line;
   color: var(--del);
   font-size: 0.93em;
 }

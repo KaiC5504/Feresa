@@ -7,11 +7,10 @@ import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { createFakeAfar, type FakeAfar } from "../dev/afar";
 import { fixtures } from "../dev/fixtures";
 import type { Devices } from "../protocol/Devices";
-import type { Move } from "../protocol/Move";
 import type { Session } from "../protocol/Session";
 import type { AppShell } from "../shell/host";
 import { createHub } from "./hub";
-import { called, card, LAPTOP, moveOf, open } from "./testing";
+import { called, card, LAPTOP, moveOf, open, type Seed } from "./testing";
 
 // It needs a canvas, which jsdom lacks, and its code can arrive while a test still runs.
 vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => null }));
@@ -35,9 +34,8 @@ const inPart = (name: string) =>
     .getAllByRole("option")
     .map((it) => it.querySelector(".sidebar-row-title")?.textContent);
 
-async function withLaptop(laptop: FakeAfar = createFakeAfar(), online = true, extra: { shell?: Partial<AppShell>; sessions?: Session[]; moves?: Move[] } = {}) {
-  const seed = { devices: devices(online), ...(extra.sessions ? { sessions: extra.sessions } : {}), ...(extra.moves ? { moves: extra.moves } : {}) };
-  const opened = await open(seed, "toast", extra.shell, undefined, () => laptop);
+async function withLaptop(laptop: FakeAfar = createFakeAfar(), online = true, { shell, ...seed }: Partial<Seed> & { shell?: Partial<AppShell> } = {}) {
+  const opened = await open({ devices: devices(online), ...seed }, "toast", shell, undefined, () => laptop);
   await settle();
   return { ...opened, laptop };
 }
@@ -246,12 +244,12 @@ describe("the sessions of another device", () => {
   });
 
   /** The session "toast", which moved to the laptop and left its files here. */
-  async function withMoved() {
+  async function withMoved(here: Partial<Seed> = {}, afar: Partial<Seed> = {}) {
     const gone: Session = { ...fixtures.sessions.find((it) => it.id === "toast")!, pinned: false, place: { type: "moved", device_id: LAPTOP, device: "Laptop" } };
     const { projects } = await lists();
     const there: Session = { ...gone, project_id: projects[0]!.id, title: "Now on the laptop", place: undefined };
     const sessions = [gone, ...fixtures.sessions.filter((it) => it.id !== "toast")];
-    return withLaptop(createFakeAfar({ sessions: [there] }), true, { sessions, moves: [moveOf({ type: "done" })] });
+    return withLaptop(createFakeAfar({ sessions: [there], ...afar }), true, { ...here, sessions, moves: [moveOf({ type: "done" })] });
   }
 
   it("say that this PC can be shut down once a session has moved, until the owner goes on in it", async () => {
@@ -274,6 +272,72 @@ describe("the sessions of another device", () => {
     await vi.waitFor(() => expect(called(conn, "session.delete")).toHaveLength(1));
     expect(called(laptop, "session.delete")).toHaveLength(1);
     await vi.waitFor(() => expect(row("Now on the laptop")).toBeUndefined());
+  });
+
+  const MIKA = "C:\\Temp\\feresa-sessions\\f82c\\.tmpW\\mika";
+  const unsaved = (path: string, uncommitted: number) => ({ toast: [{ path, kind: "temp" as const, uncommitted, unbranched: 0 }] });
+
+  it("show what deleting them would lose on each device, and one press agrees to both", async () => {
+    const { conn, laptop } = await withMoved({ made: unsaved(MIKA, 2) }, { made: unsaved("C:\\Temp\\there", 1) });
+    const dialog = await askToDelete("Now on the laptop");
+    const button = await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete anyway" })));
+    const under = (label: string) => within(dialog).getByText(label).nextElementSibling!.textContent;
+    expect(under("Lost on this device, saved nowhere else:")).toBe("mika2 files not committed");
+    expect(under("Also removed on Laptop, as the session made them:")).toContain("1 file not committed");
+    expect(under("Also removed on Laptop, as the session made them:")).not.toContain("mika");
+    fireEvent.click(button);
+    await vi.waitFor(() => expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", agreed: "check-toast" }]));
+    expect(called(laptop, "session.delete")[0]!.params).toMatchObject({ session_id: "toast", agreed: "check-toast" });
+  });
+
+  it("are not asked to be deleted anyway when there is nothing to lose here", async () => {
+    const { conn } = await withMoved({ made: unsaved(MIKA, 0) });
+    const dialog = await askToDelete("Now on the laptop");
+    fireEvent.click(await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete session" }))));
+    await vi.waitFor(() => expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]));
+  });
+
+  it("cannot be deleted while what is left here could not be checked", async () => {
+    const { conn, laptop } = await withMoved();
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => {
+      if (method === "session.delete_check") throw new RpcFailure("internal", "The disk is busy.");
+      return request(method, params);
+    };
+    const dialog = await askToDelete("Now on the laptop");
+    await vi.waitFor(() => within(dialog).getByRole("button", { name: "Check again" }));
+    expect(dialog.textContent).toContain("The disk is busy.");
+    expect(within(dialog).queryByRole("button", { name: /^Delete/ })).toBeNull();
+    expect(called(laptop, "session.delete")).toEqual([]);
+  });
+
+  it("keep what is here when the laptop goes away before the press", async () => {
+    const { conn, laptop, view } = await withMoved();
+    const dialog = await askToDelete("Now on the laptop");
+    const button = await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete session" })));
+    await turn(conn, false);
+    fireEvent.click(button);
+    await vi.waitFor(() => expect(view.container.textContent).toContain("went away before it was deleted there"));
+    expect([...called(conn, "session.delete"), ...called(laptop, "session.delete")]).toEqual([]);
+  });
+
+  it("say in plain words what work that turned up after the check keeps here", async () => {
+    const made: NonNullable<Seed["made"]> = {};
+    const { conn, view } = await withMoved({ made });
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => {
+      if (method !== "session.delete") return request(method, params);
+      Object.assign(made, unsaved(MIKA, 2));
+      throw new RpcFailure("conflict", `${MIKA} has work that is not saved.`);
+    };
+    const dialog = await askToDelete("Now on the laptop");
+    fireEvent.click(await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete session" }))));
+    const told = await vi.waitFor(() => view.getByText(/is deleted on Laptop/));
+    expect(told.textContent!.split("\n")).toEqual([
+      "“Windows toast when done” is deleted on Laptop. What was left of it on this device is still here, as some of that is saved nowhere else:",
+      `mika, a repository in its temp files: 2 files not committed (${MIKA})`,
+      "To delete that too, delete the session again where the list says “Moved to Laptop”.",
+    ]);
   });
 
   it("leave their row when what is here of a deleted one has to stay", async () => {

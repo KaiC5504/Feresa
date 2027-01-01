@@ -495,7 +495,9 @@ export function App(props: {
         session={session}
         chat={isLoose(session)}
         device={hub.deviceOf(session.id)?.name}
-        leftHere={hub.movedTo(session.id) !== undefined}
+        checkHere={
+          hub.deviceOf(session.id) !== undefined && hub.movedTo(session.id) !== undefined ? () => hub.checkHere(session.id) : undefined
+        }
         check={() => conn.request("session.delete_check", { session_id: session.id })}
         sizes={() => conn.request("session.made_sizes", { session_id: session.id })}
         unsaved={openFiles.unsaved(session.id)}
@@ -959,7 +961,7 @@ export function App(props: {
   }
 
   function deleteSession(session: Session, options?: DeleteOptions) {
-    state.deleteSession(session.id, options).then(
+    state.deleteSession(session.id, options, (params) => hub.deleteSession(params, options?.here)).then(
       (stays) => {
         openFiles.forgetSession(session.id);
         if (stays !== undefined) notice.tell(stays);

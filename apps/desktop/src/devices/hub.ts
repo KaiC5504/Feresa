@@ -1,6 +1,8 @@
 import { type Accessor, batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
 import { onEvent } from "../client/watch";
+import { losingIn, lostIn, nameOf, whatIs } from "../flows/losses";
+import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Move } from "../protocol/Move";
@@ -8,11 +10,13 @@ import type { Events, Methods } from "../protocol/methods";
 import type { Project } from "../protocol/Project";
 import { applyEvent } from "../protocol/reduce";
 import type { Session } from "../protocol/Session";
+import type { SessionDeleted } from "../protocol/SessionDeleted";
+import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { ThreadState } from "../protocol/ThreadState";
-import { holdSends, messageOf } from "../state/app";
+import { type AgreedLoss, holdSends, messageOf } from "../state/app";
 import { getOrMake, withItem, withMember } from "../state/collections";
 import { createJournal, mergeReply } from "../state/journal";
 import { byPosition } from "../state/order";
@@ -353,6 +357,8 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     deviceOf: () => undefined,
     device: () => undefined,
     movedTo: () => undefined,
+    checkHere: async () => undefined,
+    deleteSession: (params) => local.request("session.delete", params),
     connectionTo: () => undefined,
     projectOn: () => undefined,
     onlyOn: () => undefined,
@@ -553,30 +559,65 @@ function joinCores(local: Connection, dial: Dial) {
     return [...here, ...there.flat().filter((move) => !known.has(move.session_id))];
   }
 
-  /** Deletes what is left here of a session that moved, and answers why some of it stays. */
-  async function deleteLeftover(sessionId: string): Promise<string | undefined> {
-    if (!own.lists.sessions.some((s) => s.id === sessionId)) return undefined;
+  /** What deleting would lose of what is left here of a session that moved; undefined when nothing is left. */
+  async function checkHere(sessionId: string): Promise<DeleteCheck | undefined> {
     try {
-      await local.request("session.delete", { session_id: sessionId });
-      return undefined;
+      return await local.request("session.delete_check", { session_id: sessionId });
+    } catch (error) {
+      if (error instanceof RpcFailure && error.code === "not_found") return undefined;
+      throw error;
+    }
+  }
+
+  /** Tells of what is still here of a session that `device` has deleted. */
+  async function stillHere(title: string, sessionId: string, device: string, error: unknown): Promise<string> {
+    const check = await checkHere(sessionId).catch(() => undefined);
+    const losing = check === undefined ? [] : losingIn(check);
+    const again = `To delete that too, delete the session again where the list says “Moved to ${device}”.`;
+    if (losing.length === 0)
+      return `“${title}” is deleted on ${device}, but what was left of it on this device is still here: ${messageOf(error)}\n${again}`;
+    return [
+      `“${title}” is deleted on ${device}. What was left of it on this device is still here, as some of that is saved nowhere else:`,
+      ...losing.map((one) => `${nameOf(one.path)}, ${whatIs(one.kind)}: ${lostIn(one)} (${one.path})`),
+      again,
+    ].join("\n");
+  }
+
+  /** Deletes what is left here of a session that `device` has deleted, and answers what of it stays. */
+  async function deleteLeftover(sessionId: string, device: string, agreed: AgreedLoss): Promise<string | undefined> {
+    const session = own.lists.sessions.find((s) => s.id === sessionId);
+    if (session === undefined) return undefined;
+    try {
+      const { branch_stays, folders_stay } = await local.request("session.delete", { session_id: sessionId, ...agreed });
+      const stays = [branch_stays, folders_stay].filter(Boolean).join("\n");
+      return stays === "" ? undefined : `On this device: ${stays}`;
     } catch (error) {
       // The window takes the row out once this is answered; what is left here gets it back.
       setTimeout(() => {
         const left = view().sessions.get(sessionId);
         if (left !== undefined) speaker.say("session.changed", left.session);
       });
-      return `What is left of it on this device stays: ${messageOf(error)}`;
+      return stillHere(session.title, sessionId, device, error);
     }
+  }
+
+  /** Deletes the session where it is, then what is left of it here, which loses no more than `here` agrees to. */
+  async function deleteSession(params: SessionDeleteParams, here?: AgreedLoss): Promise<SessionDeleted> {
+    const far = farFor(params);
+    if (far === undefined) {
+      // What was agreed to is about the other device's copy, which this one's must not pay for.
+      if (here !== undefined) throw new Error("The device it runs on went away before it was deleted there.");
+      return local.request("session.delete", params);
+    }
+    const device = afar(far.id)?.name ?? "the other device";
+    const deleted = await askFar(far, "session.delete", params);
+    const stays = await deleteLeftover(params.session_id, device, here ?? {});
+    return stays === undefined ? deleted : { ...deleted, folders_stay: [deleted.folders_stay, stays].filter(Boolean).join("\n") };
   }
 
   async function askFar<M extends keyof Methods>(far: Far, method: M, params: Methods[M]["params"]) {
     try {
-      const reply = await far.conn.request(method, params);
-      if (method !== "session.delete") return reply;
-      const deleted = reply as Methods["session.delete"]["result"];
-      const stays = await deleteLeftover((params as Params).session_id as string);
-      if (stays === undefined) return reply;
-      return { ...deleted, folders_stay: [deleted.folders_stay, stays].filter(Boolean).join("\n") } as never;
+      return await far.conn.request(method, params);
     } catch (error) {
       // `unavailable` would have the window wait for this device's own core.
       if (error instanceof RpcFailure && error.code === "unavailable") throw new Error(error.message, { cause: error });
@@ -598,6 +639,7 @@ function joinCores(local: Connection, dial: Dial) {
         return [...view().sessions.values()].map(({ session }) => session) as never;
       }
       if (method === "move.list") return (await listMoves()) as never;
+      if (method === "session.delete") return (await deleteSession(params as SessionDeleteParams)) as never;
       if (method === "session.reorder") {
         const session_ids = (asked.session_ids as string[]).filter((id) => view().sessions.get(id)?.from === undefined);
         return local.request("session.reorder", { session_ids }) as never;
@@ -624,6 +666,8 @@ function joinCores(local: Connection, dial: Dial) {
       const place = own.lists.sessions.find((s) => s.id === sessionId)?.place;
       return place?.type === "moved" ? place.device_id : undefined;
     },
+    checkHere,
+    deleteSession,
     /** That device's core alone, with the project ids this window uses. */
     connectionTo: (deviceId: string) => fars().get(deviceId)?.conn,
     /** The project's id on that device, when it is there. */

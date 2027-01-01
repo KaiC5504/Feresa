@@ -1,3 +1,4 @@
+import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { MadeKind } from "../protocol/MadeKind";
 
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -26,3 +27,16 @@ export const lossesOf = ({ uncommitted, unbranched, kind }: Unsaved) => [
 
 /** The same in one line; empty when there is none. */
 export const lostIn = (one: Unsaved) => lossesOf(one).filter(Boolean).join(", ");
+
+/** The folders a check found unsaved work in, the session's own worktree first. */
+export const losingIn = ({ worktree, made = [] }: DeleteCheck): (Unsaved & { path: string })[] =>
+  [...(worktree === undefined ? [] : [worktree]), ...made].filter((one) => lostIn(one) !== "");
+
+const WHAT: Record<MadeKind, string> = {
+  temp: "a repository in its temp files",
+  worktree: "a worktree it made",
+  chat: "its own folder",
+};
+
+/** What a folder is to its session. */
+export const whatIs = (kind?: MadeKind) => (kind === undefined ? "its worktree" : WHAT[kind]);
