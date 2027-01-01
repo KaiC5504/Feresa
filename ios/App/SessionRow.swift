@@ -1,7 +1,7 @@
 import FeresaLink
 import SwiftUI
 
-/// A session on Home: how it stands, its name, and one line of what it does or how it ended.
+/// A session on Home: how it stands, its name and its project.
 struct SessionRow: View {
     /// Where its words begin.
     static let text: CGFloat = 16 + 34 + 14
@@ -9,16 +9,16 @@ struct SessionRow: View {
     /// Said only where it is not what the others have.
     let device: PairedDevice?
     let isFirst: Bool
-    /// Its device is off, so this is how it was, and its project has no heading above.
+    /// Its device is off, so this is how it was.
     var isOff = false
-    /// The sessions beside it are of other projects.
-    var namesProject = false
+    /// No heading above it says the project.
+    var namesProject = true
     @Environment(Model.self) private var model
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        let line = isOff ? session.lastWords : namesProject ? session.words(after: session.project) : session.words
-        let hasLine = line != nil || device != nil
+        let project = namesProject && !session.project.isEmpty ? session.project : nil
+        let hasLine = project != nil || device != nil
         Button { model.path.append(.chat(thread: session.threadId)) } label: {
             HStack(spacing: 14) {
                 mark.frame(width: 34)
@@ -35,7 +35,7 @@ struct SessionRow: View {
                     }
                     if hasLine {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            if let line { Text(line).lineLimit(size.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading) }
+                            if let project { Text(project).lineLimit(size.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading) }
                             if let device { DeviceLabel(device: device).fixedSize() }
                             Spacer(minLength: 0)
                             if let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
@@ -58,6 +58,8 @@ struct SessionRow: View {
     @ViewBuilder private var mark: some View {
         if let place = session.movedTo {
             Icon(model.home.devices.first { $0.name == place }?.icon ?? .desktop, size: 20).foregroundStyle(Color.text3)
+                .accessibilityElement()
+                .accessibilityLabel("Moved to \(place)")
         } else if isOff {
             StatusMark(kind: session.mark == .running ? .idle : session.mark.kind).grayscale(1).compositingGroup().opacity(0.6)
         } else if session.mark == .running {
@@ -65,35 +67,6 @@ struct SessionRow: View {
         } else {
             StatusMark(kind: session.mark.kind)
         }
-    }
-}
-
-private extension HomeSession {
-    /// What it does or how it ended; the marks beside it already say that it works or has finished.
-    var words: String? {
-        if let movedTo { return "Moved to \(movedTo)" }
-        guard let line, line != "Working" else {
-            return plan.map { "\($0.done) of \($0.steps) steps done" }
-        }
-        if group == .quiet, line == "Finished" { return nil }
-        if mark == .finished, line.hasPrefix("Finished: ") { return String(line.dropFirst(10)).leading }
-        return line
-    }
-
-    /// The same of a session whose device is off, after its project.
-    var lastWords: String? {
-        let was = movedTo != nil ? words : mark == .running ? "Was working" : mark == .needsYou ? "Needs you" : words
-        return [project, was ?? ""].onOneLine
-    }
-
-    func words(after project: String) -> String? { [project, words ?? ""].onOneLine }
-}
-
-private extension [String] {
-    /// What there is of it on one line.
-    var onOneLine: String? {
-        let parts = filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

@@ -456,7 +456,10 @@ async fn a_disk_with_little_room_is_left_alone() {
     static LEFT: AtomicU64 = AtomicU64::new(500 * GB);
     let (mut pc, laptop) = two(
         |_| Ok(LEFT.load(Ordering::SeqCst)),
-        |limits| limits.free_to_start = 6 * GB + 100_000,
+        |limits| {
+            limits.free_to_start = 6 * GB + 100_000;
+            limits.look_every = Duration::from_secs(60 * 60);
+        },
     )
     .await;
     let build = "mkdir out; head -c 200000 /dev/zero > out/built";
@@ -466,6 +469,18 @@ async fn a_disk_with_little_room_is_left_alone() {
     LEFT.store(6 * GB, Ordering::SeqCst);
     let ran = run(&mut pc.client, &repo, "ls out").await;
     assert_eq!((ran.out.as_str(), ran.ended), ("built\n", Ok(0)));
+
+    // What is kept goes once it leaves too little for the next command.
+    static KEPT: AtomicU64 = AtomicU64::new(500 * GB);
+    let (mut pc, laptop) = two(
+        |_| Ok(KEPT.load(Ordering::SeqCst)),
+        |limits| limits.look_every = Duration::from_millis(100),
+    )
+    .await;
+    assert_eq!(run(&mut pc.client, &repo, "true").await.ended, Ok(0));
+    until("it is tidied", || kept(&laptop).len() == 2).await;
+    KEPT.store(8 * GB, Ordering::SeqCst);
+    until("it goes", || kept(&laptop).is_empty()).await;
 
     // It fills while the command runs.
     static FREE: AtomicU64 = AtomicU64::new(500 * GB);
@@ -541,6 +556,73 @@ async fn commands_of_one_project_take_turns() {
         one.err,
         two.err
     );
+}
+
+#[tokio::test]
+async fn each_worktree_finds_what_it_built_and_waits_for_no_other() {
+    let (mut pc, mut laptop) = two(plenty, |_| ()).await;
+    let (dir, repo) = project();
+    let other = dir.path().join("other tree");
+    let path = other.to_str().unwrap();
+    git(&repo, &["worktree", "add", "-q", "-b", "other", path]);
+    std::fs::write(other.join("a.txt"), "other\n").unwrap();
+
+    let mut window = pc.window().await;
+    let there = repo.clone();
+    let command = "mkdir -p out; echo mine > out/built; until [ -e ../go ]; do sleep 0.1; done";
+    let first = tokio::spawn(async move { run(&mut window, &there, command).await });
+    until("the first is at work", || {
+        kept(&laptop).iter().any(|it| it.ends_with(".temp"))
+    })
+    .await;
+    let build = "cat a.txt; mkdir out && echo theirs > out/built";
+    let ran = run(&mut pc.client, &other, build).await;
+    assert_eq!((ran.out.as_str(), ran.ended), ("other\n", Ok(0)));
+    assert!(!ran.err.contains("waiting"), "{}", ran.err);
+    std::fs::write(laptop.data_dir().join("runs").join("go"), "").unwrap();
+    assert_eq!(first.await.unwrap().ended, Ok(0));
+
+    for (folder, built) in [(&repo, "committed\nmine\n"), (&other, "other\ntheirs\n")] {
+        let ran = run(&mut pc.client, folder, "cat a.txt out/built").await;
+        assert_eq!((ran.out.as_str(), ran.ended), (built, Ok(0)));
+    }
+    let folders = |of: &Device| kept(of).iter().filter(|it| !it.contains('.')).count();
+    assert_eq!(folders(&laptop), 2 + 1, "one each, and `go`");
+
+    let tree = |nth: u8| {
+        let tree = dir.path().join(format!("tree {nth}"));
+        let path = tree.to_str().unwrap();
+        git(&repo, &["worktree", "add", "-q", "--detach", path]);
+        tree
+    };
+    // Answered only once the laptop has tidied up, which notes the time of use.
+    let refused = set_folder(&mut laptop.client, &dir.path().join("none")).await;
+    assert!(refused.unwrap_err().contains("Pick a folder"));
+    // A folder left alone goes to the next worktree, with what was built in it.
+    let used = kept(&laptop)
+        .into_iter()
+        .map(|it| laptop.data_dir().join("runs").join(it))
+        .find(|it| std::fs::read(it.join("out/built")).is_ok_and(|it| it == b"mine\n"))
+        .expect("the first worktree's folder")
+        .with_extension("used");
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
+    let used = std::fs::OpenOptions::new().write(true).open(used).unwrap();
+    used.set_modified(long_ago).unwrap();
+    drop(used);
+    let look = "ls out 2>/dev/null; cat a.txt";
+    let third = tree(3);
+    let ran = run(&mut pc.client, &third, look).await;
+    assert_eq!(ran.out, "built\ncommitted\n");
+    assert_eq!(folders(&laptop), 2 + 1);
+
+    // One more than there can be takes over the one unused longest.
+    for (nth, found) in [(4, ""), (5, ""), (6, "built\n")] {
+        let ran = run(&mut pc.client, &tree(nth), look).await;
+        assert_eq!(ran.out, format!("{found}committed\n"), "tree {nth}");
+    }
+    assert_eq!(folders(&laptop), 4 + 1);
+    let ran = run(&mut pc.client, &third, "cat out/built").await;
+    assert_eq!(ran.out, "mine\n", "the one used after it is still its own");
 }
 
 /// Plays how busy a device is, in percent of its CPU.
@@ -1076,12 +1158,14 @@ async fn a_heavy_command_on_a_full_pc_goes_to_a_device_with_room() {
         config.run_limits.find_within = Duration::from_secs(60);
         config.run_limits.named_for = Duration::from_secs(600);
         config.run_limits.no_room_for = Duration::ZERO;
+        config.device_kind = DeviceKind::Desktop;
     };
     let mut pc = Device::start_with(network.clone(), "PC", Arc::new(setup)).await;
     let load = laptop_load.clone();
     let setup = move |config: &mut CoreConfig| {
         config.free_space = plenty;
         config.load_source = Some(Arc::new(load.clone()));
+        config.device_kind = DeviceKind::Laptop;
     };
     let mut laptop = Device::start_with(network, "Laptop", Arc::new(setup)).await;
     let (_dir, repo) = project();
@@ -1135,10 +1219,30 @@ async fn a_heavy_command_on_a_full_pc_goes_to_a_device_with_room() {
     laptop_load.cpu.store(10, Ordering::SeqCst);
     pc_load.now(60).await;
     assert_eq!(agent.held(test, &repo, None).await, None);
+
+    // All tests of a Cargo project go there first, with room here too.
+    std::fs::write(repo.join("Cargo.toml"), "").unwrap();
+    for stays in [
+        "cargo test one_of_them",
+        "cargo build",
+        "cargo test # stays here",
+    ] {
+        assert_eq!(agent.held(stays, &repo, None).await, None, "{stays}");
+    }
+    let why = agent.held(test, &repo, None).await.unwrap();
+    assert!(
+        why.contains("Whole test runs go to the owner's Laptop first"),
+        "{why}"
+    );
+    assert_eq!(run(&mut pc.client, &repo, "true").await.ended, Ok(0));
+    laptop_load.cpu.store(90, Ordering::SeqCst);
+    assert_eq!(agent.held(test, &repo, None).await, None);
+    laptop_load.cpu.store(10, Ordering::SeqCst);
+    std::fs::remove_file(repo.join("Cargo.toml")).unwrap();
     pc_load.now(100).await;
     assert!(agent.held(test, &repo, None).await.is_some());
 
-    // While a command of the project runs there, the next one would only wait for it.
+    // While a command of the project runs there, the next one starts here.
     let mut window = pc.window().await;
     let there = repo.clone();
     let running = tokio::spawn(async move { run(&mut window, &there, "sleep 100").await });

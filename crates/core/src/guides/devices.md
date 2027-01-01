@@ -1,6 +1,6 @@
 # Heavy work on another device
 
-Heavy commands run on this PC while it has room. When it is full and one is about to start, Feresa holds it and names a device with room: run it there, no need to ask the owner. Never pick a device yourself. The owner can also name one for this session.
+Heavy commands run on this PC while it has room, except whole test runs of a Cargo project, which go to the laptop first. Feresa holds a command that is to run elsewhere and names the device: run it there, no need to ask the owner. What the tests need from the same line goes along, such as a build before them. Never pick a device yourself. The owner can also name one for this session.
 
 Run each command in Bash as `{run} '<command>'`, with the device's name for `<device>`. It is like any other command: describe it, and put a long one in the background.
 

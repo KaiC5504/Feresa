@@ -20,10 +20,8 @@ use windows_sys::Win32::System::Threading::{
 use crate::git_bash;
 use crate::programs::Follower;
 
-/// Cargo's files without what only a debugger or the next edit of one file needs: less than half
-/// the size.
-const SMALL_BUILDS: [(&str, &str); 3] = [
-    ("CARGO_INCREMENTAL", "0"),
+/// Cargo's files without what only a debugger needs.
+const SMALL_BUILDS: [(&str, &str); 2] = [
     ("CARGO_PROFILE_DEV_DEBUG", "0"),
     ("CARGO_PROFILE_TEST_DEBUG", "0"),
 ];
