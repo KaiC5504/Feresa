@@ -35,6 +35,10 @@ pub struct HomeSession {
     /// The device it went to, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to: Option<String>,
+    /// How many times it changed hands between devices, so that of two copies the phone holds it
+    /// can tell the newer one. `None` from a Feresa that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -277,8 +277,8 @@ import UserNotifications
     private func shows(_ thread: String) -> Bool { path.contains { $0.isAbout(thread) } }
 
     /// `device` is what sent the owner here says of where the chat is, which Home may not know yet.
-    func show(thread: String, item: String, on device: String? = nil) {
-        if let device { phone?.isOn(threadId: thread, device: device) }
+    func show(thread: String, item: String, on device: String? = nil, since date: Date = .now) {
+        if let device { phone?.isOn(threadId: thread, device: device, atMs: Int64(date.timeIntervalSince1970 * 1000)) }
         let ask = home.sessions.flatMap(\.asks).first { $0.itemId == item }
         let page: Page = if let ask, ask.hasOwnPage { .ask(thread: thread, item: item) } else { .chat(thread: thread) }
         inside[thread] = nil
@@ -343,7 +343,7 @@ import UserNotifications
             guard phone.devices().contains(where: { $0.id == device }) else {
                 return .refused("That device is no longer paired. Remove this iPhone in Feresa there too.")
             }
-            phone.isOn(threadId: thread, device: device)
+            phone.isOn(threadId: thread, device: device, atMs: nil)
         }
         if let first = going[item] { return await first.value }
         let sending = Task { await send(phone, thread, item, answer) }

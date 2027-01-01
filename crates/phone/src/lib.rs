@@ -115,9 +115,10 @@ impl Phone {
         safely(|| self.all.with_page(&thread_id).view()).flatten()
     }
 
-    /// A notification said which device a chat is on, which may not be on Home yet.
-    pub fn is_on(&self, thread_id: String, device: String) {
-        safely(|| self.all.said(thread_id, device));
+    /// A notification said which device a chat is on, which may not be on Home yet. `at_ms` is
+    /// when it came, without one now.
+    pub fn is_on(&self, thread_id: String, device: String, at_ms: Option<i64>) {
+        safely(|| self.all.said(thread_id, device, at_ms));
     }
 
     pub fn home(&self) -> HomeView {

@@ -92,6 +92,11 @@ pub struct Session {
     pub pull: Option<GithubLink>,
     #[serde(default, skip_serializing_if = "SessionPlace::is_here")]
     pub place: SessionPlace,
+    /// How many times it changed hands between devices. Of two devices with a copy, the one with
+    /// the higher number knows better where it runs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(as = "Option<u64>", optional)]
+    pub epoch: u64,
     /// The name of the project this chat without one became.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -352,8 +357,8 @@ impl ThreadMeta {
     }
 }
 
-fn is_zero(value: &u32) -> bool {
-    *value == 0
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// A sub-agent, shell command, monitor or workflow the agent runs in the background.

@@ -29,6 +29,7 @@ impl Phone {
     /// also when this fails because its device is out of reach.
     pub async fn open_chat(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
         let device = self.all.with_chat(&thread_id);
+        self.all.leave_elsewhere(&device, &thread_id);
         let page = device.attempt(|shared| async move {
             let _need = shared.need();
             let saved = shared.saved_chat(&thread_id);

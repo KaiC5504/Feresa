@@ -1606,6 +1606,7 @@ mod tests {
             more_issues: Vec::new(),
             pull: None,
             place: feresa_protocol::SessionPlace::Here,
+            epoch: 0,
             became: None,
             created_ms: 0,
             updated_ms: 0,

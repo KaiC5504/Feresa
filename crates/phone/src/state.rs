@@ -16,6 +16,7 @@ use feresa_phone_protocol::{
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
+use crate::all::Told;
 use crate::chat::{Chat, ITEMS};
 use crate::device::{Knows, Own};
 use crate::drive::ADDRS;
@@ -373,23 +374,51 @@ impl State {
 
     /// All but whether the chat is on disk.
     pub fn knows(&self, thread_id: &str) -> Knows {
-        let mut listed = self.home.iter().filter(|one| {
+        if self.is_open(thread_id)
+            || !self.waiting_messages(thread_id).is_empty()
+            || self.links_to(thread_id).next().is_some()
+        {
+            Knows::Holds
+        } else if self.lists(thread_id).is_some() {
+            Knows::Listed
+        } else {
+            Knows::Nothing
+        }
+    }
+
+    /// The session on Home that says it has the chat.
+    fn lists(&self, thread_id: &str) -> Option<&HomeSession> {
+        self.home.iter().find(|one| {
             one.thread_id == thread_id || one.asks.iter().any(|ask| ask.thread_id == thread_id)
-        });
-        let links_to = |chat: &Chat| {
-            let about = chat.page.as_ref().and_then(|page| page.about.as_ref());
+        })
+    }
+
+    /// The pages held that link to this chat, which are of chats beside it in its session.
+    fn links_to(&self, thread_id: &str) -> impl Iterator<Item = &ChatPage> {
+        let pages = self.chats.values().filter_map(|chat| chat.page.as_ref());
+        pages.filter(move |page| {
+            let about = page.about.as_ref();
             about.is_some_and(|about| about.chats.iter().any(|it| it.thread_id == thread_id))
-        };
-        match listed.next() {
-            Some(one) if one.moved_to.is_none() => Knows::Lists,
-            _ if self.is_open(thread_id)
-                || !self.waiting_messages(thread_id).is_empty()
-                || self.chats.values().any(links_to) =>
-            {
-                Knows::Holds
-            }
-            Some(_) => Knows::Moved,
-            None => Knows::Nothing,
+        })
+    }
+
+    /// The session a chat is in, as far as Home or a page held here says.
+    pub fn session_of(&self, thread_id: &str) -> Option<String> {
+        if let Some(session) = self.lists(thread_id) {
+            return Some(session.session_id.clone());
+        }
+        let own = self
+            .chats
+            .get(thread_id)
+            .and_then(|chat| chat.page.as_ref());
+        let page = own.or_else(|| self.links_to(thread_id).next())?;
+        Some(page.session_id.clone())
+    }
+
+    pub fn told(&self) -> Told {
+        Told {
+            current: self.is_current(),
+            seen_ms: self.seen(),
         }
     }
 

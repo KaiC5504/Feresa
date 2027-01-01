@@ -201,7 +201,8 @@ struct ChatScreen: View {
         }
         #endif
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, now in drawn.place = now }
-        .task { trouble = await model.open(thread) }
+        // A session that moves to another device while it is open goes on from there.
+        .task(id: model.device(of: thread)?.id) { trouble = await model.open(thread) }
         .task(id: page == nil) {
             // By then it has settled, so a chat that stays empty shows as one.
             try? await Task.sleep(for: .seconds(1))

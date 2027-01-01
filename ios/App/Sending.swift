@@ -89,9 +89,9 @@ extension Model {
                     threadId: thread, text: mine.text, pictures: mine.photos.map(\.picture), videos: videos(of: mine),
                     withinMs: 25_000)
                 feel()
-            } catch PhoneError.OutOfReach {
+            } catch PhoneError.OutOfReach(let device) {
                 if !isInFront, !files.moves(for: thread) {
-                    await noteWaiting(thread)
+                    await noteWaiting(thread, for: device ?? name(nil))
                 }
             } catch {
                 readWaiting(thread)
@@ -112,15 +112,16 @@ extension Model {
         defer { UIApplication.shared.endBackgroundTask(time) }
         if await phone.deliver(withinMs: 25_000) { return true }
         if !isInFront, let left = phone.home().waiting.first(where: { $0.refused == nil && !files.moves(for: $0.threadId) }) {
-            await noteWaiting(left.threadId)
+            await noteWaiting(left.threadId, for: name(device(left.device)))
         }
         return false
     }
 
-    private func noteWaiting(_ thread: String) async {
+    /// `pc` is the device that is to have it, which its session may have left since.
+    private func noteWaiting(_ thread: String, for pc: String) async {
         await note(
-            "Your message still waits for \(pc(of: thread))",
-            "It is kept on your iPhone and goes when \(pc(of: thread)) is back.",
+            "Your message still waits for \(pc)",
+            "It is kept on your iPhone and goes when \(pc) is back.",
             thread: thread, item: thread, final: false)
     }
 

@@ -71,7 +71,7 @@ impl Phone {
             Reply::Forked { thread_id } => {
                 // Home may not list it yet.
                 if let Some(id) = device.id() {
-                    self.all.said(thread_id.clone(), id);
+                    self.all.said(thread_id.clone(), id, None);
                 }
                 Ok(thread_id)
             }

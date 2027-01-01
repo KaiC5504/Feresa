@@ -24,7 +24,7 @@ const SELECT: &str =
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
         s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
-        s.safe_to_remove, s.place_json, s.works_in, s.left_json, s.became
+        s.safe_to_remove, s.place_json, s.works_in, s.left_json, s.became, s.epoch
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -150,6 +150,7 @@ pub fn create_as(
         more_issues: Vec::new(),
         pull: None,
         place: SessionPlace::Here,
+        epoch: 0,
         became: None,
         created_ms: now,
         updated_ms: now,
@@ -736,6 +737,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         more_issues: from_json(row, 18)?.unwrap_or_default(),
         pull,
         place: from_json(row, 20)?.unwrap_or_default(),
+        epoch: u64::try_from(row.get::<_, i64>(24)?).unwrap_or_default(),
         became: row.get(23)?,
         created_ms: row.get(9)?,
         updated_ms: row.get(10)?,

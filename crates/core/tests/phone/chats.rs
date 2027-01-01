@@ -225,10 +225,10 @@ async fn a_session_that_moves_away_neither_asks_nor_takes_answers() {
         .await;
     assert_eq!(link.open(&thread.id).await.mark, Mark::NeedsYou);
     let core = lab.running.core.clone();
-    let put = async |place: SessionPlace| {
+    let put = async |place: SessionPlace, epoch: u64| {
         let id = thread.session_id.clone();
         let put = core.commit(move |db, out| {
-            let session = sessions::set_place(db, &id, &place, 0)?.unwrap();
+            let session = sessions::set_place(db, &id, &place, epoch)?.unwrap();
             out.broadcast::<OnSessionChanged>(&session);
             Ok(())
         });
@@ -236,7 +236,8 @@ async fn a_session_that_moves_away_neither_asks_nor_takes_answers() {
     };
 
     let device = || "Laptop".to_owned();
-    put(SessionPlace::Moving { device: device() }).await;
+    assert_eq!(home[0].epoch, Some(0));
+    put(SessionPlace::Moving { device: device() }, 0).await;
     link.home_until(&mut home, |home| {
         waiting(home).is_empty()
             && home[0].group == Group::Working
@@ -249,16 +250,19 @@ async fn a_session_that_moves_away_neither_asks_nor_takes_answers() {
 
     let device_id = DeviceId("5f0c".into());
     let device = device();
-    put(SessionPlace::Moved { device_id, device }).await;
+    put(SessionPlace::Moved { device_id, device }, 1).await;
     link.home_until(&mut home, |home| {
         waiting(home).is_empty() && home[0].group == Group::Quiet
     })
     .await;
+    let left = (home[0].moved_to.as_deref(), home[0].epoch);
+    assert_eq!(left, (Some("Laptop"), Some(1)));
     assert_eq!(link.open(&thread.id).await.mark, Mark::Idle);
 
-    put(SessionPlace::Here).await;
+    put(SessionPlace::Here, 2).await;
     link.home_until(&mut home, |home| waiting(home) == ["one"])
         .await;
+    assert_eq!(home[0].epoch, Some(2));
     lab.stop().await;
 }
 

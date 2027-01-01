@@ -66,14 +66,12 @@ pub struct Device {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Knows {
     Nothing,
-    /// The session went to another device.
-    Moved,
+    /// Its session is on Home, but counts where it is now.
+    Listed,
     /// Seen there once.
     Saw,
     /// It is open, a message for it waits, or an open chat links to it.
     Holds,
-    /// Its session is on Home.
-    Lists,
 }
 
 impl Device {
@@ -167,7 +165,7 @@ impl Device {
         let known = self.shared.lock().knows(thread_id);
         let on_disk = || saved::load_chat(&self.shared.dir, thread_id).is_some();
         match known {
-            Knows::Nothing | Knows::Moved if on_disk() => Knows::Saw,
+            Knows::Nothing | Knows::Listed if on_disk() => Knows::Saw,
             known => known,
         }
     }
