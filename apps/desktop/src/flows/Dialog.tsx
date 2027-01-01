@@ -239,7 +239,7 @@ function landingLosses(check?: DeleteCheck): string[] {
   const merging = (check?.merging ?? []).map(
     (pull) => `Pull request #${pull} is not merged yet, and Feresa will not merge it any more`,
   );
-  return check?.after_merge ? [...merging, "What runs after a merge has not ended, and no Claude could fix a failure"] : merging;
+  return check?.after_merge ? [...merging, "What follows a merge has not ended, and no Claude could fix a failure"] : merging;
 }
 
 /**

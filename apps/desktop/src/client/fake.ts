@@ -51,6 +51,7 @@ import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
 import type { ProjectCheck } from "../protocol/ProjectCheck";
 import type { AfterMerge } from "../protocol/AfterMerge";
+import type { AppInstall } from "../protocol/AppInstall";
 import type { Landing } from "../protocol/Landing";
 import type { ProjectProposal } from "../protocol/ProjectProposal";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
@@ -255,7 +256,7 @@ export function createFakeConnection(seed: {
   };
   let projects = [...seed.projects];
   let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
-  const startSettings = new Map<string, { skill?: string; files: string[]; after_merge?: string }>();
+  const startSettings = new Map<string, { skill?: string; files: string[]; after_merge?: string; app_install?: AppInstall }>();
   const startSettingsOf = (id: string): StartSettings => {
     if (!projects.some((p) => p.id === id)) throw new RpcFailure("not_found", "That project is not in Feresa.");
     const kept = startSettings.get(id) ?? { skill: "efficient", files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/"] };
@@ -637,7 +638,7 @@ export function createFakeConnection(seed: {
   };
 
   const closeAfterMerge = (id: string, state: AfterMerge["state"]) => {
-    const { before: _, ...open } = afterMergeNamed(id);
+    const { before: _, app_paths_before: __, ...open } = afterMergeNamed(id);
     if (open.state !== "open") throw new RpcFailure("conflict", "This card is closed.");
     const saved: AfterMerge = { ...open, state, revision: open.revision + 1 };
     afterMerges = afterMerges.map((a) => (a.id === id ? saved : a));
@@ -858,9 +859,10 @@ export function createFakeConnection(seed: {
       return seed.commands?.[project_id] ?? [];
     },
     "project.start_settings": ({ project_id }) => startSettingsOf(project_id),
-    "project.set_start_settings": ({ project_id, skill, files, after_merge }) => {
+    "project.set_start_settings": ({ project_id, skill, files, after_merge, app_install }) => {
       const after = after_merge ?? startSettings.get(project_id)?.after_merge;
-      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files, ...(after ? { after_merge: after } : {}) });
+      const install = app_install ?? startSettings.get(project_id)?.app_install;
+      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files, ...(after ? { after_merge: after } : {}), ...(install?.command ? { app_install: install } : {}) });
       return startSettingsOf(project_id);
     },
     "project.untracked": ({ project_id, folder }) => seed.untracked?.[project_id]?.[folder] ?? [],
@@ -1523,13 +1525,16 @@ export function createFakeConnection(seed: {
       changed("landing.changed", { session_id });
       return {};
     },
-    "after_merge.propose": ({ thread_id, command, why }) => {
+    "after_merge.propose": ({ thread_id, command, why, app_paths }) => {
       const project = projects.find(
         (p) => p.id === sessions.find((s) => s.id === threads.find((t) => t.id === thread_id)?.session_id)?.project_id,
       );
       if (project === undefined) throw new RpcFailure("not_found", `no thread ${thread_id}`);
-      for (const { id } of afterMerges.filter((a) => a.project_id === project.id && a.state === "open")) closeAfterMerge(id, "replaced");
-      const before = startSettings.get(project.id)?.after_merge;
+      const older = (a: AfterMerge) =>
+        a.project_id === project.id && a.state === "open" && (a.app_paths === undefined) === (app_paths === undefined);
+      for (const { id } of afterMerges.filter(older)) closeAfterMerge(id, "replaced");
+      const kept = startSettings.get(project.id);
+      const before = app_paths === undefined ? kept?.after_merge : kept?.app_install?.command;
       const made: AfterMerge = {
         id: `fake-after-merge-${nextId++}`,
         revision: 1,
@@ -1539,6 +1544,8 @@ export function createFakeConnection(seed: {
         command,
         why,
         ...(before ? { before } : {}),
+        ...(app_paths === undefined ? {} : { app_paths }),
+        ...(app_paths !== undefined && kept?.app_install ? { app_paths_before: kept.app_install.paths } : {}),
         state: "open",
       };
       afterMerges.push(made);
@@ -1550,7 +1557,9 @@ export function createFakeConnection(seed: {
     "after_merge.decide": ({ id, approve }) => {
       const closed = closeAfterMerge(id, approve ? "approved" : "declined");
       const { skill_ready: _, ...kept } = startSettingsOf(closed.project_id);
-      if (approve) startSettings.set(closed.project_id, { ...kept, after_merge: closed.command });
+      const { command, app_paths } = closed;
+      const now = app_paths === undefined ? { after_merge: command } : { app_install: { command, paths: app_paths } };
+      if (approve) startSettings.set(closed.project_id, { ...kept, ...now });
       return closed;
     },
     "work_through.list": () => works,

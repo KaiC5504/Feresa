@@ -93,12 +93,47 @@ describe("start settings", () => {
     expect(field(await show()).value).toBe("");
   });
 
+  it("keeps_how_the_iphone_app_is_installed_and_clears_it", async () => {
+    const { dialog, show, saved } = await open();
+    const field = (of: typeof dialog) =>
+      of.getByRole("textbox", { name: "Install the iPhone app after a merge" }) as HTMLTextAreaElement;
+    const paths = (of: typeof dialog) => of.queryByRole("textbox", { name: "What the app is built from" }) as HTMLTextAreaElement;
+    const save = async (of: typeof dialog) => {
+      fireEvent.click(of.getByRole("button", { name: "Save" }));
+      await settle();
+    };
+    expect(field(dialog).value).toBe("");
+    expect(paths(dialog)).toBeNull();
+    fireEvent.input(field(dialog), { target: { value: "python scripts/mac.py phone\n" } });
+    fireEvent.input(paths(dialog), { target: { value: "ios, crates\\phone\n\nios\n" } });
+    await save(dialog);
+    const install = { command: "python scripts/mac.py phone", paths: ["ios", "crates/phone"] };
+    expect(saved()[0]).toMatchObject({ app_install: install });
+
+    const again = await show();
+    expect(field(again).value).toBe(install.command);
+    expect(paths(again).value).toBe("ios\ncrates/phone");
+    await save(again);
+    expect(saved()[1]).not.toHaveProperty("app_install.command");
+
+    const fewer = await show();
+    fireEvent.input(paths(fewer), { target: { value: "" } });
+    await save(fewer);
+    expect(saved()[2]).toMatchObject({ app_install: { command: install.command, paths: [] } });
+
+    const last = await show();
+    fireEvent.input(field(last), { target: { value: " " } });
+    await save(last);
+    expect(saved()[3]).toMatchObject({ app_install: { command: "", paths: [] } });
+    expect(field(await show()).value).toBe("");
+  });
+
   it("a_folder_without_git_has_only_the_skill_and_keeps_its_files", async () => {
     const plain = seed.projects.map((p) => (p.id === "feresa" ? { ...p, is_git: false } : p));
     const { dialog, saved } = await open("Feresa", plain);
     expect(dialog.queryByText("Copy into new worktrees")).toBeNull();
     expect(dialog.queryByRole("button", { name: "Add files" })).toBeNull();
-    expect(dialog.queryByRole("textbox", { name: "Run after a merge" })).toBeNull();
+    expect(dialog.queryByRole("textbox")).toBeNull();
     fireEvent.click(dialog.getByRole("button", { name: "Skill to start issues with /efficient" }));
     fireEvent.click(dialog.getByRole("option", { name: /^\/ship/ }));
     fireEvent.click(dialog.getByRole("button", { name: "Save" }));
