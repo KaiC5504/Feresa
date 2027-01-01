@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/readme/logo-white.svg" />
-    <img src="docs/icon/feresa-logo.svg" alt="Feresa's logo, a crescent moon ringed by a comet" width="104" />
+    <img src="docs/readme/logo-black.svg" alt="Feresa's logo, a crescent moon ringed by a comet" width="104" />
   </picture>
 </p>
 
@@ -98,14 +98,11 @@ Pair your PC and laptop. Move a session from one to the other on the same networ
 
 **Also in there:**
 
-- **Terminals** in tabs beside the chat, on this PC or an SSH host. They keep their shells when Feresa updates.
-- **Files**: each session's folder as a tree, with tabs to edit in.
-- **Rewind and fork**: take a chat back to an earlier message, or carry on from there in a new one.
-- **Issues without GitHub**: a project with no remote keeps its issues on your PC.
-- **Apps in tabs**: Godot's own window, an iOS simulator on a Mac, or the screen of another device.
-- **Nothing left behind**: every program a session started is listed, and stops with one click.
-- **Updates that stop nothing**: agents and terminals live in a small helper process, so most updates go in while they work.
-- **Speed that is measured**: a check fails when a new session takes over 150 ms, or a chat of 2,000 items over 60 ms.
+- **Terminals** on this PC or an SSH host
+- **Files** in a tree, with tabs to edit in
+- **Rewind and fork** a chat from any earlier message
+- **Apps in tabs**: Godot, an iOS simulator on a Mac, or another device's screen
+- **Updates** that mostly go in while your agents work
 
 ## On your iPhone
 
@@ -113,39 +110,28 @@ Pair your PC and laptop. Move a session from one to the other on the same networ
   <img src="docs/readme/iphone.webp" alt="Feresa on the iPhone" width="100%" />
 </p>
 
-See what your agents are doing, answer their questions and prompts, chat, and start new sessions. The phone talks straight to your own computers. The app is at an early stage and not in the App Store: you build it yourself on a Mac (see [progress.md](docs/progress.md#the-iphone-app)).
+See what your agents are doing, answer them, and start new sessions. The link to your computers is encrypted end to end. The app is early and not in the App Store: you [build it on a Mac](docs/progress.md#the-iphone-app).
 
 ## Your subscription, the official way
 
-Feresa runs your own unmodified `claude` as a child process. You sign in through Claude Code's own login, and Feresa never reads, stores or passes on your credentials. It removes API-key variables from the agent's environment, so turns run on your Claude subscription rather than API billing.
+Feresa runs your own unmodified `claude` on your own sign-in. It never reads, stores or passes on your credentials, and it removes API keys from the agent's environment, so work runs on your subscription.
 
 Feresa is not made by, affiliated with or endorsed by Anthropic.
 
 ## Install
 
-There is no download yet: you build it once, and later builds go in from inside the app.
+There is no download yet, so you build it once. You need Windows 11, PowerShell 7, git, Node 24, Rust with the MSVC build tools, and Claude Code signed in. The GitHub pages also need `gh`, signed in.
 
-You need:
-
-- Windows 11
-- Rust 1.100.1 with the MSVC build tools (`rust-toolchain.toml` picks the version)
-- Node 24 with npm
-- git
-- Claude Code installed and signed in
-- the GitHub CLI `gh`, signed in, for the GitHub pages
-
-```
+```powershell
 git clone https://github.com/KaiC5504/Feresa.git
 cd Feresa\apps\desktop
 npm install
 cd ..\..
 tools\update.ps1
-tools\install.ps1
+tools\install.ps1 -To "$env:LOCALAPPDATA\Programs\Feresa"
 ```
 
-The release build keeps its data in `%LOCALAPPDATA%\Feresa`, with database backups in `%LOCALAPPDATA%\Feresa Backups`.
-
-`tools\update.ps1` builds everything and puts the window's files into `%LOCALAPPDATA%\Feresa\window`; `tools\install.ps1` copies the three programs to `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. After that, the running app picks up every build that `tools\update.ps1` stages. [progress.md](docs/progress.md#updating) covers updating in full.
+Then open Feresa from Start. [More on installing and updating](docs/progress.md#getting-it-onto-another-computer).
 
 ## How it works
 
@@ -161,67 +147,9 @@ flowchart LR
   helper --> shells["your shells"]
 ```
 
-| Program | Built from |
-|---|---|
-| `feresa.exe` | `apps/desktop` (Electron, SolidJS), `crates/launcher` |
-| `feresa-core.exe` | `crates/core` (Rust, SQLite) |
-| `feresa-helper.exe` | `crates/helper` (Rust) |
-
-The core talks to `claude` over its `stream-json` protocol (see [claude-wire.md](docs/notes/claude-wire.md)).
-
 ## Developing
 
-Debug builds never call the real Claude Code. They talk to a fake `claude` that answers from a script, with no account, no network and no tokens:
-
-```
-cargo build -p feresa-agents --bin feresa-fake-claude
-```
-
-It answers `ok` to any message. `count to N slowly` streams a turn with a question, a command and a background agent.
-
-- Set `FERESA_CLAUDE_EXE=real` to use Claude Code itself.
-- Debug builds are named Feresa Dev and keep their data apart from the release build.
-- `FERESA_DATA_DIR` and `FERESA_BACKUP_DIR` point the app at other folders.
-
-Checks:
-
-| Check | Command |
-|---|---|
-| Rust tests | `cargo test --workspace` |
-| Lints and format | `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` |
-| Window tests | `npm test` in `apps\desktop` |
-| Types | `npm run typecheck` in `apps\desktop` |
-| Measured speed checks (headless browser) | `npm run measure` in `apps\desktop` |
-
-GitHub Actions runs format, types, the window tests, clippy and the Rust tests on every pull request and every push to `main`.
-
-The pictures on this page are of the real window with made-up work: `node docs/readme/pictures.mjs` takes them again.
-
-<details>
-<summary><strong>Repository layout</strong></summary>
-
-```
-apps/desktop/          the window: SolidJS interface (src), and Electron's main program (electron)
-crates/core/           feresa-core: sessions, database, git, GitHub, MCP server
-crates/agents/         drives agent CLIs (Claude Code), plus the fake claude for tests
-crates/launcher/       feresa.exe as installed: opens the window, and stands in for it during an update
-crates/shell/          what the window asks of Windows: updates, notifications, files, sign-ins, downloads
-crates/shell-node/     the same as a native module for Electron
-crates/helper/         feresa-helper: holds agent processes and terminals
-crates/protocol/       the window <-> core protocol, exported to TypeScript
-crates/helper-protocol/ the core <-> helper protocol
-crates/link/           the link between paired computers
-crates/phone/          the iPhone app's link and saved data
-crates/phone-protocol/ the phone <-> core protocol
-ios/                   the iPhone app: SwiftUI
-scripts/               builds the iPhone app on a Mac
-tools/                 install, update, end-to-end, icon and font scripts
-docs/                  brief, decisions, progress and protocol notes
-```
-
-</details>
-
-[brief.md](docs/brief.md) says what Feresa is and how it looks, [decisions.md](docs/decisions.md) records every design decision by topic, and [progress.md](docs/progress.md) covers building, updating and checking.
+Debug builds use a fake `claude` by default, so testing costs no tokens. [progress.md](docs/progress.md) covers building and checks, [brief.md](docs/brief.md) the design.
 
 ## The name
 

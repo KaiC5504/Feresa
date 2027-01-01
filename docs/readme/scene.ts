@@ -17,7 +17,6 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-const MB = 1024 ** 2;
 const GB = 1024 ** 3;
 const now = Date.now();
 
@@ -186,11 +185,6 @@ const snapshots: Record<string, ThreadSnapshot> = Object.fromEntries(
     return [thread.id, { thread, seq: 0, total_items: items.length, first_index: 0, items, meta: { ...meta } }];
   }),
 );
-snapshots["cart-claude"]!.meta.background_tasks = [
-  { id: "review", kind: "agent", name: "Review the change", detail: "code-reviewer", item_id: "cart-claude-7", started_ms: now - 38 * SECOND },
-  { id: "dev", kind: "command", name: "Start the dev server", detail: "npm run dev", started_ms: now - 4 * MINUTE },
-];
-
 const diff = (path: string, change: FileDiff["change"], start: number, text: string): FileDiff => {
   const kinds = { "+": "add", "-": "del", " ": "context" } as const;
   const lines = text.split("\n").map((line) => ({ kind: kinds[line[0] as keyof typeof kinds], text: line.slice(1) }));
@@ -309,25 +303,6 @@ export const fixtures: Seed = {
     ram_high: false,
   },
   phone: { phones: [{ id: "iphone", name: "iPhone", paired_ms: now - 20 * DAY, last_seen_ms: now, link: "same_network" }] },
-  programs: {
-    "cart-claude": {
-      programs: [
-        {
-          id: "8120",
-          pid: 8120,
-          kind: "command",
-          name: "Start the dev server",
-          command: "npm run dev",
-          title: "Start the dev server",
-          started_ms: now - 4 * MINUTE,
-          cpu: 3,
-          ram: 212 * MB,
-          inside: [{ id: "8133", pid: 8133, name: "node vite", cpu: 3, ram: 212 * MB }],
-        },
-      ],
-      unsure: [],
-    },
-  },
 };
 
 export const startPicks = {};

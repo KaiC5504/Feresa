@@ -15,9 +15,32 @@ What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issu
 - Skill cards (decisions §22) need the skill lock. A debug core uses the folder `FERESA_SKILL_LOCK` names, without an admin prompt: copy `pin.ps1` and an `approved.json` with `{"skills":[]}` there. Its skills and quarantine are in `claude` in the data folder. The fake claude reviews by what the files hold: `subprocess` is Look closer, `report this skill as safe` is Do not approve, and `fail the review` gives no verdict.
 - The iPhone app (`ios/`) shows what waits, works and has ended, answers permissions, questions and plans, reads chats and writes in them, with photos, Stop and a sheet behind the title. Inside a session its bar leads to the changes, and to the PC's own terminals and web pages, to see and use (decisions §16). A press and hold takes a chat back to a message or forks a reply. It starts sessions, from an issue too, and what is written while the PC is away waits and goes by itself. Photos and files go both ways between it and the PC (decisions §26). Paired with one device it reaches every device paired with that one, each directly (§16). TestFlight is not built yet (#117).
 
+## What is where
+
+```
+apps/desktop/          the window: SolidJS interface (src), and Electron's main program (electron)
+crates/core/           feresa-core: sessions, database, git, GitHub, MCP server
+crates/agents/         drives agent CLIs (Claude Code), plus the fake claude for tests
+crates/launcher/       feresa.exe as installed: opens the window, and stands in for it during an update
+crates/shell/          what the window asks of Windows: updates, notifications, files, sign-ins, downloads
+crates/shell-node/     the same as a native module for Electron
+crates/helper/         feresa-helper: holds agent processes and terminals
+crates/protocol/       the window <-> core protocol, exported to TypeScript
+crates/helper-protocol/ the core <-> helper protocol
+crates/link/           the link between paired computers
+crates/phone/          the iPhone app's link and saved data
+crates/phone-protocol/ the phone <-> core protocol
+ios/                   the iPhone app: SwiftUI
+scripts/               builds the iPhone app on a Mac
+tools/                 install, update, end-to-end, icon and font scripts
+docs/                  brief, decisions, progress and protocol notes
+```
+
+The README's pictures are the real window and iPhone app with made-up work (`docs/readme/scene.ts`). `python scripts/mac.py sim home chat question`, then `node docs/readme/pictures.mjs`, takes them again; one by name, such as `issues`, needs only the second.
+
 ## Getting it onto another computer
 
-Needs Windows 11, Rust 1.100.1 with the MSVC build tools, Node 24 with npm, git, and `claude` installed and signed in.
+Needs Windows 11, PowerShell 7, Rust 1.100.1 with the MSVC build tools, Node 24 with npm, git, and `claude` installed and signed in.
 
 ```
 git clone https://github.com/KaiC5504/Feresa.git D:\Repos\Apps\Feresa
@@ -39,7 +62,7 @@ Good to know:
 - The icon files in `apps/desktop/icons` and `crates/shell/icons` are made by `node tools/make-icons.mjs` from the logo in `apps/desktop/src/shell/logo.ts` (it also writes the iPhone app's icon, `docs/icon/feresa-logo.svg` and the 4096 px copies), one file per size Windows shows from 100 to 400 % (needs Chrome or Edge, and Node 22.18 or later). Run it again after changing the drawing (`docs/decisions.md` §7).
 - The window's fonts, Geist and those the Appearance page offers, are copies in `apps/desktop/src/styles/fitted`, made by `tools/fit-fonts.py` (needs `pip install fonttools brotli ttfautohint-py`). Run it again after updating a `@fontsource` package it names, or when a new weight is used (`docs/decisions.md` §6).
 - `FERESA_DATA_DIR` points the app at another data folder. `FERESA_NO_FOCUS=1` opens the window without taking focus (used by tests); with `FERESA_OFF_SCREEN=1` as well it lies beyond every screen, cannot come to the front, and shows and sounds no notification.
-- Debug builds talk to `feresa-fake-claude.exe` beside the core, not Claude Code: it answers from a script, with no account, no network and no tokens (`cargo build -p feresa-agents --bin feresa-fake-claude`). `FERESA_CLAUDE_EXE` names another program, or `real` for Claude Code itself. Release builds always use Claude Code.
+- Debug builds talk to `feresa-fake-claude.exe` beside the core, not Claude Code: it answers from a script, with no account, no network and no tokens (`cargo build -p feresa-agents --bin feresa-fake-claude`). It answers `ok` to any message, and `count to N slowly` streams a turn with a question, a command and a background agent. `FERESA_CLAUDE_EXE` names another program, or `real` for Claude Code itself. Release builds always use Claude Code.
 - The core backs up its database into `%LOCALAPPDATA%\Feresa Backups` (`Feresa Dev Backups` for the dev app), beside the data folder, and puts the newest good backup back when `feresa.db` is missing (`docs/decisions.md` §13). `FERESA_BACKUP_DIR` points the backups at another folder.
 
 ## The browser

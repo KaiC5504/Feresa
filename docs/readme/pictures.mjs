@@ -62,9 +62,9 @@ async function save(name, width, height, layers) {
         const h = (w * image.height) / image.width;
         if (rim > 0) {
           to.save();
-          to.shadowColor = "#000c";
-          to.shadowBlur = 60;
-          to.shadowOffsetY = 20;
+          to.shadowColor = "#0009";
+          to.shadowBlur = 40;
+          to.shadowOffsetY = 14;
           shape(x - rim, y - rim, w + 2 * rim, h + 2 * rim, round + rim);
           to.fillStyle = "#050505";
           to.fill();
@@ -85,7 +85,7 @@ async function save(name, width, height, layers) {
           to.stroke();
         }
       }
-      return canvas.toDataURL("image/webp", 0.9);
+      return canvas.toDataURL("image/webp", 0.93);
     },
     { width, height, layers },
   );
@@ -112,20 +112,23 @@ const noSidebar = (page) => page.keyboard.press("Control+b");
 
 const pictures = {
   async logo() {
-    const black = readFileSync(join(repo, "docs/icon/feresa-logo.svg"), "utf8");
-    writeFileSync(join(here, "logo-white.svg"), black.replaceAll('"#111"', '"#fff"'));
+    // Without the room the icon keeps around the drawing, which reads as a gap above the name.
+    const logo = readFileSync(join(repo, "docs/icon/feresa-logo.svg"), "utf8").replace(/viewBox="[^"]*" width="\d+" height="\d+"/, 'viewBox="2 7 44 33"');
+    writeFileSync(join(here, "logo-black.svg"), logo);
+    writeFileSync(join(here, "logo-white.svg"), logo.replaceAll('"#111"', '"#fff"'));
   },
   async hero() {
     const page = await open(1440, 900);
     await session(page, "Keep the cart");
-    await save("hero", 2400, 1560, [
+    // The phone covers the panel's load readings whole, and there is room below for its shadow.
+    await save("hero", 2400, 1680, [
       { src: await taken(page), x: 0, y: 0, w: 2400, round: 32 },
-      { src: phone("home"), x: 1900, y: 590, w: 430, round: 62, rim: 14 },
+      { src: phone("home"), x: 1850, y: 550, w: 470, round: 68, rim: 14 },
     ]);
   },
   async iphone() {
-    const layers = ["home", "chat", "question"].map((name, i) => ({ src: phone(name), x: 130 + i * 620, y: 30, w: 500, round: 72, rim: 16 }));
-    await save("iphone", 2000, 1180, layers);
+    const layers = ["home", "chat", "question"].map((name, i) => ({ src: phone(name), x: 130 + i * 620, y: 70, w: 500, round: 72, rim: 16 }));
+    await save("iphone", 2000, 1270, layers);
   },
   async question() {
     const page = await alone("Sign in with a passkey");
