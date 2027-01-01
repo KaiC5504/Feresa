@@ -846,6 +846,7 @@ fn method_names_are_unique_and_match_the_table() {
         "landing.ask",
         "landing.list",
         "landing.cancel",
+        "landing.stop",
         "after_merge.propose",
         "after_merge.get",
         "after_merge.decide",

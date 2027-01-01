@@ -17,11 +17,12 @@ const OPENING_MS = 1000;
 
 function wordsFor(cards: WaitingCard[]): string {
   const count = (kind: WaitingCard["kind"]) => cards.filter((card) => card.kind === kind).length;
-  const [approvals, drafts, skills] = [count("approval"), count("draft"), count("skill")];
+  const [approvals, drafts, skills, commands] = [count("approval"), count("draft"), count("skill"), count("command")];
   const parts: string[] = [];
   if (approvals > 0) parts.push(`${approvals} ${approvals === 1 ? "step waits" : "steps wait"} for your OK`);
   if (drafts > 0) parts.push(`${drafts} drafted ${drafts === 1 ? "issue" : "issues"} not posted`);
   if (skills > 0) parts.push(`${skills} ${skills === 1 ? "skill" : "skills"} to approve`);
+  if (commands > 0) parts.push(`${commands} ${commands === 1 ? "command" : "commands"} to approve`);
   return parts.join(" · ");
 }
 
@@ -86,13 +87,15 @@ export function WaitingBanner(props: { cards: WaitingCard[]; onGoTo(itemId: stri
   );
 }
 
+const marks = { approval: "shield", draft: "doc", skill: "skill", command: "terminal" } as const;
+
 function Row(props: { card: WaitingCard; onGoTo(): void }) {
   const drafts = draftsOf(useConnection());
   const { busy: posting, problem, run } = createAsk();
 
   return (
     <li class="waits-row">
-      <Show when={props.card.kind === "draft"} fallback={<ChatIcon name={props.card.kind === "skill" ? "skill" : "shield"} />}>
+      <Show when={props.card.kind === "draft"} fallback={<ChatIcon name={marks[props.card.kind]} />}>
         <DraftMark />
       </Show>
       <button type="button" class="waits-name one-line" title={props.card.title} onClick={() => props.onGoTo()}>

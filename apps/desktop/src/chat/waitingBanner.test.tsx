@@ -3,6 +3,7 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RpcFailure } from "../client/connection";
 import { CHAT_THREAD_ID } from "../dev/chatFixtures";
+import type { AfterMerge } from "../protocol/AfterMerge";
 import type { Decision } from "../protocol/Decision";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Item } from "../protocol/Item";
@@ -64,6 +65,30 @@ describe("the banner of what waits in a chat", () => {
     const { line, names } = await show([draftItem("d1"), draftItem("d2"), say("a"), draftItem("d3"), skillItem], all, [skill]);
     expect(line()).toBe("2 drafted issues not posted · 1 skill to approve");
     expect(names()).toEqual(["Title of d1", "Title of d3", "pdf-tables"]);
+  });
+
+  it("counts a command suggested for after a merge until it is decided on", async () => {
+    const command = "pwsh tools/stage.ps1";
+    const suggestion: AfterMerge = {
+      id: "a-1",
+      revision: 1,
+      thread_id: CHAT_THREAD_ID,
+      project_id: "feresa",
+      project: "Feresa",
+      command,
+      why: "It was renamed.",
+      state: "open",
+    };
+    const card = makeItem("card-a-1", { type: "after_merge_card", suggestion_id: "a-1", command, status: "done" });
+    const { conn, banner, container, line, names } = await show([card, say("a")], [], [], { afterMerges: [suggestion] });
+    expect(line()).toBe("1 command to approve");
+    expect(names()).toEqual([command]);
+    fireEvent.click(within(banner()!).getByText("Review"));
+    await settle();
+    expect(container.querySelector<HTMLElement>(".chat-lit")!.dataset.itemId).toBe("card-a-1");
+    await conn.request("after_merge.decide", { id: "a-1", approve: false });
+    await settle();
+    expect(banner()).toBeNull();
   });
 
   it("is not there with nothing left to decide", async () => {

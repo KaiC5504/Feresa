@@ -4,14 +4,14 @@
 
 pub(crate) mod after;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_protocol::{
-    CheckState, Empty, ErrorCode, FinishCard, GithubRepo, GithubState, ItemBody, Landing,
-    LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged, NoticeKind,
+    AfterMergeStep, CheckState, Empty, ErrorCode, FinishCard, GithubRepo, GithubState, ItemBody,
+    Landing, LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged, NoticeKind,
     OnLandingChanged, OnSessionChanged, ProjectId, RpcError, Session, SessionId, StepStatus,
 };
 use rusqlite::Connection;
@@ -20,7 +20,7 @@ use tokio::task::JoinSet;
 
 use crate::events::Outbox;
 use crate::github::{self, PullNow};
-use crate::router::{bad_request, conflict, github_unavailable, internal};
+use crate::router::{bad_request, conflict, github_unavailable, internal, refuse as said};
 use crate::session_work::not_here;
 use crate::store::landings::{self as store, Kept, Step};
 use crate::store::{now_ms, sessions, threads, work_through as by_itself};
@@ -64,7 +64,9 @@ pub(crate) struct Landings {
     /// Held while one is merged, so that it is not called off in the same moment.
     acting: tokio::sync::Mutex<()>,
     /// The projects whose command runs.
-    running: Mutex<HashSet<ProjectId>>,
+    running: Mutex<HashMap<ProjectId, after::Running>>,
+    /// The rows GitHub could not be asked about the last time.
+    troubles: Mutex<HashMap<i64, Trouble>>,
     /// The rows whose session Feresa checks by itself right now.
     checking: Mutex<HashSet<i64>>,
 }
@@ -76,6 +78,15 @@ impl Landings {
     }
 }
 
+struct Trouble {
+    /// How often in a row.
+    times: u8,
+    why: String,
+}
+
+/// One failure can be a moment without a network.
+const TROUBLE_TIMES: u8 = 2;
+
 fn millis(time: Duration) -> i64 {
     i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
@@ -86,10 +97,69 @@ fn shown(kept: &Kept) -> Option<Landing> {
     };
     Some(Landing {
         session_id: kept.session.clone(),
-        pull: kept.pull?,
+        pull: Some(kept.pull?),
         done,
         total,
+        after: None,
+        trouble: None,
     })
+}
+
+/// The bar of a session whose work is merged.
+fn shown_after(session: &SessionId, pull: Option<u32>, after: AfterMergeStep) -> Landing {
+    Landing {
+        session_id: session.clone(),
+        pull,
+        done: 0,
+        total: 0,
+        after: Some(after),
+        trouble: None,
+    }
+}
+
+fn trouble(core: &Core, row: i64) -> Option<String> {
+    let troubles = lock(&core.landings.troubles);
+    let it = troubles.get(&row)?;
+    (it.times >= TROUBLE_TIMES).then(|| it.why.clone())
+}
+
+/// What the owner sees of a session whose pull requests are `kept`. Read with them in one go, so
+/// that an older answer never comes after a newer one.
+fn now(core: &Core, session: &SessionId, kept: &[Kept]) -> Option<Landing> {
+    let mut of = kept.iter().filter(|kept| kept.session == *session);
+    let waits = of.find_map(|kept| {
+        let trouble = trouble(core, kept.id);
+        Some(Landing {
+            trouble,
+            ..shown(kept)?
+        })
+    });
+    let due = || {
+        let mut of = kept.iter().rev().filter(|kept| kept.session == *session);
+        let due = of.find(|kept| matches!(kept.step, Step::Merged { .. }))?;
+        Some(shown_after(session, due.pull, AfterMergeStep::Due))
+    };
+    waits
+        .or_else(|| after::runs_for(core, session))
+        .or_else(due)
+}
+
+fn tell_windows(
+    core: &Core,
+    db: &Connection,
+    out: &mut Outbox,
+    session: &SessionId,
+) -> anyhow::Result<()> {
+    let now = now(core, session, &store::of_session(db, session)?);
+    let session_id = session.clone();
+    out.broadcast::<OnLandingChanged>(&LandingChanged { session_id, now });
+    Ok(())
+}
+
+async fn show_now(core: &Arc<Core>, session: &SessionId) -> anyhow::Result<()> {
+    let (of, session) = (core.clone(), session.clone());
+    core.commit(move |db, out| tell_windows(&of, db, out, &session))
+        .await
 }
 
 fn changed(kept: &Kept, now: Option<Landing>) -> LandingChanged {
@@ -101,7 +171,13 @@ fn changed(kept: &Kept, now: Option<Landing>) -> LandingChanged {
 
 pub(crate) async fn list(core: &Core) -> Result<Vec<Landing>, RpcError> {
     let kept = core.db(|db| store::list(db)).await?;
-    Ok(kept.iter().filter_map(shown).collect())
+    let mut sessions: Vec<SessionId> = kept.iter().map(|kept| kept.session.clone()).collect();
+    sessions.sort_by(|a, b| a.0.cmp(&b.0));
+    sessions.dedup();
+    Ok(sessions
+        .iter()
+        .filter_map(|session| now(core, session, &kept))
+        .collect())
 }
 
 /// How far a session's hand-over is.
@@ -214,14 +290,14 @@ pub(crate) async fn cancel(
     Ok(Empty {})
 }
 
-async fn call_off(core: &Core, session: &SessionId) -> Result<Option<Kept>, RpcError> {
+async fn call_off(core: &Arc<Core>, session: &SessionId) -> Result<Option<Kept>, RpcError> {
     let _acting = core.landings.acting.lock().await;
-    let session = session.clone();
+    let (of, session) = (core.clone(), session.clone());
     core.change(move |db, out| {
         let kept = store::waiting(db, &session)?;
         if let Some(kept) = &kept {
             store::remove(db, kept.id)?;
-            out.broadcast::<OnLandingChanged>(&changed(kept, None));
+            tell_windows(&of, db, out, &session)?;
         }
         Ok(kept)
     })
@@ -356,8 +432,9 @@ async fn is_on_main(core: &Core, session: &Session, head: &str) -> Result<bool, 
 }
 
 /// In place of what the session handed over before and still waits.
-async fn keep(core: &Core, kept: Kept) -> Result<(), RpcError> {
+async fn keep(core: &Arc<Core>, kept: Kept) -> Result<(), RpcError> {
     let _acting = core.landings.acting.lock().await;
+    let of = core.clone();
     core.change(move |db, out| {
         if let Some(before) = store::waiting(db, &kept.session)? {
             store::remove(db, before.id)?;
@@ -367,10 +444,7 @@ async fn keep(core: &Core, kept: Kept) -> Result<(), RpcError> {
         if let Some(session) = sessions::set_safe_to_remove(db, &kept.session, false)? {
             out.broadcast::<OnSessionChanged>(&session);
         }
-        if let Some(now) = shown(&kept) {
-            out.broadcast::<OnLandingChanged>(&changed(&kept, Some(now)));
-        }
-        Ok(())
+        tell_windows(&of, db, out, &kept.session)
     })
     .await?;
     core.landings.changed.notify_one();
@@ -390,15 +464,42 @@ pub(crate) async fn keep_going(core: Arc<Core>) {
         let waits = all.iter().filter(|kept| kept.waits()).cloned();
         let looks = waits.map(async |kept| {
             let number = kept.pull;
-            if let Err(err) = look(&core, kept).await {
-                tracing::warn!(number, "looking at a pull request to merge failed: {err:#}");
+            let (id, session) = (kept.id, kept.session.clone());
+            let failed = look(&core, kept)
+                .await
+                .err()
+                .map(|err| internal(err).message);
+            if let Some(why) = &failed {
+                tracing::warn!(number, "looking at a pull request to merge failed: {why}");
+            }
+            if note(&core, id, failed)
+                && let Err(err) = show_now(&core, &session).await
+            {
+                tracing::error!("showing that GitHub cannot be asked failed: {err:#}");
             }
         });
         futures_util::future::join_all(looks).await;
         // Read again, as some may be merged now.
-        match core.store.call(|db| store::list(db)).await {
-            Ok(all) => {
-                after::start_due(&core, &all, &mut commands);
+        let read = core.store.call(|db| {
+            let all = store::list(db)?;
+            let mut stuck = HashSet::new();
+            for kept in all.iter().filter(|kept| kept.waits()) {
+                let session = sessions::get(db, &kept.session)?;
+                if session.is_some_and(|it| not_here(&it.place).is_some()) {
+                    stuck.insert(kept.id);
+                }
+            }
+            Ok((all, stuck))
+        });
+        match read.await {
+            Ok((all, mut stuck)) => {
+                lock(&core.landings.troubles).retain(|id, _| all.iter().any(|it| it.id == *id));
+                stuck.extend(
+                    all.iter()
+                        .map(|it| it.id)
+                        .filter(|id| trouble(&core, *id).is_some()),
+                );
+                after::start_due(&core, &all, &stuck, &mut commands);
                 check_ended(&core, all, &mut commands);
             }
             Err(err) => tracing::error!("reading what follows a merge failed: {err:#}"),
@@ -471,12 +572,22 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
     }
 }
 
-fn said(err: RpcError) -> anyhow::Error {
-    anyhow::anyhow!(err.message)
+/// Keeps whether GitHub could be asked, and says whether that changes what the owner sees.
+fn note(core: &Core, row: i64, failed: Option<String>) -> bool {
+    let before = trouble(core, row);
+    {
+        let mut troubles = lock(&core.landings.troubles);
+        let times = troubles.remove(&row).map_or(0, |it| it.times);
+        if let Some(why) = failed {
+            let times = times.saturating_add(1);
+            troubles.insert(row, Trouble { times, why });
+        }
+    }
+    before != trouble(core, row)
 }
 
 /// Keeps how far the checks are; `None` when it does not wait any more.
-async fn count(core: &Core, mut kept: Kept, now: &PullNow) -> anyhow::Result<Option<Kept>> {
+async fn count(core: &Arc<Core>, mut kept: Kept, now: &PullNow) -> anyhow::Result<Option<Kept>> {
     let checks = &now.checks.checks;
     let ended = checks.iter().filter(|it| it.state != CheckState::Pending);
     let counted = (ended.count() as u32, checks.len() as u32);
@@ -485,12 +596,13 @@ async fn count(core: &Core, mut kept: Kept, now: &PullNow) -> anyhow::Result<Opt
     };
     let is_new = (*done, *total) != counted;
     (*done, *total) = counted;
+    let of = core.clone();
     core.commit(move |db, out| {
         if !store::set(db, &kept)? {
             return Ok(None);
         }
         if is_new {
-            out.broadcast::<OnLandingChanged>(&changed(&kept, shown(&kept)));
+            tell_windows(&of, db, out, &kept.session)?;
         }
         Ok(Some(kept))
     })
@@ -597,8 +709,8 @@ async fn merge(
 
 /// Nothing is left to wait for. `next` is what it is kept as from now on. `false` when it was
 /// not kept any more.
-async fn end(core: &Core, kept: &Kept, next: Option<Step>) -> anyhow::Result<bool> {
-    let mut kept = kept.clone();
+async fn end(core: &Arc<Core>, kept: &Kept, next: Option<Step>) -> anyhow::Result<bool> {
+    let (of, mut kept) = (core.clone(), kept.clone());
     core.commit(move |db, out| {
         let was = match next {
             Some(next) => {
@@ -608,7 +720,7 @@ async fn end(core: &Core, kept: &Kept, next: Option<Step>) -> anyhow::Result<boo
             None => store::remove(db, kept.id)?,
         };
         if was {
-            out.broadcast::<OnLandingChanged>(&changed(&kept, None));
+            tell_windows(&of, db, out, &kept.session)?;
         }
         Ok(was)
     })
