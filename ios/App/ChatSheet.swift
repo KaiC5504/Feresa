@@ -246,17 +246,19 @@ private struct SettingsSection: View {
         SheetSection(title: "How it works", detail: "") {
             if !about.models.isEmpty {
                 PickRow(
-                    title: "Model", choices: about.models.map { Choice(id: $0.id, label: $0.label) }, picked: about.model
-                ) { model.pickModel($0, of: about, in: thread) }
+                    title: "Model", value: about.models.first { $0.id == about.model }?.label ?? about.model, width: 361
+                ) { _ in ChatModelPicks(thread: thread, about: about) }
             }
             if !about.efforts.isEmpty {
-                PickRow(title: "Effort", choices: about.efforts, picked: about.effort) {
-                    model.pickEffort($0, of: about, in: thread)
-                }
+                PickRow(
+                    title: "Effort", value: about.efforts.first { $0.id == about.effort }?.label ?? about.effort, width: 361
+                ) { _ in ChatModelPicks(thread: thread, about: about) }
             }
             if !about.modes.isEmpty {
-                PickRow(title: "Mode", choices: about.modes, picked: about.mode) { id in
-                    Task { await model.act(thread) { try await $0.setMode(threadId: thread, mode: id) } }
+                PickRow(title: "Mode", value: about.modes.first { $0.id == about.mode }?.label ?? about.mode, width: 260) { close in
+                    PickList(choices: about.modes, picked: about.mode, pick: { id in
+                        Task { await model.act(thread) { try await $0.setMode(threadId: thread, mode: id) } }
+                    }, close: close)
                 }
             }
             if !about.canStop, let trouble = model.chatTrouble[thread] {
@@ -271,16 +273,16 @@ private extension About {
     var efforts: [Choice] { models.first { $0.id == model }?.efforts ?? [] }
 }
 
-private extension Model {
-    func pickModel(_ id: String, of about: About, in thread: String) {
-        let takes = about.models.first { $0.id == id }?.efforts ?? []
-        let effort = takes.contains { $0.id == about.effort } ? about.effort : nil
-        Task { await act(thread) { try await $0.setModel(threadId: thread, model: id, effort: effort) } }
-    }
+private struct ChatModelPicks: View {
+    let thread: String
+    let about: About
+    @Environment(Model.self) private var model
 
-    func pickEffort(_ id: String, of about: About, in thread: String) {
-        guard let now = about.model else { return }
-        Task { await act(thread) { try await $0.setModel(threadId: thread, model: now, effort: id) } }
+    var body: some View {
+        ModelPicks(models: about.models, now: .init(model: about.model, effort: about.effort)) { new in
+            guard let id = new.model else { return }
+            Task { await model.act(thread) { try await $0.setModel(threadId: thread, model: id, effort: new.effort) } }
+        }
     }
 }
 
@@ -292,59 +294,48 @@ struct ModelChip: View {
 
     var body: some View {
         if let now = about.models.first(where: { $0.id == about.model }) {
-            Menu {
-                MenuPicks(
-                    title: "Model", choices: about.models.map { Choice(id: $0.id, label: $0.label) }, picked: about.model
-                ) { model.pickModel($0, of: about, in: thread) }
-                MenuPicks(title: "Effort", choices: about.efforts, picked: about.effort) {
-                    model.pickEffort($0, of: about, in: thread)
-                }
-            } label: {
+            PickButton(width: 361) { isOpen in
                 ModelWords(model: now, effort: about.effort)
                     .type(15)
                     .lineLimit(1)
                     .padding(.horizontal, 14)
                     .frame(height: 36)
-                    .background(Color.button, in: .capsule)
+                    .background(isOpen ? Color(hex: 0x454545) : .button, in: .capsule)
                     .contentShape(.capsule)
+            } panel: { _ in
+                ChatModelPicks(thread: thread, about: about)
             }
-            .menuOrder(.fixed)
+            .buttonStyle(WordButton())
             .disabled(model.isAway(thread))
             .opacity(model.isAway(thread) ? 0.35 : 1)
             .accessibilityLabel("Model and effort")
+            .accessibilityValue(now.words(effort: about.effort))
         }
     }
 }
 
-private struct PickRow: View {
+private struct PickRow<Panel: View>: View {
     let title: String
-    let choices: [Choice]
-    let picked: String?
-    let pick: (String) -> Void
+    let value: String?
+    let width: CGFloat
+    @ViewBuilder let panel: (@escaping () -> Void) -> Panel
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        Menu {
-            ForEach(choices, id: \.id) { choice in
-                Button { if choice.id != picked { pick(choice.id) } } label: {
-                    if choice.id == picked { Label { Text(choice.label) } icon: { Image(menu: .check) } } else { Text(choice.label) }
-                }
-            }
-        } label: {
+        PickButton(opens: .down, width: width) { _ in
             HStack(spacing: 8) {
                 Text(title).type(16)
                 Spacer(minLength: 12)
-                Text(choices.first { $0.id == picked }?.label ?? picked ?? "Default")
-                    .type(15.5)
-                    .foregroundStyle(Color.text2)
-                    .lineLimit(1)
+                Text(value ?? "Default").type(15.5).foregroundStyle(Color.text2).lineLimit(1)
                 Icon(.choose, size: 17).foregroundStyle(Color.text3)
             }
             .frame(minHeight: 48)
             .contentShape(.rect)
             .opacity(enabled ? 1 : 0.4)
-        }
-        .menuOrder(.fixed)
+        } panel: { panel($0) }
+        .buttonStyle(SurfaceButton())
+        .accessibilityLabel(title)
+        .accessibilityValue(value ?? "Default")
     }
 }
 

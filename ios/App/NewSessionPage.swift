@@ -6,6 +6,7 @@ struct NewSessionPage: View {
     @Environment(Model.self) private var model
     @State private var addingPhotos = false
     @State private var loading = 0
+    @State private var wordsWidth: CGFloat = 0
     @State private var pickingIssue = false
     @State private var sending = false
     /// How tall what stands over the box is.
@@ -89,50 +90,43 @@ struct NewSessionPage: View {
 
     /// Where the session runs and what it is about.
     private func words(_ picks: StartPicks?) -> some View {
-        ViewThatFits(in: .horizontal) {
+        // One view for narrow and wide words: another would close the panel of the one that is open.
+        ScrollView(.horizontal) {
             HStack(spacing: 0) {
                 place(picks)
                 Spacer(minLength: 0)
                 if let picks { worktree(picks) }
             }
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) {
-                    place(picks)
-                    if let picks { worktree(picks) }
-                }
-            }
-            .scrollIndicators(.hidden)
+            .frame(minWidth: wordsWidth)
         }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wordsWidth = $0 }
     }
 
     @ViewBuilder private func place(_ picks: StartPicks?) -> some View {
         if let picks, let project = picks.project {
-            Menu {
-                MenuPicks(
-                    title: "Project", choices: picks.options.projects.map { Choice(id: $0.id, label: $0.name) },
-                    picked: project.id
-                ) { id in
+            PickButton(width: 270) { isOpen in
+                Word(icon: .folder, text: project.name, on: true).modifier(Lit(isOpen: isOpen, wider: 3))
+            } panel: { close in
+                PickList(choices: picks.options.projects.map { Choice(id: $0.id, label: $0.name) }, picked: project.id, pick: { id in
                     if let project = picks.options.projects.first(where: { $0.id == id }) { model.pick(project) }
-                }
-            } label: {
-                Word(icon: .folder, text: project.name, on: true)
+                }, close: close)
             }
-            .menuOrder(.fixed)
+            .buttonStyle(WordButton())
             .accessibilityLabel("Project")
             .keepsKeyboard()
             .accessibilityValue(project.name)
         }
         if model.hasSeveral, let device = model.startDevice {
-            Menu {
-                MenuPicks(
-                    title: "Device",
+            PickButton(width: 240) { isOpen in
+                Word(icon: device.icon, text: device.name, on: isOpen).modifier(Lit(isOpen: isOpen, wider: 3))
+            } panel: { close in
+                PickList(
                     choices: model.home.devices.map { Choice(id: $0.id, label: $0.isAway ? "\($0.name), off" : $0.name) },
-                    picked: device.id
-                ) { id in if let device = model.device(id) { model.pick(device) } }
-            } label: {
-                Word(icon: device.icon, text: device.name)
+                    picked: device.id, pick: { id in if let device = model.device(id) { model.pick(device) } }, close: close)
             }
-            .menuOrder(.fixed)
+            .buttonStyle(WordButton())
             .accessibilityLabel("Device")
             .keepsKeyboard()
             .accessibilityValue(device.name)
@@ -170,29 +164,25 @@ struct NewSessionPage: View {
             key: Self.key, prompt: "What should Claude do?", picking: $addingPhotos, loading: loading, lines: lines
         ) {
             if let now = picks.options.models.first(where: { $0.id == picks.model }) {
-                Menu {
-                    MenuPicks(
-                        title: "Model", choices: picks.options.models.map { Choice(id: $0.id, label: $0.label) },
-                        picked: picks.model
-                    ) { model.startDraft.model = $0 }
-                    MenuPicks(title: "Effort", choices: picks.efforts, picked: picks.effort) {
-                        model.startDraft.effort = $0
+                PickButton(width: 361) { isOpen in
+                    ModelWords(model: now, effort: picks.effort).modifier(InBox()).modifier(Lit(isOpen: isOpen))
+                } panel: { _ in
+                    ModelPicks(models: picks.options.models, now: .init(model: picks.model, effort: picks.effort)) { new in
+                        model.startDraft.model = new.model
+                        if let effort = new.effort, effort != picks.effort { model.startDraft.effort = effort }
                     }
-                } label: {
-                    ModelWords(model: now, effort: picks.effort).modifier(InBox())
                 }
-                .menuOrder(.fixed)
+                .buttonStyle(WordButton())
                 .accessibilityLabel("Model and effort")
+                .accessibilityValue(now.words(effort: picks.effort))
             }
             if let now = picks.options.modes.first(where: { $0.id == picks.mode }) {
-                Menu {
-                    MenuPicks(title: "Mode", choices: picks.options.modes, picked: picks.mode) {
-                        model.startDraft.mode = $0
-                    }
-                } label: {
-                    Text(now.label).foregroundStyle(Color.text1).modifier(InBox())
+                PickButton(width: 240) { isOpen in
+                    Text(now.label).foregroundStyle(Color.text1).modifier(InBox()).modifier(Lit(isOpen: isOpen))
+                } panel: { close in
+                    PickList(choices: picks.options.modes, picked: picks.mode, pick: { model.startDraft.mode = $0 }, close: close)
                 }
-                .menuOrder(.fixed)
+                .buttonStyle(WordButton())
                 .accessibilityLabel("Mode")
                 .accessibilityValue(now.label)
             }
@@ -237,7 +227,7 @@ private struct Word: View {
     }
 }
 
-private struct WordButton: ButtonStyle {
+struct WordButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.modifier(Squash(pressed: configuration.isPressed))
     }
@@ -245,7 +235,25 @@ private struct WordButton: ButtonStyle {
 
 private struct InBox: ViewModifier {
     func body(content: Content) -> some View {
-        content.type(15, .medium).lineLimit(1).padding(.horizontal, 8).frame(minHeight: 44).contentShape(.rect)
+        content.type(15, .medium).lineLimit(1).padding(.horizontal, 11).frame(minHeight: 44).contentShape(.rect)
+    }
+}
+
+/// Words without a shape of their own have one while their panel is open.
+private struct Lit: ViewModifier {
+    let isOpen: Bool
+    var wider: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content.background {
+            Capsule().fill(Color(hex: 0x454545)).padding(.vertical, 4).padding(.horizontal, -wider).opacity(isOpen ? 1 : 0)
+        }
+    }
+}
+
+extension ModelChoice {
+    func words(effort: String?) -> String {
+        ([label] + efforts.filter { $0.id == effort }.map(\.label)).joined(separator: ", ")
     }
 }
 
@@ -258,24 +266,8 @@ struct ModelWords: View {
         HStack(spacing: 5) {
             Text(model.label).foregroundStyle(Color.text1)
             if let effort = model.efforts.first(where: { $0.id == effort }) {
-                Text(effort.label).foregroundStyle(Color.text3)
+                Text(effort.label).foregroundStyle(EffortNight.Power(effort: effort.id) == .none ? Color.text3 : .frost)
             }
-        }
-    }
-}
-
-struct MenuPicks: View {
-    let title: String
-    let choices: [Choice]
-    let picked: String?
-    let pick: (String) -> Void
-
-    var body: some View {
-        if !choices.isEmpty {
-            Picker(title, selection: Binding { picked } set: { if let id = $0, id != picked { pick(id) } }) {
-                ForEach(choices, id: \.id) { Text($0.label).tag(String?.some($0.id)) }
-            }
-            .pickerStyle(.inline)
         }
     }
 }

@@ -109,11 +109,11 @@ struct WriteBox<Chips: View, Main: View>: View {
                 .disabled(!Photo.fit(written, loading: loading))
                 .accessibilityLabel("Add photos or videos")
                 if tall {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 0) { chips }.fixedSize()
-                        ScrollView(.horizontal) { HStack(spacing: 0) { chips } }.scrollIndicators(.hidden)
-                    }
-                    .transition(.opacity)
+                    // One view for narrow and wide chips: another would close the panel of the one that is open.
+                    ScrollView(.horizontal) { HStack(spacing: 0) { chips } }
+                        .scrollIndicators(.hidden)
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .transition(.opacity)
                 }
                 Spacer(minLength: 0)
                 button
