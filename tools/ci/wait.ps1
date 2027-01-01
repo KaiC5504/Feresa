@@ -46,8 +46,23 @@ function Test-OnlyDocs([string]$From, [string]$To) {
     $LASTEXITCODE -eq 0
 }
 
+# Said only when it changes. Without an answer it waits just the same.
+$told = ''
+function Show-Progress($Run) {
+    $checks = ''
+    if ($Run) {
+        $answer = gh api "repos/{owner}/{repo}/actions/runs/$($Run.databaseId)/attempts/$($Run.attempt)/jobs?per_page=100" 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $answer) { return }
+        $jobs = @(($answer | ConvertFrom-Json).jobs)
+        if ($jobs) { $checks = ", $(@($jobs | Where-Object status -eq 'completed').Count) of $($jobs.Count) checks done" }
+    }
+    $line = "Waiting for CI on $short$checks"
+    if ($line -ne $script:told) { Write-Host $line }
+    $script:told = $line
+}
+
 while ($true) {
-    $waited = (Get-Date) - $started
+    $waited =(Get-Date) - $started
     if ($waited.TotalMinutes -gt $TimeoutMinutes) { throw "CI on $short had not ended after $TimeoutMinutes minutes." }
     # An answer that does not come is asked for again until the time is up.
     $answer = gh run list --workflow CI --commit $Commit --limit 1 --json databaseId,status,conclusion,attempt 2>$null
@@ -83,6 +98,8 @@ while ($true) {
         if ($LASTEXITCODE -ne 0) { throw "CI failed on $short and its failed jobs could not be run again." }
         Write-Host "CI failed on $short; its failed jobs run once more."
         $rerunOf = $run.attempt
+    } else {
+        Show-Progress $run
     }
     Start-Sleep -Seconds $PollSeconds
 }
