@@ -1768,6 +1768,7 @@ async fn background_tasks_stop_with_the_agent() {
         name: format!("Task {id}"),
         detail: None,
         by_subagent: false,
+        for_good: false,
         item_id: None,
         started_ms: 1_000,
         ended: None,
@@ -1822,12 +1823,17 @@ async fn background_tasks_stop_with_the_agent() {
 }
 
 fn builds(ended: Option<TaskOutcome>) -> ThreadEvent {
+    runs_in_background("cargo bench", ended)
+}
+
+fn runs_in_background(command: &str, ended: Option<TaskOutcome>) -> ThreadEvent {
     let task = BackgroundTask {
         id: "c1".into(),
         kind: TaskKind::Command,
         name: "Measure the pages".into(),
-        detail: None,
+        detail: Some(command.into()),
         by_subagent: false,
+        for_good: false,
         item_id: None,
         started_ms: 1_000,
         ended: ended.map(|outcome| TaskEnd {
@@ -1856,6 +1862,37 @@ async fn waits_for_a_command(h: &mut Harness, a: &mut Client) -> Agent {
     turn_ends(&agent, "t1").await;
     a.thread_events_until(is_status(ThreadStatus::Idle)).await;
     agent
+}
+
+async fn session_status(a: &mut Client) -> SessionStatus {
+    a.sync().await;
+    let listed = a.call::<SessionList>(SessionListParams { project_id: None });
+    listed.await.unwrap()[0].status
+}
+
+/// Nothing waits for the end of a server, which has none.
+#[tokio::test]
+async fn a_chat_works_while_it_waits_for_a_command_but_not_for_a_server() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let agent = waits_for_a_command(&mut h, &mut a).await;
+    assert_eq!(session_status(&mut a).await, SessionStatus::Running);
+
+    agent.emit(builds(Some(TaskOutcome::Done))).await;
+    a.event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Idle)
+        .await;
+
+    agent.emit(runs_in_background("npm run dev", None)).await;
+    let events = a.thread_events_until(
+        |e| matches!(e, ThreadEvent::Meta { meta } if meta.background_tasks[0].ended.is_none()),
+    );
+    let events = events.await;
+    let Some(ThreadEvent::Meta { meta }) = events.last().map(|it| &it.event) else {
+        unreachable!()
+    };
+    assert!(meta.background_tasks[0].for_good);
+    assert_eq!(session_status(&mut a).await, SessionStatus::Idle);
+    h.stop().await;
 }
 
 #[tokio::test]
@@ -1948,6 +1985,7 @@ async fn stop_task_reaches_the_driver_only_for_a_running_task() {
         name: "Map the code".into(),
         detail: None,
         by_subagent: false,
+        for_good: false,
         item_id: None,
         started_ms: 1_000,
         ended: None,

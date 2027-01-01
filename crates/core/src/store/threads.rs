@@ -278,24 +278,24 @@ pub fn set_status(
 pub fn set_background(
     db: &mut Connection,
     id: &ThreadId,
-    agents: u32,
+    waits: u32,
 ) -> anyhow::Result<Option<ThreadChange>> {
-    let differs = |thread: &Thread| thread.background_agents != agents;
+    let differs = |thread: &Thread| thread.background_agents != waits;
     change(db, id, differs, |tx, _| {
-        write_background(tx, id, agents)?;
+        write_background(tx, id, waits)?;
         Ok(false)
     })
 }
 
-/// Tells this connection of the background agents a chat kept across a core update. They never
+/// Tells this connection of what a chat went on waiting for across a core update. It never
 /// stopped, so its session keeps its place. `None` when there is no such thread.
 pub fn restore_background(
     db: &mut Connection,
     id: &ThreadId,
-    agents: u32,
+    waits: u32,
 ) -> anyhow::Result<Option<ThreadChange>> {
     let tx = db.transaction()?;
-    write_background(&tx, id, agents)?;
+    write_background(&tx, id, waits)?;
     let Some(thread) = get(&tx, id)? else {
         return Ok(None);
     };
@@ -304,14 +304,14 @@ pub fn restore_background(
     Ok(Some(ThreadChange { thread, session }))
 }
 
-fn write_background(db: &Connection, id: &ThreadId, agents: u32) -> anyhow::Result<()> {
-    if agents == 0 {
+fn write_background(db: &Connection, id: &ThreadId, waits: u32) -> anyhow::Result<()> {
+    if waits == 0 {
         let sql = "DELETE FROM temp.thread_background WHERE thread_id = ?1";
         return exec(db, sql, [&id.0]);
     }
     let sql = "INSERT INTO temp.thread_background (thread_id, agents) VALUES (?1, ?2)
              ON CONFLICT (thread_id) DO UPDATE SET agents = ?2";
-    exec(db, sql, params![id.0, agents])
+    exec(db, sql, params![id.0, waits])
 }
 
 /// `None` when the thread already was so, or there is no such thread.

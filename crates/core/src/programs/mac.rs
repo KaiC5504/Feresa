@@ -1,7 +1,7 @@
 //! Tells the window which connections to the Mac the chats' commands have open. The Mac knows a
 //! connection by this PC's port, so the window can ask it what each one does there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +9,8 @@ use std::time::Duration;
 use feresa_protocol::{MacCommand, MacCommands};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+    GetExtendedTcpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    TCP_TABLE_OWNER_PID_ALL,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
@@ -58,13 +59,26 @@ pub(crate) async fn keep_telling(core: Arc<Core>) {
 fn connected() -> Vec<(u32, u16)> {
     // A port stands in the low half, in the network's order.
     let port = |port: u32| u16::from_be(port as u16);
-    let v4 = rows::<MIB_TCPROW_OWNER_PID>(AF_INET.into());
-    let v6 = rows::<MIB_TCP6ROW_OWNER_PID>(AF_INET6.into());
+    let (v4, v6) = tables();
     let v4 = v4.iter().filter(|it| it.dwRemotePort != 0);
     let v6 = v6.iter().filter(|it| it.dwRemotePort != 0);
     v4.map(|it| (it.dwOwningPid, port(it.dwLocalPort)))
         .chain(v6.map(|it| (it.dwOwningPid, port(it.dwLocalPort))))
         .collect()
+}
+
+/// The processes that wait for connections.
+pub(super) fn listening() -> HashSet<u32> {
+    let listens = |state: u32| state == MIB_TCP_STATE_LISTEN as u32;
+    let (v4, v6) = tables();
+    let v4 = v4.iter().filter(|it| listens(it.dwState));
+    let v6 = v6.iter().filter(|it| listens(it.dwState));
+    let v4 = v4.map(|it| it.dwOwningPid);
+    v4.chain(v6.map(|it| it.dwOwningPid)).collect()
+}
+
+fn tables() -> (Vec<MIB_TCPROW_OWNER_PID>, Vec<MIB_TCP6ROW_OWNER_PID>) {
+    (rows(AF_INET.into()), rows(AF_INET6.into()))
 }
 
 /// The table of one address family, whose rows are `Row`: their count, then the rows.
@@ -116,6 +130,7 @@ mod tests {
             let idle = TcpListener::bind(address).unwrap();
             let listens = (ours.0, idle.local_addr().unwrap().port());
             assert!(!connected().contains(&listens), "{address} only listens");
+            assert!(listening().contains(&ours.0), "{address} listens");
         }
     }
 }

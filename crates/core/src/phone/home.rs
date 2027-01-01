@@ -193,6 +193,8 @@ struct Watched {
     plan: Option<PlanProgress>,
     /// The step of its plan it is at, in its own words.
     step: Option<String>,
+    /// The commands it waits for in the background, by name.
+    waits_for: Vec<String>,
 }
 
 /// How far the main agent's list of steps is; one that is all done says nothing of what it does now.
@@ -500,10 +502,16 @@ impl Model {
             return step;
         }
         let latest = watched.and_then(|w| w.doing.last());
-        match (latest, thread.status, thread.background_agents) {
+        let commands = watched.map_or(&[][..], |w| &w.waits_for);
+        let agents = (thread.background_agents as usize).saturating_sub(commands.len());
+        match (latest, thread.status, agents) {
             (Some((_, doing)), ..) => doing.clone(),
             (None, ThreadStatus::Starting, _) => "Starting".into(),
             (None, ThreadStatus::Resuming, _) => "Carrying on".into(),
+            (None, ThreadStatus::Idle | ThreadStatus::Failed, 0) => {
+                let named = commands.iter().rev().find_map(|name| rows::step_line(name));
+                named.unwrap_or_else(|| "Working".into())
+            }
             (None, ThreadStatus::Idle | ThreadStatus::Failed, 1) => {
                 "1 agent in the background".into()
             }
@@ -521,6 +529,7 @@ impl Watched {
         for item in snapshot.items {
             self.take(item);
         }
+        self.waits_for = snapshot.waits_for;
         if snapshot.old_steps {
             (self.plan, self.step) = (None, None);
         }
@@ -547,6 +556,11 @@ impl Watched {
                 plan.is_some() || step.is_some()
             }
             ThreadEvent::Upsert { item } => self.take(item),
+            ThreadEvent::Meta { meta } => {
+                let names = meta.commands_waited_for().map(|task| task.name.clone());
+                let before = std::mem::replace(&mut self.waits_for, names.collect());
+                before != self.waits_for
+            }
             _ => false,
         }
     }

@@ -1963,6 +1963,7 @@ async fn running_lists_turns_questions_and_background_work() {
         name: id.into(),
         detail: None,
         by_subagent: false,
+        for_good: false,
         item_id: None,
         started_ms,
         ended,

@@ -252,8 +252,9 @@ pub struct Thread {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agent_session_id: Option<String>,
-    /// Agents the agent started in the background that are still working, after its turn too.
-    /// While there are any, the chat counts as working.
+    /// What the chat waits for in the background, after its turn too: agents, and commands and
+    /// monitors that end by themselves. While there is any, the chat counts as working. Other
+    /// devices know it by this name.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_agents: u32,
     /// Missing from a Feresa that does not keep it.
@@ -348,6 +349,23 @@ pub struct Rewound {
 }
 
 impl ThreadMeta {
+    /// The commands and monitors in the background that the chat waits for: what a subagent
+    /// started is that one's to wait for.
+    pub fn commands_waited_for(&self) -> impl Iterator<Item = &BackgroundTask> {
+        self.background_tasks.iter().filter(|task| {
+            task.ended.is_none()
+                && !task.for_good
+                && !task.by_subagent
+                && matches!(task.kind, TaskKind::Command | TaskKind::Monitor)
+        })
+    }
+
+    /// How much runs in the background that wakes the agent when it ends.
+    pub fn waits_for(&self) -> u32 {
+        let commands = self.commands_waited_for().count();
+        self.background_agents + u32::try_from(commands).unwrap_or(u32::MAX)
+    }
+
     /// Ends every background task still running, as when the agent's process goes; true when
     /// anything changed.
     pub fn stop_background(&mut self, at_ms: i64) -> bool {
@@ -383,6 +401,9 @@ pub struct BackgroundTask {
     /// Started by a sub-agent, not by the main agent.
     #[serde(default, skip_serializing_if = "is_false")]
     pub by_subagent: bool,
+    /// A server or a watcher, which does not end by itself, so nothing waits for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub for_good: bool,
     /// The tool call that started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

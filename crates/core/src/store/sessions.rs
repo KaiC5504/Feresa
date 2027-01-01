@@ -669,7 +669,7 @@ pub fn delete(db: &mut Connection, id: &SessionId) -> anyhow::Result<bool> {
 }
 
 /// A session's status is never stored; it follows from its threads: each one's status and how
-/// many agents it started in the background are still working, which count as running.
+/// much it waits for in the background, which counts as running.
 pub fn derive_status(threads: impl IntoIterator<Item = (ThreadStatus, u32)>) -> SessionStatus {
     let (mut running, mut failed) = (false, false);
     for (status, background) in threads {

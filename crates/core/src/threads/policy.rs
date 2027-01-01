@@ -30,6 +30,9 @@ pub struct Policy {
     /// How long an agent with nothing else to do gets to start on a message it was given before
     /// the message goes to a new one. Claude Code has taken 19 s to get to one.
     pub unread_timeout: Duration,
+    /// How often the commands a chat waits for are looked at for one that keeps a port open. One
+    /// that does so twice in a row is a server.
+    pub servers_every: Duration,
     /// How long a new agent waits for the chat's earlier one to exit. A killed process can take many
     /// seconds to end on a busy PC, and the chat does not try again by itself. Opening the chat
     /// can wait for this too.
@@ -49,6 +52,7 @@ impl Default for Policy {
             context_timeout: Duration::from_secs(5),
             max_tape_bytes: 1 << 30,
             unread_timeout: Duration::from_secs(2 * 60),
+            servers_every: Duration::from_secs(30),
             earlier_timeout: Duration::from_secs(20),
             load_every: Duration::from_secs(2),
             load_hold: Duration::from_secs(30),

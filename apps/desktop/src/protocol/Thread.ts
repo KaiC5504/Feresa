@@ -7,8 +7,9 @@ import type { ThreadStatus } from "./ThreadStatus";
 
 export type Thread = { id: ThreadId, session_id: SessionId, agent: AgentKind, title: string, status: ThreadStatus, unread: boolean, agent_session_id?: string, 
 /**
- * Agents the agent started in the background that are still working, after its turn too.
- * While there are any, the chat counts as working.
+ * What the chat waits for in the background, after its turn too: agents, and commands and
+ * monitors that end by themselves. While there is any, the chat counts as working. Other
+ * devices know it by this name.
  */
 background_agents?: number, 
 /**

@@ -3,7 +3,7 @@ mod queue;
 mod rewind;
 mod sleep;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +35,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use super::agents::Listed;
+use super::for_good;
 use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::steps::Steps;
@@ -245,6 +246,11 @@ struct ThreadTask {
     idle_since: Option<Instant>,
     /// Until when the agent may start a turn by itself to report background work that has ended.
     reports_until: Option<Instant>,
+    /// The commands in the background that turned out to be servers, by task.
+    servers: HashSet<String>,
+    /// Those that kept a port open when last looked at, by their calls, and when to look again.
+    listened: HashSet<ItemId>,
+    look_at: Option<Instant>,
     /// The chat was saved with work running in the background.
     left_in_background: bool,
     /// How many times in a row the agent was started again to be told of work that was cut off.
@@ -321,6 +327,7 @@ pub(super) async fn run(
         let clogged = task.clogged;
         let reports = task.reports_until;
         let overdue = task.unread_due();
+        let look_at = task.look_at;
         tokio::select! {
             command = commands.recv() => match command {
                 Some(command) => task.command(command).await,
@@ -337,6 +344,7 @@ pub(super) async fn run(
             () = until(clogged) => task.pass_waiting().await,
             () = until(reports) => task.reports_until = None,
             () = until(overdue) => task.passed_over().await,
+            () = until(look_at) => task.look_for_servers().await,
             Some(_) = task.taking.join_next() => task.copied().await,
         }
         task.tell_monitor();
@@ -379,6 +387,10 @@ async fn next_output(agent: &mut Option<Agent>) -> Option<Output> {
     }
 }
 
+fn names<'a>(tasks: impl Iterator<Item = &'a BackgroundTask>) -> Vec<String> {
+    tasks.map(|task| task.name.clone()).collect()
+}
+
 async fn until(due: Option<Instant>) {
     match due {
         Some(at) => tokio::time::sleep_until(at).await,
@@ -400,6 +412,9 @@ impl ThreadTask {
             status: thread.status,
             meta: stored.meta,
         };
+        let known = state.meta.background_tasks.iter();
+        let servers = known.filter(|task| task.for_good);
+        let servers = servers.map(|task| task.id.clone()).collect();
         ThreadTask {
             core,
             id: thread.id,
@@ -426,6 +441,9 @@ impl ThreadTask {
             resumable,
             idle_since: None,
             reports_until: None,
+            servers,
+            listened: HashSet::new(),
+            look_at: None,
             left_in_background: stored.in_background,
             cut_offs: 0,
             told: Told::default(),
@@ -824,6 +842,7 @@ impl ThreadTask {
                     seq: self.state.seq,
                     items: items.cloned().collect(),
                     old_steps: self.steps.are_old(),
+                    waits_for: names(self.state.meta.commands_waited_for()),
                 }));
             }
             Command::Unsubscribe { conn } => {
@@ -1553,7 +1572,7 @@ impl ThreadTask {
 
     /// What runs in the background, by name.
     fn in_background(&self) -> Vec<String> {
-        self.tasks_running().map(|task| task.name.clone()).collect()
+        names(self.tasks_running())
     }
 
     /// Starts the agent of a chat at rest again to tell it what was `lost`: nothing else would
@@ -2310,9 +2329,13 @@ impl ThreadTask {
     }
 
     /// Numbers, applies, stores and sends one event; the only way the state changes.
-    async fn emit(&mut self, event: ThreadEvent) {
+    async fn emit(&mut self, mut event: ThreadEvent) {
+        if let ThreadEvent::Meta { meta } = &mut event {
+            self.tell_servers(meta);
+        }
         let seq = self.state.seq + 1;
         let before = self.state.status;
+        let waits_before = self.state.meta.waits_for();
         let background_before = self.state.meta.background_agents;
         let running_before = self.tasks_running().count();
         if let Err(err) = self.state.apply(seq, &event) {
@@ -2324,8 +2347,11 @@ impl ThreadTask {
             seq,
             event,
         });
+        if self.state.meta.waits_for() != waits_before {
+            self.waits_changed().await;
+        }
         if self.state.meta.background_agents != background_before {
-            self.background_changed().await;
+            self.set_idle(self.state.meta.background_agents == 0);
         }
         let running = self.tasks_running().count();
         if running < running_before && self.agent.is_some() {
@@ -2348,26 +2374,77 @@ impl ThreadTask {
         }
     }
 
-    /// While agents it started in the background work, the chat counts as working, and its
-    /// agent is not idle: letting it go would end them. The idle clock starts when the last ends.
-    async fn background_changed(&mut self) {
-        let agents = self.state.meta.background_agents;
-        self.change("saving the chat's background agents", move |db, id| {
-            threads::set_background(db, id, agents)
+    /// Marks what runs in the background for good, and looks out for more of it.
+    fn tell_servers(&mut self, meta: &mut ThreadMeta) {
+        let tasks = meta.background_tasks.iter_mut();
+        for task in tasks.filter(|task| task.ended.is_none()) {
+            let known = self.servers.contains(&task.id);
+            task.for_good = known || for_good::is_for_good(task, self.call_of(task));
+        }
+        let running = |id: &String| {
+            let mut tasks = meta.background_tasks.iter();
+            tasks.any(|task| task.id == *id && task.ended.is_none())
+        };
+        self.servers.retain(running);
+        if meta.commands_waited_for().next().is_none() {
+            (self.look_at, self.listened) = (None, HashSet::new());
+        } else if self.look_at.is_none() {
+            self.look_at = Some(Instant::now() + self.core.config.policy.servers_every);
+        }
+    }
+
+    fn call_of(&self, task: &BackgroundTask) -> Option<&Item> {
+        let id = task.item_id.as_ref()?;
+        self.state.items.iter().rfind(|item| item.id == *id)
+    }
+
+    /// A server that its text does not give away keeps a port open.
+    async fn look_for_servers(&mut self) {
+        let listening = self.core.programs.listening(&self.id).await;
+        let still: Vec<String> = self
+            .state
+            .meta
+            .commands_waited_for()
+            .filter(|task| {
+                let listens = |id| listening.contains(id) && self.listened.contains(id);
+                task.item_id.as_ref().is_some_and(listens)
+                    && for_good::may_be_server(task, self.call_of(task))
+            })
+            .map(|task| task.id.clone())
+            .collect();
+        self.listened = listening;
+        self.look_at = Some(Instant::now() + self.core.config.policy.servers_every);
+        if !still.is_empty() {
+            self.servers.extend(still);
+            let meta = self.state.meta.clone();
+            self.emit(ThreadEvent::Meta { meta }).await;
+        }
+    }
+
+    /// While the chat waits for something in the background, it counts as working.
+    async fn waits_changed(&mut self) {
+        let waits = self.state.meta.waits_for();
+        self.change("saving what the chat waits for", move |db, id| {
+            threads::set_background(db, id, waits)
         })
         .await;
-        self.set_idle(agents == 0);
         moves::turn_ended(&self.core, &self.session_id);
     }
 
     /// The count is kept only as long as a core runs, so one that takes an agent over sets it again.
     async fn restore_background(&mut self) {
-        let agents = self.state.meta.background_agents;
-        if agents == 0 {
+        // One that an earlier Feresa saved does not say what runs for good.
+        let mut meta = self.state.meta.clone();
+        self.tell_servers(&mut meta);
+        if meta != self.state.meta {
+            self.emit(ThreadEvent::Meta { meta }).await;
+        }
+        let waits = self.state.meta.waits_for();
+        if waits == 0 {
             return;
         }
-        self.change("restoring the chat's background agents", move |db, id| {
-            threads::restore_background(db, id, agents)
+        self.change("restoring what the chat waits for", move |db, id| {
+            threads::restore_background(db, id, waits)
         })
         .await;
     }

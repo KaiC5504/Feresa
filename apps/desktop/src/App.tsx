@@ -129,7 +129,7 @@ const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
   failed: "failed",
 };
 
-/** A chat whose turn is over while agents it started in the background still work is working. */
+/** A chat whose turn is over while it waits for something in the background is working. */
 function threadTabStatus(thread: Thread): TabStatus | undefined {
   if (thread.status === "idle" && (thread.background_agents ?? 0) > 0) return "running";
   return tabStatus[thread.status];

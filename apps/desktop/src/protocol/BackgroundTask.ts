@@ -20,6 +20,10 @@ detail?: string,
  */
 by_subagent?: boolean, 
 /**
+ * A server or a watcher, which does not end by itself, so nothing waits for it.
+ */
+for_good?: boolean, 
+/**
  * The tool call that started it.
  */
 item_id?: ItemId, started_ms: number, 

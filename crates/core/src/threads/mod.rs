@@ -2,6 +2,7 @@
 //! talks to it through commands.
 
 mod agents;
+mod for_good;
 mod freeze;
 mod notices;
 pub mod policy;
@@ -276,6 +277,8 @@ pub(crate) struct Watched {
     pub items: Vec<Item>,
     /// Its list of steps is left from before the owner's last message.
     pub old_steps: bool,
+    /// The commands it waits for in the background, by name.
+    pub waits_for: Vec<String>,
 }
 
 pub(crate) enum Answer {
