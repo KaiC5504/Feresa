@@ -239,6 +239,7 @@ impl All {
             all.waiting.sort_by_key(|message| message.at_ms);
             let ids = devices.iter().map(|device| device.id.as_str());
             (all.sessions, all.on) = as_one(ids.zip(homes));
+            all.sessions.retain(|session| !has_left(session, &devices));
         }
         all.devices = devices;
         all
@@ -460,6 +461,16 @@ fn as_one<'a>(
     let mut sessions: Vec<HomeSession> = newest.into_values().map(|(.., it)| it).collect();
     home::sort(&mut sessions);
     (sessions, on)
+}
+
+/// Whether the session went to a device that tells of all it has. Listed here still, that device
+/// has it no more: it was deleted or archived there.
+fn has_left(session: &HomeSession, devices: &[PairedDevice]) -> bool {
+    let Some(to) = &session.moved_to else {
+        return false;
+    };
+    let mut there = devices.iter().filter(|it| it.name == *to).peekable();
+    there.peek().is_some() && there.all(|device| device.current)
 }
 
 /// The newest copy of the session a chat is in, and its device.

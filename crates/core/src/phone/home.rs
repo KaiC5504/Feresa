@@ -183,6 +183,8 @@ struct Watched {
     waiting: Vec<Item>,
     doing: Vec<(ItemId, String)>,
     plan: Option<PlanProgress>,
+    /// The step of its plan it is at, in its own words.
+    step: Option<String>,
 }
 
 /// How far the main agent's list of steps is; one that is all done says nothing of what it does now.
@@ -196,6 +198,19 @@ fn progress(item: &Item) -> Option<Option<PlanProgress>> {
     let done = entries.iter().filter(|it| it.status == TodoStatus::Done);
     let (done, steps) = (done.count() as u32, entries.len() as u32);
     Some((done < steps).then_some(PlanProgress { done, steps }))
+}
+
+/// The step the main agent is at, when the item is its list of them.
+fn step(item: &Item) -> Option<Option<String>> {
+    let ItemBody::Todo { entries } = &item.body else {
+        return None;
+    };
+    if item.parent_id.is_some() {
+        return None;
+    }
+    let mut at = entries.iter();
+    let at = at.find(|it| it.status == TodoStatus::InProgress);
+    Some(at.and_then(|it| rows::step_line(&it.text)))
 }
 
 fn doing(item: &Item) -> Option<String> {
@@ -457,7 +472,12 @@ impl Model {
     }
 
     fn doing(&self, thread: &Thread) -> String {
-        let latest = self.watched.get(&thread.id).and_then(|w| w.doing.last());
+        let watched = self.watched.get(&thread.id);
+        // It says what the work is about, where each single tool comes and goes in a moment.
+        if let Some(step) = watched.and_then(|w| w.step.clone()) {
+            return step;
+        }
+        let latest = watched.and_then(|w| w.doing.last());
         match (latest, thread.status, thread.background_agents) {
             (Some((_, doing)), ..) => doing.clone(),
             (None, ThreadStatus::Starting, _) => "Starting".into(),
@@ -504,12 +524,16 @@ impl Watched {
     fn take(&mut self, item: Item) -> bool {
         let plan = progress(&item).unwrap_or(self.plan);
         let goes_on = std::mem::replace(&mut self.plan, plan) != plan;
+        let other_step = step(&item).is_some_and(|step| {
+            let was = std::mem::replace(&mut self.step, step);
+            was != self.step
+        });
         let id = item.id.clone();
         let doing = doing(&item).map(|doing| (id.clone(), doing));
         let waits = rows::ask_state(&item.body) == Some(AskState::Pending);
         let does_other = put(&mut self.doing, |(of, _)| *of == id, doing);
         let asks_other = put(&mut self.waiting, |it| it.id == id, waits.then_some(item));
-        does_other || asks_other || goes_on
+        does_other || asks_other || goes_on || other_step
     }
 }
 

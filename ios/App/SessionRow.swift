@@ -11,11 +11,13 @@ struct SessionRow: View {
     let isFirst: Bool
     /// Its device is off, so this is how it was, and its project has no heading above.
     var isOff = false
+    /// The sessions beside it are of other projects.
+    var namesProject = false
     @Environment(Model.self) private var model
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        let line = isOff ? session.lastWords : session.words
+        let line = isOff ? session.lastWords : namesProject ? session.words(after: session.project) : session.words
         let hasLine = line != nil || device != nil
         Button { model.path.append(.chat(thread: session.threadId)) } label: {
             HStack(spacing: 14) {
@@ -81,7 +83,16 @@ private extension HomeSession {
     /// The same of a session whose device is off, after its project.
     var lastWords: String? {
         let was = movedTo != nil ? words : mark == .running ? "Was working" : mark == .needsYou ? "Needs you" : words
-        let parts = [project, was ?? ""].filter { !$0.isEmpty }
+        return [project, was ?? ""].onOneLine
+    }
+
+    func words(after project: String) -> String? { [project, words ?? ""].onOneLine }
+}
+
+private extension [String] {
+    /// What there is of it on one line.
+    var onOneLine: String? {
+        let parts = filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

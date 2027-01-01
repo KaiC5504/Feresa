@@ -471,12 +471,15 @@ async fn home_tells_how_far_the_agent_is_until_it_is_through() {
         }
     };
     link.home_until(&mut home, is(Some((0, 2)))).await;
+    assert_eq!(home[0].line.as_deref(), Some("Read"));
     agent
         .put(steps([TodoStatus::Done, TodoStatus::InProgress]))
         .await;
     link.home_until(&mut home, is(Some((1, 2)))).await;
+    assert_eq!(home[0].line.as_deref(), Some("Write"));
     agent.put(steps([TodoStatus::Done, TodoStatus::Done])).await;
     link.home_until(&mut home, is(None)).await;
+    assert_eq!(home[0].line.as_deref(), Some("Working"));
     lab.stop().await;
 }
 

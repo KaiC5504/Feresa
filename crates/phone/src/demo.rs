@@ -418,7 +418,7 @@ fn at_work(now: i64) -> Vec<HomeSession> {
                 "search",
                 ("Faster search", "Lighthouse"),
                 Group::Working,
-                Some("Editing index.rs"),
+                Some("Write the tests"),
                 now - MINUTE / 4,
             )
         },

@@ -441,12 +441,21 @@ pub(super) fn doing(body: &ItemBody) -> Option<String> {
     Some(cut(&text, TITLE_CHARS))
 }
 
+/// A step of a plan, as the line of its session on Home.
+pub(super) fn step_line(text: &str) -> Option<String> {
+    line(text).map(|text| cut(&text, TITLE_CHARS))
+}
+
 fn doing_step(step: &ToolStep) -> String {
     let title = first_line(&step.title);
     match step.kind {
         _ if step.title == POSTED => "Posting an issue".into(),
         _ if step.title == DRAFTED => "Changing a draft".into(),
-        ToolKind::Command => format!("Running {}", first_line(command(step).unwrap_or(title))),
+        // Claude's own words for it, unless it gave none.
+        ToolKind::Command if command(step).is_some_and(|it| first_line(it) != title) => {
+            title.into()
+        }
+        ToolKind::Command => format!("Running {title}"),
         ToolKind::Read => format!("Reading {title}"),
         ToolKind::Edit | ToolKind::Write => format!("Editing {title}"),
         ToolKind::Search => format!("Searching for {title}"),

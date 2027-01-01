@@ -7,8 +7,9 @@ final class HomeCheck: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-Screen", "home"]
         app.launch()
-        let title = app.staticTexts["Feresa"].firstMatch
-        XCTAssert(title.waitForExistence(timeout: 20), "Home did not show")
+        let title = app.staticTexts["2 need you"].firstMatch
+        XCTAssert(title.waitForExistence(timeout: 20), "the title does not say that two wait")
+        XCTAssert(app.staticTexts["1 failed, 1 finished, 3 working"].exists, "nothing says what else goes on")
         for name in ["Home", "Files", "Devices", "New session"] {
             let button = app.buttons[name].firstMatch
             XCTAssert(button.isHittable, "\(name) is not there")
@@ -35,9 +36,8 @@ final class HomeCheck: XCTestCase {
         XCTAssertFalse(old.exists, "old sessions are not folded away")
         drag(from: 0.7, to: 0.5)
         XCTAssertLessThan(row.frame.minY, rowAt - 60, "nothing scrolled")
-        for _ in 0..<3 { drag(from: 0.7, to: 0.3) }
-        let more = app.buttons.matching(NSPredicate(format: "label MATCHES 'Show [0-9]+ more'"))
-        more.element(boundBy: more.count - 1).tap()
+        for _ in 0..<2 { drag(from: 0.7, to: 0.3) }
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Harbor, '")).firstMatch.tap()
         XCTAssert(old.waitForExistence(timeout: 5), "the old sessions did not come")
         for _ in 0..<5 { drag(from: 0.7, to: 0.3) }
         let last = app.staticTexts["First sketch"].firstMatch
@@ -65,7 +65,7 @@ final class HomeCheck: XCTestCase {
         let working = app.staticTexts["New icon set"].firstMatch
         XCTAssert(working.waitForExistence(timeout: 20), "Home did not show")
         XCTAssertFalse(line.exists, "off although it is connected")
-        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working'")).count, 2)
+        XCTAssert(app.staticTexts["1 failed, 1 finished, 3 working"].exists)
 
         app.terminate()
         app.launchArguments = ["-Screen", "laptopoff"]
@@ -73,7 +73,8 @@ final class HomeCheck: XCTestCase {
         XCTAssert(line.waitForExistence(timeout: 20), "nothing says that the laptop is off")
         XCTAssertFalse(working.exists, "its session still shows")
         XCTAssertFalse(app.staticTexts["Harbor"].exists, "its project still shows")
-        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working'")).count, 1)
+        XCTAssert(app.staticTexts["1 needs you"].exists, "the title counts what can't be answered")
+        XCTAssert(app.staticTexts["1 finished, 2 working"].exists, "its sessions still count")
         XCTAssertEqual(app.buttons["Home"].firstMatch.value as? String, "1 waiting for you")
         XCTAssertGreaterThan(line.frame.minY, app.staticTexts["Tide warnings"].firstMatch.frame.maxY, "not below what works")
 
@@ -349,6 +350,6 @@ final class HomeCheck: XCTestCase {
     private func swipeBack(_ app: XCUIApplication) {
         swipeEdge(app)
         XCTAssert(app.buttons["Back"].firstMatch.waitForNonExistence(timeout: 5), "the swipe did not go back")
-        XCTAssert(app.staticTexts["Feresa"].firstMatch.isHittable, "Home is not there")
+        XCTAssert(app.buttons["Home"].firstMatch.isSelected, "Home is not there")
     }
 }

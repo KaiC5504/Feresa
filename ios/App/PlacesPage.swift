@@ -107,12 +107,19 @@ private extension Place {
 /// The large title that stays on top of a place.
 struct PlaceTitle: View {
     let text: String
+    var below: String?
 
     var body: some View {
-        Text(text).type(31, .bold).tracking(-0.9)
-            .accessibilityAddTraits(.isHeader)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.init(top: 12, leading: 22, bottom: 8, trailing: 22))
+        VStack(alignment: .leading, spacing: 3) {
+            Text(text).type(31, .bold).tracking(-0.9)
+                .contentTransition(.numericText())
+                .accessibilityAddTraits(.isHeader)
+            if let below {
+                Text(below).type(17).foregroundStyle(Color.text2).contentTransition(.numericText())
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.init(top: 12, leading: 22, bottom: 8, trailing: 22))
     }
 }
 
