@@ -1406,6 +1406,9 @@ async fn an_iphone_that_is_away_is_tried_until_it_is_there() {
     let says = "iPhone app not installed yet: unlock the iPhone";
     work.until_lines(says, 2).await;
     assert_eq!(lines_of(&tries).last(), Some(&work.head));
+    // A core that stops before the merge's own try has ended says it once more.
+    let before = lines_of(&tries).len();
+    until("that try has ended", || lines_of(&tries).len() > before).await;
     work.lab = work.lab.restart().await;
     work.client = work.lab.client().await;
     let before = lines_of(&tries).len();
