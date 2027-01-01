@@ -125,11 +125,16 @@ final class HomeCheck: XCTestCase {
         sleep(1)
         XCTAssertGreaterThan(sketch.frame.maxY, app.frame.height - 100, "the list is too short to scroll")
         let line = harbor.frame.minY
-        XCTAssertGreaterThan(table.frame.midY, app.frame.height - 150, "not near enough to the end")
-        table.press(forDuration: 2)
+        let inside = [font, table, session("Dark icons"), session("Names of the piers"), session("Export as CSV")].filter(\.exists)
+        let places = inside.map(\.frame.minY)
+        // Above the bar, and low enough that a drag here scrolls.
+        let low = app.frame.height - 120
+        XCTAssertLessThan(font.frame.maxY, low, "no session is that low")
+        app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: font.frame.midX, dy: low)).press(forDuration: 2)
         sleep(1)
+        XCTAssertFalse(app.buttons["Back"].exists, "what was held is no row that can be lifted")
         XCTAssertEqual(harbor.frame.minY, line, accuracy: 1, "the page ran off under a finger that only held a row")
-        XCTAssertLessThan(font.frame.minY, table.frame.minY, "a row that was only held has moved")
+        XCTAssertEqual(inside.map(\.frame.minY), places, "a row that was only held has moved")
         font.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(
             forDuration: 0.7, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.4, dy: 0.97)), withVelocity: 300,
             thenHoldForDuration: 2)
