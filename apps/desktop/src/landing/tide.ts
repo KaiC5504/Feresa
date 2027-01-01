@@ -1,6 +1,6 @@
 /** The dust of the bar after a merge: a white tide that fills the bar while its grains build the planet at the end. */
 
-/** As high as `.landing-run .landing-row` in LandingBar.css. */
+/** As high as `.landing-after .landing-row` in LandingBar.css. */
 const HEIGHT = 42;
 const MID = HEIGHT / 2;
 /** From the bar's right end to the planet's middle. */

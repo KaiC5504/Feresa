@@ -120,7 +120,7 @@ function Output(props: { landing: Landing; open: boolean }) {
   let box!: HTMLPreElement;
   const landings = landingsOf(useConnection());
   const [lines, setLines] = createSignal<string[]>([]);
-  const started = () => props.landing.run?.started_ms;
+  const started = createMemo(() => props.landing.run?.started_ms);
   createEffect(on(started, () => setLines([]), { defer: true }));
   createEffect(() => {
     if (!props.open || props.landing.run === undefined) return;

@@ -99,6 +99,11 @@ describe("the bar of a pull request that merges by itself", () => {
     conn.emit("landing.changed", { session_id: "toast", now: running({ last: "Staged" }) });
     await settle();
     expect(shown()[1]).toBe("Fast-forward\nStaged");
+    landingOutput.length = 0;
+    conn.emit("landing.changed", { session_id: "toast", now: running({ last: "Staged", done: true }) });
+    await settle();
+    expect(called(conn, "landing.output")).toHaveLength(3);
+    expect(shown()[1]).toBe("Fast-forward\nStaged");
   });
 
   it("stays a moment once it is done, though what comes next changes meanwhile", async () => {

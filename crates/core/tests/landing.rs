@@ -1172,6 +1172,7 @@ async fn the_bar_shows_what_runs_and_how_far_it_is() {
         assert_eq!(run.last.as_deref(), Some("building 1"));
         assert_eq!(run.pace.is_none(), first);
         if let Some(pace) = run.pace {
+            assert!(pace.reached_ms > 0, "{pace:?}");
             assert!(pace.reached_ms < pace.next_ms, "{pace:?}");
             assert!(pace.next_ms <= pace.whole_ms, "{pace:?}");
         }

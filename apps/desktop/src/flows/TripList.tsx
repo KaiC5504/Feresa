@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js";
 import type { Connection } from "../client/connection";
+import type { LandingChanged } from "../protocol/LandingChanged";
 import type { Trip } from "../protocol/Trip";
 import type { SessionStatus } from "../protocol/SessionStatus";
 import type { TripFixState } from "../protocol/TripFixState";
@@ -96,11 +97,20 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
       due = setTimeout(() => void load(place), SETTLES_MS);
     };
     const fixes = (id: string) => found().get(place.id)?.some((trip) => trip.fix?.session_id === id) && soon();
+    const landings = new Map<string, string>();
+    /** A command that prints says so each second, which changes nothing here. */
+    const lands = ({ session_id, now }: LandingChanged) => {
+      const { run, ...rest } = now ?? {};
+      const step = JSON.stringify([rest, run?.started_ms, run?.done]);
+      if (landings.get(session_id) === step) return;
+      landings.set(session_id, step);
+      soon();
+    };
     const stops = [
       place.conn.on("trips.changed", soon),
       place.conn.on("session.changed", ({ id }) => fixes(id)),
       place.conn.on("session.removed", ({ session_id }) => fixes(session_id)),
-      place.conn.on("landing.changed", soon),
+      place.conn.on("landing.changed", lands),
     ];
     onCleanup(() => {
       clearTimeout(due);

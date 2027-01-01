@@ -3,7 +3,8 @@
 //! all that was merged meanwhile, as only the newest build counts.
 
 use std::collections::HashSet;
-use std::collections::hash_map::Entry;
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -234,6 +235,8 @@ struct Now {
     before: Option<Timed>,
     pace: Option<AfterMergePace>,
     marks: Vec<Mark>,
+    /// Hashes of all its lines, as `marks` loses some of a long run.
+    seen: HashSet<u64>,
     done: bool,
 }
 
@@ -265,6 +268,7 @@ impl Now {
             before,
             pace,
             marks: Vec::new(),
+            seen: HashSet::new(),
             done: false,
         }
     }
@@ -280,7 +284,7 @@ impl Now {
             {
                 *pace = before.pace(mark.at, now_ms());
             }
-            if !self.marks.iter().any(|mark| mark.line == line) {
+            if self.seen.insert(hash(&line)) {
                 self.marks.push(Mark { line, at });
                 if self.marks.len() > 2 * MOST_MARKS {
                     self.marks = thinned(std::mem::take(&mut self.marks));
@@ -301,11 +305,13 @@ impl Now {
     }
 
     fn shown(&self) -> AfterMergeRun {
+        let ran = ms(self.started.elapsed());
         AfterMergeRun {
             command: self.command.clone(),
             about: self.about.clone(),
             started_ms: self.started_ms,
-            pace: self.pace,
+            // The run before had nothing to do, so it says nothing of this one.
+            pace: self.pace.filter(|it| ran / IDLE_RUN <= it.whole_ms),
             last: self.printed.newest(1).next().cloned(),
             done: self.done,
         }
@@ -322,6 +328,12 @@ impl Timed {
             next_ms: next.filter(|at| *at > reached_ms).min().unwrap_or(self.ms),
         }
     }
+}
+
+fn hash(line: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    line.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn ms(time: Duration) -> u64 {
@@ -743,11 +755,13 @@ impl Runs {
             self.show(session).await;
         }
         let Some(timed) = timed else { return };
-        let key = timed_key(&self.project, self.job);
-        let kept = self
-            .core
-            .store
-            .call(move |db| stored::set(db, &key, &timed));
+        let (id, key) = (self.project.clone(), timed_key(&self.project, self.job));
+        let kept = self.core.store.call(move |db| {
+            if projects::get(db, &id)?.is_some() {
+                stored::set(db, &key, &timed)?;
+            }
+            Ok(())
+        });
         if let Err(err) = kept.await {
             tracing::warn!("keeping how long a command took failed: {err:#}");
         }
@@ -929,6 +943,33 @@ mod tests {
         let first = ran(None, "a 1\nb\na 2\n").timed().unwrap();
         let lines: Vec<&str> = first.marks.iter().map(|mark| mark.line.as_str()).collect();
         assert_eq!(lines, ["a #", "b"]);
+    }
+
+    #[test]
+    fn a_run_far_longer_than_the_one_before_is_not_measured_by_it() {
+        let mut now = ran(before(5_000, &[]), "Compiling\n");
+        now.started = Instant::now() - Duration::from_secs(20);
+        assert!(now.shown().pace.is_some());
+        now.started = Instant::now() - Duration::from_secs(60);
+        assert_eq!(now.shown().pace, None);
+    }
+
+    #[test]
+    fn a_line_that_comes_again_keeps_its_first_time() {
+        let word = |n: usize| -> String {
+            let letter = |n: usize| char::from(b'a' + u8::try_from(n % 26).unwrap());
+            [n / 676, n / 26, n].map(letter).iter().collect()
+        };
+        let mut now = ran(None, "");
+        let mut prints = |to: usize| {
+            for n in 0..to {
+                now.hears(false, (word(n) + "\n").as_bytes());
+            }
+            now.marks.len()
+        };
+        let kept = prints(3 * MOST_MARKS);
+        assert!(kept > MOST_MARKS);
+        assert_eq!(prints(MOST_MARKS), kept);
     }
 
     #[test]

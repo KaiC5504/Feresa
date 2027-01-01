@@ -562,6 +562,20 @@ fn a_command_after_a_merge_can_be_decided_while_it_is_open_and_here() {
         assert_eq!(card.proposal.unwrap().id, None);
     }
 
+    let described = AfterMerge {
+        about: Some("Stages the newest build".into()),
+        before: Some(it.command.clone()),
+        ..it.clone()
+    };
+    let card = shown(&described, SessionPlace::Here);
+    assert_eq!(
+        card.lines,
+        ["While it runs, the bar says “Stages the newest build”."]
+    );
+    let proposal = card.proposal.unwrap();
+    assert!(proposal.now.is_none());
+    assert_eq!(proposal.new.label, "");
+
     let install = AfterMerge {
         app_paths: Some(vec!["ios".into(), "crates/phone".into()]),
         app_paths_before: Some(Vec::new()),
