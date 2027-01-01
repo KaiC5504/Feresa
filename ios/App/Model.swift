@@ -35,7 +35,7 @@ import UserNotifications
     var waiting: [String: [WaitingMessage]] = [:]
     /// Why the last thing asked of a chat did not work.
     var chatTrouble: [String: String] = [:]
-    /// Queued messages the agent was handed by Send now and has yet to read, by chat.
+    /// Queued messages handed over by Send now that their device does not show as the agent's yet, by chat.
     var sentNow: [String: Set<String>] = [:]
     @ObservationIgnored var rewinds: [String: PutBack] = [:]
     /// The picture that is open large.

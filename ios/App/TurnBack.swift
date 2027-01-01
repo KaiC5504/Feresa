@@ -22,7 +22,7 @@ extension Model {
 
     /// `losing` are the files changed outside the chat that the owner was told of.
     func rewind(_ thread: String, to row: Row, check: RewindCheck, files: Bool, losing: [String]) async throws {
-        guard let phone, case .you(_, _, let pictureIds, _, _, _) = row.body else { return }
+        guard let phone, case .you(_, _, let pictureIds, _, _, _, _) = row.body else { return }
         var back = Written(text: check.videos?.text ?? check.text)
         back.videos = (check.videos?.names ?? []).enumerated().map { Video(again: $1, still: Stills.of(row.id, $0).still) }
         for id in pictureIds {

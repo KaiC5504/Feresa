@@ -68,6 +68,7 @@ fn single(item: &Item, place: &Place) -> Row {
             images,
             attachments,
             queued,
+            given,
             worked,
             ..
         } => {
@@ -84,6 +85,7 @@ fn single(item: &Item, place: &Place) -> Row {
                 picture_ids: images.iter().map(|image| image.id.clone()).collect(),
                 files: attachments.iter().map(|file| file.path.clone()).collect(),
                 queued: *queued,
+                given: *given,
                 worked: worked.map(time_of),
             };
             (title, body)

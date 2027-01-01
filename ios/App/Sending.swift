@@ -62,7 +62,9 @@ private extension About {
 private enum LacksAgent { case starting, atRest }
 
 private extension Row {
-    var isQueued: Bool { if case .you(_, _, _, _, true, _) = body { true } else { false } }
+    var isQueued: Bool { if case .you(_, _, _, _, true, _, _) = body { true } else { false } }
+    /// Its device says that the agent has it, which one with an older Feresa never does.
+    var isGiven: Bool { if case .you(_, _, _, _, _, true, _) = body { true } else { false } }
 }
 
 extension Model {
@@ -229,7 +231,7 @@ extension Model {
         if let lacks = page.about?.lacksAgent, lacks != before?.about?.lacksAgent {
             return sentNow[page.threadId] = nil
         }
-        let still = sent.filter { id in page.rows.contains { $0.id == id && $0.isQueued } }
+        let still = sent.filter { id in page.rows.contains { $0.id == id && $0.isQueued && !$0.isGiven } }
         if still != sent { sentNow[page.threadId] = still }
     }
 
