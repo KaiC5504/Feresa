@@ -935,6 +935,38 @@ async fn a_missing_tape_falls_back_with_the_notice() {
     fall_back_after(|lab, old| std::fs::remove_file(lab.tape(&old.key)).unwrap()).await;
 }
 
+/// What was saved says that the agent has it, and that agent is gone.
+#[tokio::test]
+async fn a_message_sent_now_is_the_chats_again_when_its_agent_is_not_taken_over() {
+    let given = |s: &ThreadState, id: &ItemId| {
+        s.items.iter().any(|item| {
+            item.id == *id && matches!(item.body, ItemBody::UserMessage { given: true, .. })
+        })
+    };
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "count to 30 slowly").await;
+    a.until(&mut chat, |s| counted(s).len() >= 2).await;
+    let waiting = a.send(&lab.thread, "hello").await;
+    a.call::<ThreadSendNow>(ThreadSendNowParams {
+        thread_id: lab.thread.clone(),
+        item_id: waiting.clone(),
+    })
+    .await
+    .unwrap();
+    a.until(&mut chat, |s| given(s, &waiting)).await;
+    lab.hand_over(first).await;
+    let old = lab.chat_child().unwrap();
+    std::fs::remove_file(lab.tape(&old.key)).unwrap();
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let chat = b.open(&lab.thread).await;
+    assert!(user_message(&chat, &waiting).is_some());
+    assert!(!given(&chat, &waiting), "no agent has it");
+    lab.finish(second).await;
+}
+
 #[tokio::test]
 async fn an_input_lost_in_a_crash_falls_back_with_the_notice() {
     // The save counts a Write the host never got, as when the core died between making it and
