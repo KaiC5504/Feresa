@@ -822,6 +822,7 @@ impl ThreadTask {
                 let _ = reply.send(Ok(Watched {
                     seq: self.state.seq,
                     items: items.cloned().collect(),
+                    old_steps: self.steps.are_old(),
                 }));
             }
             Command::Unsubscribe { conn } => {

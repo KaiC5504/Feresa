@@ -274,8 +274,10 @@ fn home_says_what_goes_on_in_a_few_words() {
             Some("cargo test")
         ))
         .as_deref(),
-        Some("Running cargo test")
+        Some("Run the tests")
     );
+    let unnamed = running(ToolKind::Command, "cargo test", Some("cargo test"));
+    assert_eq!(doing(unnamed).as_deref(), Some("Running cargo test"));
     assert_eq!(doing(reply("a", "Done.")), None);
     let done = tool("a", ToolKind::Edit, "queue.rs", None, StepStatus::Done);
     assert_eq!(doing(done), None);
