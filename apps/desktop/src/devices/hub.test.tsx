@@ -282,7 +282,7 @@ describe("the sessions of another device", () => {
     const dialog = await askToDelete("Now on the laptop");
     const button = await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete anyway" })));
     const under = (label: string) => within(dialog).getByText(label).nextElementSibling!.textContent;
-    expect(under("Lost on this device, saved nowhere else:")).toBe("mika2 files not committed");
+    expect(under("Lost on this device, saved nowhere else:")).toBe("mika, a repository in its temp files2 files not committed");
     expect(under("Also removed on Laptop, as the session made them:")).toContain("1 file not committed");
     expect(under("Also removed on Laptop, as the session made them:")).not.toContain("mika");
     fireEvent.click(button);

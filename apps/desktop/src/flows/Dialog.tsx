@@ -8,7 +8,7 @@ import { type DeleteOptions, messageOf } from "../state/app";
 import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
-import { count, losingIn, lossesOf, lostIn, nameOf } from "./losses";
+import { count, losingIn, lossesOf, lostIn, nameOf, whatIs } from "./losses";
 import { Modal } from "./Modal";
 import { SizeText } from "./SizeText";
 import "./flows.css";
@@ -192,7 +192,7 @@ function createReread(wouldLose: () => boolean) {
 }
 
 /** Folders with unsaved work that goes with them, under a line that says so. */
-function LosingFolders(props: { label: string; folders: ReturnType<typeof losingIn> }) {
+function LosingFolders(props: { label: string; folders: ReturnType<typeof losingIn>; /** Says what each is to its session. */ explained?: boolean }) {
   return (
     <Show when={props.folders.length > 0}>
       <p class="dialog-made-label">{props.label}</p>
@@ -200,7 +200,10 @@ function LosingFolders(props: { label: string; folders: ReturnType<typeof losing
         <For each={props.folders}>
           {(one) => (
             <li title={one.path}>
-              <span class="dialog-made-name">{nameOf(one.path)}</span>
+              <span class="dialog-made-name">
+                {nameOf(one.path)}
+                {props.explained ? `, ${whatIs(one.kind)}` : ""}
+              </span>
               <span class="dialog-made-lost">{lostIn(one)}</span>
             </li>
           )}
@@ -429,7 +432,7 @@ export function DeleteSessionDialog(props: {
           {(one) => <MadeRow name={one.kind === "chat" ? "This chat's files" : nameOf(one.path)} size={sizeOf(one.path)} made={one} />}
         </For>
       </ul>
-      <LosingFolders label="Lost on this device, saved nowhere else:" folders={losingHere()} />
+      <LosingFolders label="Lost on this device, saved nowhere else:" folders={losingHere()} explained />
       <StayingFolders label="Not removed on this device:" folders={stayingHere()} />
       <Show when={!unknown() && branch() !== ""}>
         <Show
