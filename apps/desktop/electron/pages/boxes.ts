@@ -168,7 +168,7 @@ export class Boxes {
         return answer(kept !== undefined, kept ?? "");
       }
       if (isOfFiles(messageText)) {
-        void this.pages.asking.files.hear(page, frame?.origin, defaultPromptText).catch(() => {});
+        void this.pages.asking.files.hear(page, frame?.origin, defaultPromptText).catch((error: Error) => console.error(`a page was not answered about its files: ${error.message}`));
         return answer(true, "");
       }
       // Claude's own tools answer it over the page's line.
