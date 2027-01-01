@@ -12,6 +12,10 @@ export type Landing = { session_id: SessionId,
  */
 pull?: number, 
 /**
+ * It was merged just now. What follows comes right after, so a window shows this for a moment.
+ */
+merged?: boolean, 
+/**
  * The checks that have ended, out of `total`; both are 0 until GitHub lists some.
  */
 done: number, total: number, 

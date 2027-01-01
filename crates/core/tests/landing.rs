@@ -546,7 +546,11 @@ async fn it_merges_once_every_check_has_passed_and_leaves_the_chat_alone() {
     assert!(merges().is_empty());
 
     pull_is("OPEN", &work.head, &[PASSED, PASSED]);
-    while window.event::<OnLandingChanged>().await.now.is_some() {}
+    let mut last = None;
+    while let Some(now) = window.event::<OnLandingChanged>().await.now {
+        last = Some((now.merged, now.pull, now.done));
+    }
+    assert_eq!(last, Some((true, Some(12), 2)));
     work.until_line("Merged #12").await;
     let merged = merges();
     assert_eq!(merged.len(), 1);

@@ -10,7 +10,7 @@ import type { AfterMerge } from "../protocol/AfterMerge";
 import type { AfterMergeRun } from "../protocol/AfterMergeRun";
 import type { Landing } from "../protocol/Landing";
 import { AfterMergeCard } from "./AfterMergeCard";
-import { paceWords, shareOf } from "./pace";
+import { mergeShare, paceWords, shareOf } from "./pace";
 
 beforeAll(stubLayout);
 beforeEach(() => localStorage.clear());
@@ -37,11 +37,33 @@ describe("the bar of a pull request that merges by itself", () => {
     conn.emit("landing.changed", { session_id: "toast", now: landing({ done: 0, total: 0 }) });
     await settle();
     expect(bar()!.textContent).toContain("Waiting for the checks to start");
-    expect(bar()!.querySelector(".landing-track")).toBeNull();
     conn.emit("landing.changed", { session_id: "toast", now: landing() });
     await settle();
-    expect(bar()!.querySelector(".landing-count")!.textContent).toBe("18 of 23");
-    expect(bar()!.querySelector<HTMLElement>(".landing-track i")!.style.transform).toMatch(/^scaleX\(0\.7826/);
+    expect(bar()!.querySelector(".landing-time")!.textContent).toBe("18 of 23 checks");
+    expect(mergeShare(landing({ done: 0, total: 0 }))).toBeUndefined();
+    expect(mergeShare(landing())).toBeCloseTo(18 / 23);
+    expect(mergeShare(landing({ done: 23 }))).toBe(0.99);
+    expect(mergeShare(landing({ merged: true }))).toBe(1);
+  });
+
+  it("turns the pull request's mark from open to merged for a moment, before what follows", async () => {
+    const { conn } = await open({ landings: [landing()] });
+    const mark = () => bar()!.querySelector(".landing-mark .icon")!.classList;
+    expect(mark()).toContain("issue-mark-open");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      conn.emit("landing.changed", { session_id: "toast", now: landing({ done: 23, merged: true }) });
+      conn.emit("landing.changed", { session_id: "toast", now: running({ about: "Stages the newest build" }) });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(bar()!.textContent).toBe("Merged #521");
+      expect(mark()).toContain("issue-mark-merged");
+      expect(within(bar()!).queryByRole("button")).toBeNull();
+      await vi.advanceTimersByTimeAsync(700);
+      expect(bar()!.querySelector("strong")!.textContent).toBe("Stages the newest build");
+      expect(bar()!.querySelector(".landing-mark")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("goes once it is merged", async () => {

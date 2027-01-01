@@ -1,5 +1,6 @@
 import { clock } from "../chat/clock";
 import type { AfterMergeRun } from "../protocol/AfterMergeRun";
+import type { Landing } from "../protocol/Landing";
 
 const MINUTE = 60_000;
 
@@ -14,6 +15,12 @@ export function shareOf(run: AfterMergeRun, now: number): number | undefined {
   if (run.done) return 1;
   if (run.pace === undefined) return undefined;
   return Math.min(0.99, reached(run, now) / Math.max(1, run.pace.whole_ms));
+}
+
+/** From 0 to 1 by the checks that have ended, and 1 only once it is merged; `undefined` until GitHub lists some. */
+export function mergeShare({ merged, done, total }: Landing): number | undefined {
+  if (merged) return 1;
+  return total === 0 ? undefined : Math.min(0.99, done / total);
 }
 
 /** What the bar says of it: how far it is, and how long that leaves. */

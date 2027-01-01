@@ -48,6 +48,10 @@ pub struct Landing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pull: Option<u32>,
+    /// It was merged just now. What follows comes right after, so a window shows this for a moment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub merged: bool,
     /// The checks that have ended, out of `total`; both are 0 until GitHub lists some.
     pub done: u32,
     pub total: u32,

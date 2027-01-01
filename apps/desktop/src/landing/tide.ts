@@ -213,6 +213,8 @@ type Look = {
   words: () => Words;
   watched: () => boolean;
   still: boolean;
+  /** Told with every picture how far from the left the white is. */
+  reached?: (front: number) => void;
 };
 
 /**
@@ -244,6 +246,7 @@ export function showTide(canvas: HTMLCanvasElement, look: Look) {
     pen!.setTransform(scale, 0, 0, scale, 0, 0);
     pen!.clearRect(0, 0, width, HEIGHT);
     paint(pen!, width, at, look.flows(), look.still ? 3 : now / 1000, look.words());
+    look.reached?.((at ?? 0) * width);
     return at !== goal;
   }
 
