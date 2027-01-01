@@ -1360,6 +1360,11 @@ async fn send_now_hands_a_queued_message_to_the_agent() {
     a.thread_events_until(is_upsert_of(&urgent)).await;
     assert!(agent.alive(), "given in the middle of the turn");
     a.call::<ThreadSendNow>(send_now(&urgent)).await.unwrap();
+    let events = a.thread_events_until(is_upsert_of(&urgent)).await;
+    assert!(matches!(
+        &events.last().unwrap().event,
+        ThreadEvent::Upsert { item } if given(std::slice::from_ref(item)) == [urgent.clone()]
+    ));
     assert_eq!(agent.message().await.0, urgent);
     assert_eq!(
         agent.input().await,
