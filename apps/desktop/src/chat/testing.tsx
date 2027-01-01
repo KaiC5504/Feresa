@@ -2,6 +2,7 @@ import { render } from "@solidjs/testing-library";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { CHAT_THREAD_ID, chatFixtures, chatSnapshot } from "../dev/chatFixtures";
+import type { AfterMerge } from "../protocol/AfterMerge";
 import type { AccountKind } from "../protocol/AccountKind";
 import type { FolderCheck } from "../protocol/FolderCheck";
 import type { ForkCheck } from "../protocol/ForkCheck";
@@ -75,6 +76,7 @@ export function renderChat(
     /** What Claude drafted, by the core. */
     issueDrafts?: IssueDraft[];
     skills?: SkillProposal[];
+    afterMerges?: AfterMerge[];
     skillFiles?: Record<string, SkillFileShown>;
     rewinds?: Record<string, RewindFiles>;
     fork?: ForkCheck;
@@ -108,6 +110,7 @@ export function renderChat(
     folderSizes: options.folderSizes,
     drafts: options.issueDrafts,
     skills: options.skills,
+    afterMerges: options.afterMerges,
     skillFiles: options.skillFiles,
     rewinds: options.rewinds,
     fork: options.fork,

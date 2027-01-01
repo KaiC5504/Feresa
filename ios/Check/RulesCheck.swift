@@ -2,6 +2,40 @@ import XCTest
 
 /// `ios/App/LiveRules.swift`, without the app.
 final class RulesCheck: XCTestCase {
+    func testQuietKeepsTheOwnersOrder() {
+        var order = QuietOrder()
+        XCTAssertEqual(QuietOrder.arranged(["b", "a"], by: order.projects), ["b", "a"], "the newest is not first at first")
+        order.put(projects: ["a", "c", "b"])
+        XCTAssertEqual(QuietOrder.arranged(["new", "b", "a"], by: order.projects), ["new", "a", "b"])
+        // "c" has nothing quiet meanwhile.
+        order.put(projects: ["b", "new", "a"])
+        XCTAssertEqual(QuietOrder.arranged(["a", "b", "c", "new"], by: order.projects), ["b", "new", "c", "a"])
+
+        order.put(sessions: ["3", "1", "2"], of: "a", all: ["1", "2", "3"])
+        order.put(sessions: ["2", "3"], of: "a", all: ["1", "2", "3"])
+        XCTAssertEqual(order.sessions["a"], ["2", "1", "3"], "one at work lost its place")
+        order.put(sessions: ["3", "2"], of: "a", all: ["2", "3"])
+        XCTAssertEqual(order.sessions["a"], ["3", "2"], "a deleted one is kept")
+        XCTAssertNil(order.sessions["b"])
+    }
+
+    func testAHeldRowStaysAmongTheOthers() {
+        var rows = LiftedRows(order: ["a", "b", "c"], heights: ["a": 50, "b": 200, "c": 50], held: "a")
+        XCTAssertEqual(rows.kept(-80), 0)
+        XCTAssertEqual(rows.kept(900), 250, "it goes under the last one")
+        rows.move(to: 99)
+        XCTAssertEqual(rows.order, ["a", "b", "c"])
+        rows.move(to: 101)
+        XCTAssertEqual(rows.order, ["b", "a", "c"])
+        rows.move(to: 101)
+        XCTAssertEqual(rows.order, ["b", "a", "c"], "it goes back and forth under a still finger")
+        XCTAssertEqual(rows.slot, 200)
+        rows.move(to: rows.kept(900))
+        XCTAssertEqual(rows.order, ["b", "c", "a"])
+        rows.move(to: 0)
+        XCTAssertEqual(rows.order, ["a", "b", "c"])
+    }
+
     func testCtrl() {
         XCTAssertEqual(["c", "C", "[", " ", "?", "1", "é", "ab"].map(Keys.withCtrl), ["\u{3}", "\u{3}", "\u{1b}", "\u{0}", "\u{7f}", "1", "é", "ab"])
         XCTAssertEqual(Keys.arrow(.up), "\u{1b}[A")

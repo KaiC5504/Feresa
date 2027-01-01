@@ -109,7 +109,7 @@ export function createThreadStore(
       setQuestions(open.map((item) => item.id));
     }
 
-    const isCard = (item: Item) => ["issue_draft", "skill_card", "approval"].includes(item.body.type);
+    const isCard = (item: Item) => ["issue_draft", "skill_card", "after_merge_card", "approval"].includes(item.body.type);
     function listCards() {
       setCards(state.items.filter(isCard).map((item) => item.id));
     }

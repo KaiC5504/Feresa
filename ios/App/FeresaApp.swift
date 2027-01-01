@@ -35,17 +35,8 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
     ) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        // The names are `NOTE_ASK` and `NOTE_OPEN` in `crates/phone-protocol/src/push.rs`.
-        center.setNotificationCategories([
-            UNNotificationCategory(
-                identifier: "ASK",
-                actions: [
-                    UNNotificationAction(identifier: "allow", title: "Allow once", options: .authenticationRequired),
-                    UNNotificationAction(identifier: "deny", title: "Deny"),
-                ],
-                intentIdentifiers: []),
-            UNNotificationCategory(identifier: "OPEN", actions: [], intentIdentifiers: []),
-        ])
+        // iOS keeps the buttons an app once gave its notifications until it is told of none.
+        center.setNotificationCategories([])
         #if DEBUG
         if DemoScreen.asked != nil { return true }
         #endif
@@ -90,32 +81,11 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         let item = info["item"] as? String ?? ""
         let device = info["device"] as? String
         logLine("note", "\(response.actionIdentifier) pressed for \(item)")
-        switch response.actionIdentifier {
-        case "allow": await answer(thread, item, device, allow: true)
-        case "deny": await answer(thread, item, device, allow: false)
-        case UNNotificationDefaultActionIdentifier:
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             Model.shared.show(thread: thread, item: item, on: device, since: response.notification.date)
-        default: break
-        }
-    }
-
-    /// The notification is gone once its button is pressed, so one that failed must say so again.
-    private func answer(_ thread: String, _ item: String, _ device: String?, allow: Bool) async {
-        let model = Model.shared
-        let outcome = await model.answer(thread: thread, item: item, on: device, allow ? .allow : .deny)
-        let pc = model.pc(of: thread)
-        switch outcome {
-        case .answered(let answered) where answered.state == .expired:
-            await model.note("No longer needed", "Your answer came too late.", thread: thread, item: item)
-        case .answered(let answered) where !answered.yours:
-            await model.note("Already answered on \(pc)", "Your answer changed nothing.", thread: thread, item: item)
-        case .answered: break
-        case .kept:
-            await model.note(
-                "Your answer has not reached \(pc)", "Open Feresa to send it.", thread: thread, item: item,
-                final: false)
-        case .refused(let why):
-            await model.note("\(pc.leading) did not take your answer", why, thread: thread, item: item)
+        } else if response.actionIdentifier != UNNotificationDismissActionIdentifier {
+            // A button from before iOS was told of none. It takes the notification away, and the ask still waits.
+            await Model.shared.note("Not answered yet", "Open Feresa to answer.", thread: thread, item: item, final: false)
         }
     }
 

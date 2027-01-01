@@ -980,6 +980,8 @@ methods! {
     LandingAsk = "landing.ask": LandingAskParams => LandingAnswer;
     LandingList = "landing.list": Empty => Vec<Landing>;
     LandingCancel = "landing.cancel": LandingCancelParams => Empty;
+    /// Stops the command that runs after the merge of the session's work.
+    LandingStop = "landing.stop": LandingCancelParams => Empty;
     /// Takes the place of the project's open suggestion before it.
     AfterMergePropose = "after_merge.propose": AfterMergeProposeParams => AfterMerge;
     AfterMergeGet = "after_merge.get": AfterMergeParams => AfterMerge;

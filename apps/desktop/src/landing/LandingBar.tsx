@@ -11,7 +11,7 @@ import "./LandingBar.css";
 /** The folding's length, as `.landing-fold` in LandingBar.css has it. */
 const FOLD_MS = 420;
 
-/** Says over the message box that the session's pull request merges by itself, until it has or will not. */
+/** Says over the message box that the session's pull request merges by itself, until it has or will not, and then the command that follows. */
 export function LandingBar(props: { session: SessionId | undefined }) {
   const landings = landingsOf(useConnection());
   const now = () => (props.session === undefined ? undefined : landings.of(props.session));
@@ -41,21 +41,31 @@ export function LandingBar(props: { session: SessionId | undefined }) {
         inert={now() === undefined}
       >
         <div>
-          <Bar landing={shown()!} onCancel={(session) => landings.cancel(session)} />
+          <Bar landing={shown()!} onEnd={(landing) => (landing.after === undefined ? landings.cancel : landings.stop)(landing.session_id)} />
         </div>
       </div>
     </Show>
   );
 }
 
-function Bar(props: { landing: Landing; onCancel(session: SessionId): Promise<unknown> }) {
+function titleOf({ pull, after }: Landing): string {
+  if (after === undefined) return `Merges #${pull} when checks pass`;
+  return pull === undefined ? "Merged" : `#${pull} is merged`;
+}
+
+const beforeCount = ({ after }: Landing) => {
+  if (after === undefined) return "Waiting for the checks to start";
+  return after === "runs" ? "Running the command that follows" : "The command that follows runs soon";
+};
+
+function Bar(props: { landing: Landing; onEnd(landing: Landing): Promise<unknown> }) {
   const { busy, problem, run } = createAsk();
   return (
-    <section class="landing" aria-label="Merges by itself">
+    <section class="landing" aria-label={props.landing.after === undefined ? "Merges by itself" : "After the merge"}>
       <div class="landing-row">
         <PullMark state="merged" />
-        <strong>Merges #{props.landing.pull} when checks pass</strong>
-        <Show when={props.landing.total > 0} fallback={<span class="landing-count">Waiting for the checks to start</span>}>
+        <strong>{titleOf(props.landing)}</strong>
+        <Show when={props.landing.total > 0} fallback={<span class="landing-count">{beforeCount(props.landing)}</span>}>
           <span class="landing-track">
             <i style={{ transform: `scaleX(${Math.min(1, props.landing.done / props.landing.total)})` }} />
           </span>
@@ -63,10 +73,19 @@ function Bar(props: { landing: Landing; onCancel(session: SessionId): Promise<un
             {props.landing.done} of {props.landing.total}
           </span>
         </Show>
-        <Button kind="ghost" size="sm" disabled={busy()} onClick={() => void run(() => props.onCancel(props.landing.session_id))}>
-          Cancel
-        </Button>
+        <Show when={props.landing.after !== "due"}>
+          <Button kind="ghost" size="sm" disabled={busy()} onClick={() => void run(() => props.onEnd(props.landing))}>
+            {props.landing.after === undefined ? "Cancel" : "Stop"}
+          </Button>
+        </Show>
       </div>
+      <Show when={props.landing.trouble}>
+        {(why) => (
+          <p class="landing-trouble" role="status">
+            Can’t merge yet: {why()}
+          </p>
+        )}
+      </Show>
       <Show when={problem()}>
         {(text) => (
           <p class="landing-problem" role="alert">

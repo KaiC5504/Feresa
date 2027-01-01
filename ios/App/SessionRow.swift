@@ -13,13 +13,15 @@ struct SessionRow: View {
     var isOff = false
     /// No heading above it says the project.
     var namesProject = true
+    /// It makes room for its grip and opens nothing.
+    var isArranging = false
     @Environment(Model.self) private var model
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let project = namesProject && !session.project.isEmpty ? session.project : nil
         let hasLine = project != nil || device != nil
-        Button { model.path.append(.chat(thread: session.threadId)) } label: {
+        Button { if !isArranging { model.path.append(.chat(thread: session.threadId)) } } label: {
             HStack(spacing: 14) {
                 mark.frame(width: 34)
                 VStack(alignment: .leading, spacing: 2) {
@@ -30,8 +32,10 @@ struct SessionRow: View {
                             .lineLimit(size.isAccessibilitySize ? 3 : 1)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                        if !hasLine, let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
-                        Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3)
+                        if !isArranging {
+                            if !hasLine, let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
+                            Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3)
+                        }
                     }
                     if hasLine {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -46,7 +50,8 @@ struct SessionRow: View {
                 }
             }
             .padding(.vertical, 11)
-            .padding(.horizontal, 16)
+            .padding(.leading, 16)
+            .padding(.trailing, isArranging ? Grip.width : 16)
             .frame(minHeight: hasLine ? 66 : 54)
             .overlay(alignment: .top) {
                 if !isFirst { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, Self.text) }

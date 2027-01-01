@@ -28,6 +28,7 @@ import UserNotifications
     var written: [String: Written] = Written.saved() { didSet { Written.save(written) } }
     /// Commands typed but not sent yet, by terminal.
     var commands: [String: String] = [:]
+    var quietOrder = QuietOrder.saved() { didSet { if quietOrder != oldValue { quietOrder.save() } } }
     var startDraft = StartDraft.saved() { didSet { startDraft.save() } }
     /// What a new session can start with on each device, as it last said.
     var startOptions: [String: StartOptions] = [:]
@@ -194,6 +195,7 @@ import UserNotifications
         written = [:]
         commands = [:]
         startDraft = StartDraft()
+        quietOrder = QuietOrder()
         startOptions = [:]
         waiting = [:]
         chatTrouble = [:]
@@ -331,24 +333,13 @@ import UserNotifications
         var at = 0
     }
 
+    /// A second press while the first is on its way gets what the first comes to.
     @discardableResult
     func answer(_ ask: Ask, _ answer: Answer) async -> Outcome {
-        await self.answer(thread: ask.threadId, item: ask.itemId, answer)
-    }
-
-    /// A second press while the first is on its way gets what the first comes to.
-    func answer(thread: String, item: String, on device: String? = nil, _ answer: Answer) async -> Outcome {
-        start()
+        let item = ask.itemId
         guard let phone, paired else { return .refused(trouble ?? PhoneError.NotPaired.description) }
-        if let device {
-            // Unpaired while it was off, it goes on asking until it hears of that.
-            guard phone.devices().contains(where: { $0.id == device }) else {
-                return .refused("That device is no longer paired. Remove this iPhone in Feresa there too.")
-            }
-            phone.isOn(threadId: thread, device: device, atMs: nil)
-        }
         if let first = going[item] { return await first.value }
-        let sending = Task { await send(phone, thread, item, answer) }
+        let sending = Task { await send(phone, ask.threadId, item, answer) }
         going[item] = sending
         return await sending.value
     }
@@ -376,12 +367,6 @@ import UserNotifications
             readUnsent()
         }
         return outcome
-    }
-
-    /// How an answer to this stands, as the card says it; nil when none is under way.
-    func cardAnswer(_ item: String) -> CardAnswer? {
-        if let answer = answering[item] { return answer == .deny ? .denying : .allowing }
-        return unsent.contains(item) || refusals[item] != nil ? .unsent : nil
     }
 
     private func readUnsent() {

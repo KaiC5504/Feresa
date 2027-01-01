@@ -134,7 +134,7 @@ pub fn demo(scene: String) -> Demo {
             rows.push(row(
                 "ask",
                 ask.at_ms,
-                &card::asked(ask, None).1,
+                &card::wants(ask, None),
                 RowBody::Ask { ask: ask.clone() },
             ));
             page(Mark::NeedsYou, rows)
