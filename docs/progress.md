@@ -241,4 +241,4 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
    - The browser, where a check cannot use the real mouse or a real answer from Windows: a click in a page moves the keyboard there and closes an open menu; a middle click opens behind; the page has the keyboard again when Feresa comes back to the front; a quick tap in the address box keeps it there. The camera and microphone questions, "Save as", Keep or Delete for a program Windows does not know, and opening a downloaded file and a link to another program. Dragging a link or a picture out of a local page into Explorer.
    - An SSH host tab on the VPS (§16): the mark following `cd`, the arrow, a file dropped on a folder and one saved.
    - Cookies from Chrome (§19), in the owner's own Chrome: follow the three steps of its menu entry, press the logo, then open a site you are signed in to there.
-2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and rare cases left for later.
+2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and what was left for later with a reason.

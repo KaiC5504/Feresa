@@ -187,7 +187,7 @@ const AREAS: &[Area] = &[
         ],
         main: Main::Line(
             When::Always,
-            "Writing issues: draft_issue, which posts what you found yourself; post_issue only when the owner asks. Never gh. Without a GitHub remote: read_local_issues, update_local_issue.",
+            "Writing issues: draft_issue, which posts what you found yourself and can't fix in your work; post_issue only when the owner asks. Never gh. Without a GitHub remote: read_local_issues, update_local_issue.",
         ),
         agents: Agents::Nothing("they report what they find, and the main agent files it"),
         guide: Some(Guide {

@@ -365,7 +365,15 @@ async fn a_guide_is_read_by_its_topic_and_names_only_real_tools() {
     server.initialize().await;
     let reply = server.request("tools/list", json!({})).await;
     let tools = reply["result"]["tools"].as_array().unwrap();
-    let names: Vec<_> = tools.iter().filter_map(|it| it["name"].as_str()).collect();
+    let mut names: Vec<_> = tools.iter().filter_map(|it| it["name"].as_str()).collect();
+    let fields = tools
+        .iter()
+        .filter_map(|it| it["inputSchema"]["properties"].as_object());
+    for (field, schema) in fields.flatten() {
+        names.push(field);
+        let values = schema["enum"].as_array().into_iter().flatten();
+        names.extend(values.filter_map(Value::as_str));
+    }
     let topics = &tools.last().unwrap()["inputSchema"]["properties"]["topic"]["enum"];
     let topics: Vec<String> = serde_json::from_value(topics.clone()).unwrap();
     assert_eq!(topics, ["browser", "issues", "finish", "devices"]);
@@ -554,8 +562,7 @@ async fn a_draft_needs_one_priority_and_its_label_follows_the_title() {
         json!(["bug", "priority: high", "priority: low"]),
     ];
 
-    let mut arguments =
-        json!({"title": "[BUG] Crash", "body": "On save.", "owner_brought_it_up": true});
+    let mut arguments = json!({"title": "[BUG] Crash", "body": "On save.", "owner_brought_it_up": true, "left_because": "other_part", "why_not_now": "It is in the installer."});
     let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
     assert!(is_error && text.contains("\"priority: medium\""), "{text}");
     for labels in &wrong {
@@ -563,7 +570,10 @@ async fn a_draft_needs_one_priority_and_its_label_follows_the_title() {
         for brought_up in [false, true] {
             arguments["owner_brought_it_up"] = json!(brought_up);
             let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
-            assert!(is_error, "{labels}: {text}");
+            assert!(
+                is_error && !text.starts_with("Not filed."),
+                "{labels}: {text}"
+            );
         }
     }
     let listed = drafts::list(&running.core, project.clone()).await.unwrap();
@@ -720,7 +730,7 @@ async fn with_repo(dir: &Path, folder: &Path, push: bool) -> (RunningCore, Arc<F
 }
 
 fn issue(owner_brought_it_up: bool) -> Value {
-    json!({"title": "[BUG] Crash", "body": "On save.", "labels": LABELS, "owner_brought_it_up": owner_brought_it_up})
+    json!({"title": "[BUG] Crash", "body": "On save.", "labels": LABELS, "owner_brought_it_up": owner_brought_it_up, "left_because": "other_part", "why_not_now": "It is in the installer."})
 }
 
 #[tokio::test]
@@ -829,6 +839,22 @@ async fn only_what_claude_found_itself_is_posted_at_once() {
         .remove("owner_brought_it_up");
     let (text, is_error) = server.call_tool("draft_issue", unsaid).await;
     assert!(is_error && text.contains("owner_brought_it_up"), "{text}");
+    let rare = json!(["bug", "priority: low"]);
+    for (part, value) in [
+        ("left_because", Value::Null),
+        ("left_because", json!("not_asked_for")),
+        ("why_not_now", json!(" ")),
+        ("labels", rare),
+    ] {
+        let mut unreasoned = issue(false);
+        unreasoned[part] = value;
+        unreasoned["why_rare"] = match part {
+            "labels" => json!("Takes a full disk."),
+            _ => Value::Null,
+        };
+        let (text, is_error) = server.call_tool("draft_issue", unreasoned).await;
+        assert!(is_error && text.starts_with("Not filed."), "{part}: {text}");
+    }
     assert!(gh.calls().is_empty());
 
     let (text, is_error) = server.call_tool("draft_issue", issue(false)).await;
@@ -843,8 +869,31 @@ async fn only_what_claude_found_itself_is_posted_at_once() {
     assert_eq!(posted.posted.map(|link| link.number), Some(61));
     assert_eq!(
         posts(&gh),
-        [json!({"title": "[BUG] Crash", "body": "On save.", "labels": LABELS, "assignees": []})]
+        [
+            json!({"title": "[BUG] Crash", "body": "On save.\n\n**Why it was not fixed right away:** It is in the installer.", "labels": LABELS, "assignees": []})
+        ]
     );
+
+    for (priority, why_rare, labelled) in [
+        (
+            "priority: high",
+            Value::Null,
+            json!(["bug", "priority: high"]),
+        ),
+        (
+            "priority: low",
+            json!("Takes a full disk."),
+            json!(["bug", "priority: low", "rare"]),
+        ),
+    ] {
+        let mut serious = issue(false);
+        serious["left_because"] = json!("rare_but_serious");
+        serious["labels"] = json!(["bug", priority]);
+        serious["why_rare"] = why_rare;
+        let (text, is_error) = server.call_tool("draft_issue", serious).await;
+        assert!(!is_error, "{text}");
+        assert_eq!(posts(&gh).last().unwrap()["labels"], labelled);
+    }
     running.stop(Stop::Quit).await;
 }
 

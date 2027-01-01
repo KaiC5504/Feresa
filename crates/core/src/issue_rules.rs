@@ -70,6 +70,56 @@ pub(crate) fn reasoned(
     Ok(with_rare(rare, labels))
 }
 
+/// Why Claude may file what it found itself rather than fix it, and what each means.
+pub(crate) const LEFT_BECAUSE: [(&str, &str); 5] = [
+    ("other_part", "it is outside what this session changes"),
+    (
+        "big",
+        "the fix alone is more work than the whole task you were given, or two tries at it failed",
+    ),
+    (
+        "owner_decides",
+        "it needs the owner's choice, such as a look",
+    ),
+    (
+        "waits",
+        "for something that is not there yet, such as a device or another issue",
+    ),
+    (
+        RARE_BUT_SERIOUS,
+        "rare, and could lose data, open a security hole, charge wrongly or not be undone",
+    ),
+];
+const RARE_BUT_SERIOUS: &str = "rare_but_serious";
+
+/// Holds Claude to fixing what belongs to its work, as filing it is the easier way out. The answer
+/// is the issue's text with the reason under it, for the owner to judge.
+pub(crate) fn left_for_later(
+    body: &str,
+    because: Option<&str>,
+    why: Option<&str>,
+    rare: bool,
+) -> Result<String, String> {
+    let why = why.map(str::trim).filter(|why| !why.is_empty());
+    let known = because.filter(|it| LEFT_BECAUSE.iter().any(|(name, _)| name == it));
+    let (Some(because), Some(why)) = (known, why) else {
+        let reasons = LEFT_BECAUSE.map(|(name, means)| format!("{name} ({means})"));
+        return Err(format!(
+            "Not filed. Fix it now if it is in the part you are changing, can happen in normal use and is small, also when nobody named it. Otherwise give left_because, one of {}, and the facts in why_not_now.",
+            reasons.join(", ")
+        ));
+    };
+    if rare && because != RARE_BUT_SERIOUS {
+        return Err(format!(
+            "Not filed. A rare problem is filed only with left_because {RARE_BUT_SERIOUS:?}, when it could lose data, open a security hole, charge wrongly or not be undone. Any other rare one is a line in your report."
+        ));
+    }
+    Ok(format!(
+        "{}\n\n**Why it was not fixed right away:** {why}",
+        body.trim_end()
+    ))
+}
+
 pub(crate) fn with_rare(rare: bool, mut labels: Vec<String>) -> Vec<String> {
     labels.retain(|label| !label.eq_ignore_ascii_case(RARE));
     if rare {
@@ -367,6 +417,40 @@ mod tests {
         assert_eq!(with_priority(LOW, None, rare.clone()), rare);
         let high = names(&["bug", "priority: high"]);
         assert_eq!(with_priority("priority: high", Some(true), rare), high);
+    }
+
+    #[test]
+    fn what_claude_found_is_filed_only_with_a_reason_to_leave_it() {
+        let filed = |because, why, rare| left_for_later("Steps.\n", because, why, rare);
+        for (because, _) in LEFT_BECAUSE {
+            let rare = because == RARE_BUT_SERIOUS;
+            assert_eq!(
+                filed(Some(because), Some(" In the phone's app. "), rare).as_deref(),
+                Ok("Steps.\n\n**Why it was not fixed right away:** In the phone's app."),
+                "{because}"
+            );
+            assert!(filed(Some(because), Some("x"), false).is_ok(), "{because}");
+            assert_eq!(
+                filed(Some(because), Some("x"), true).is_ok(),
+                rare,
+                "{because}"
+            );
+            for why in [None, Some(" ")] {
+                assert!(filed(Some(because), why, rare).is_err(), "{because}");
+            }
+        }
+        for because in [None, Some(""), Some("not_asked_for")] {
+            let refused = filed(because, Some("The issue does not name it."), false).unwrap_err();
+            assert!(refused.contains("Fix it now"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_guide_gives_every_reason_to_leave_something() {
+        let guide = include_str!("guides/issues.md");
+        for (because, _) in LEFT_BECAUSE {
+            assert!(guide.contains(&format!("\n- {because}: ")), "{because}");
+        }
     }
 
     #[test]
