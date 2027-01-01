@@ -1,6 +1,6 @@
 // Runs code in the main process of the app under test, over Node's own inspector.
 
-import { freePort, until } from "../e2e-lib.mjs";
+import { freePort, patient, until } from "../e2e-lib.mjs";
 import { inspect } from "./inspector.mjs";
 
 /** To be called before `app.start()`. What it returns runs `work(electron, ...args)` there, once the app is up. */
@@ -23,7 +23,7 @@ export async function reachMain(app, within = 10_000) {
     }
     // A page with a question open answers nothing.
     const silence = new Promise((_, reject) => {
-      setTimeout(() => reject(new Error(`the main process did not answer ${work} ${JSON.stringify(args)}`)), within).unref();
+      setTimeout(() => reject(new Error(`the main process did not answer ${work} ${JSON.stringify(args)}`)), patient(within)).unref();
     });
     return Promise.race([line.run(`(${work})(process.mainModule.require("electron"), ...${JSON.stringify(args)})`), silence]);
   };
@@ -43,8 +43,9 @@ export const inPage = (main, part, script, gesture = false) =>
     gesture,
   );
 
-/** A real click on an element of that page. */
+/** A real click on an element of that page, once the page has painted: Chromium drops every press before. */
 export async function press(main, part, selector, { button = "left", modifiers = [] } = {}) {
+  await until(`${part} painted`, 15_000, () => inPage(main, part, "performance.getEntriesByType('paint').length > 0"), 50);
   const at = await inPage(main, part, `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
   await main(
     (electron, part, at, button, modifiers) => {

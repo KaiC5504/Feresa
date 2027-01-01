@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { chromium, coreFile, DESKTOP, freePort, processes, running, sleep, stamp, start, until } from "../../e2e-lib.mjs";
+import { chromium, coreFile, DESKTOP, freePort, patient, processes, running, sleep, stamp, start, until } from "../../e2e-lib.mjs";
 import { electronPage, fail, release } from "../app.mjs";
 import { anotherProgram, pagesAt, withInstalled } from "../replaced.mjs";
 import { place, SHOW, show, windowsOf } from "../windows.mjs";
@@ -77,8 +77,8 @@ async function lives(web, says) {
     await until("the update to go in by itself", 90_000, async () => processOf(layout, "after") !== undefined, 1_000);
     const { browser, page, port } = await electronPage(layout, staged);
     app.page = page;
-    page.setDefaultTimeout(10_000);
-    await page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 30_000 });
+    page.setDefaultTimeout(patient(10_000));
+    await page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: patient(30_000) });
     const pid = await until("the new window's program", 10_000, async () => processOf(layout, "after"));
     layout.started.add(pid);
     const oldWindow = () => windowsOf(old)[0];
@@ -155,7 +155,7 @@ async function lives(web, says) {
     await page.getByRole("tab").first().click();
     await app.say([`use browser_open ${JSON.stringify({ url: `${web.address}/for-claude` })}`, 'use browser_act {"action":"type","at":"e1","text":"Ada"}'].join("\n"));
     await until("Claude's text in a page beside the others", 30_000, async () => (await pages.addresses()).some((url) => url.endsWith("/for-claude")) && (await pages.run("/for-claude", "document.querySelector('input').value")) === "Ada");
-    await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden", timeout: 30_000 });
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden", timeout: patient(30_000) });
     says("Claude opens a page there and types in it");
 
     await page.getByRole("tab", { name: "Form" }).click();
@@ -217,7 +217,7 @@ async function lives(web, says) {
     start(layout, { FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off" });
     const later = await electronPage(layout, again);
     app.page = later.page;
-    await later.page.getByRole("tab", { name: "Page again" }).first().waitFor({ timeout: 30_000 });
+    await later.page.getByRole("tab", { name: "Page again" }).first().waitFor({ timeout: patient(30_000) });
     await later.page.getByRole("tab", { name: "Page two" }).click();
     await signedIn(pagesAt(later.port));
     await later.browser.close().catch(() => {});
@@ -241,12 +241,12 @@ async function fails(web, says) {
   });
 }
 
-/** Its page has loaded, and it then needs `ms` more to take over. */
-const slowBy = (ms) => (folder) => {
+/** Its page has loaded, and it then needs `ms` more to take over, or until the file `go` is there. */
+const slowBy = (ms, go = "") => (folder) => {
   anotherProgram(folder);
   const code = join(folder, "code", "code.cjs");
   const all = readFileSync(code, "utf8");
-  const slow = all.replaceAll(/[\w$.]+\.showInPlace\(/g, (found) => `await new Promise((done) => setTimeout(done, ${ms})),${found}`);
+  const slow = all.replaceAll(/[\w$.]+\.showInPlace\(/g, (found) => `await new Promise((done) => { const end = Date.now() + ${ms}; const look = () => (Date.now() > end || process.getBuiltinModule("node:fs").existsSync(${JSON.stringify(go)}) ? done() : setTimeout(look, 50)); look(); }),${found}`);
   if (slow === all) fail("the new window would not be slow, so this proves nothing");
   writeFileSync(code, slow);
 };
@@ -260,7 +260,7 @@ async function late(web, says) {
     installed.stage("after", slowBy(60_000));
     await until("the new window's program", 90_000, async () => processOf(layout, "after") !== undefined, 200);
     const next = await electronPage(layout, staged);
-    await next.page.locator(".sidebar-top").waitFor({ timeout: 30_000 });
+    await next.page.locator(".sidebar-top").waitFor({ timeout: patient(30_000) });
     const pid = processOf(layout, "after");
     layout.started.add(pid);
     await next.browser.close().catch(() => {});
@@ -292,7 +292,7 @@ async function slow(web, says) {
     if (took < 35_000) fail(`it took over after ${took} ms, so this proves nothing`);
     const next = await electronPage(layout, staged);
     installed.app.page = next.page;
-    await next.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 10_000 });
+    await next.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: patient(10_000) });
     await isSame("after a slow update");
     await Promise.all([browser, next.browser].map((one) => one.close().catch(() => {})));
     says(`a new window that needs ${Math.round(took / 1000)} seconds still takes over`);
@@ -305,26 +305,28 @@ async function crashesMeanwhile(web, says) {
     const { layout, app } = installed;
     const { page: first, browser, old, port } = await withPassword(installed, web);
     const staged = Date.now();
-    installed.stage("after", slowBy(25_000));
+    const go = join(layout.scratch, "go");
+    installed.stage("after", slowBy(40_000, go));
     await until("the new window's program", 90_000, async () => processOf(layout, "after") !== undefined, 200);
     layout.started.add(processOf(layout, "after"));
     const next = await electronPage(layout, staged);
     // It goes by itself after 5 seconds, also in a window that nobody sees yet, as this line makes the page think it has the focus.
-    await next.page.getByText(UPDATED).waitFor({ timeout: 30_000 });
+    await next.page.getByText(UPDATED).waitFor({ timeout: patient(30_000) });
     void (await first.context().newCDPSession(first)).send("Page.crash").catch(() => {});
     await sleep(1_000);
     await browser.close().catch(() => {});
     const again = await until("the older interface's line", 15_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`));
     const back = await until("the older interface", 15_000, async () => again.contexts().flatMap((context) => context.pages()).find((one) => one.url() === "feresa://app/"));
-    await back.locator(".sidebar-top").waitFor({ timeout: 15_000 });
+    await back.locator(".sidebar-top").waitFor({ timeout: patient(15_000) });
     await sleep(2_000);
     if (windowsOf(old)[0].owner !== 0) fail("the new window has taken over already, so this proves nothing");
     if ((await back.evaluate(() => localStorage.getItem("feresa.handover"))) === null) fail("the older interface took what is for the new window");
     if ((await back.getByText(UPDATED).count()) > 0) fail("the older interface says that it updated");
     await again.close().catch(() => {});
+    writeFileSync(go, "");
     await until("the new window to take over", 60_000, async () => windowsOf(old)[0]?.owner !== 0, 200);
     app.page = next.page;
-    await next.page.locator(".sidebar-top").waitFor({ timeout: 10_000 });
+    await next.page.locator(".sidebar-top").waitFor({ timeout: patient(10_000) });
     await next.browser.close().catch(() => {});
     says("an older interface that ends and loads again meanwhile says nothing of the update, and the new window does");
   });
@@ -340,7 +342,7 @@ const crashes = (name, isOlder) => async (web, says) => {
     await until("the update to go in by itself", 90_000, async () => processOf(layout, "after") !== undefined, 1_000);
     const next = await electronPage(layout, staged);
     app.page = next.page;
-    await next.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 30_000 });
+    await next.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: patient(30_000) });
     layout.started.add(processOf(layout, "after"));
     await until("the older window to belong to the new one", 20_000, async () => windowsOf(old)[0].owner !== 0);
     await sleep(2_000);
@@ -350,7 +352,7 @@ const crashes = (name, isOlder) => async (web, says) => {
     await Promise.all([browser, next.browser].map((one) => one.close().catch(() => {})));
     const { browser: again, page } = await electronPage(layout, staged);
     app.page = page;
-    await page.getByRole("tab", { name: "Form" }).click({ timeout: 20_000 });
+    await page.getByRole("tab", { name: "Form" }).click({ timeout: patient(20_000) });
     const pages = pagesAt(next.port);
     await until("the page in the new window", 20_000, async () => (await pages.addresses()).some((url) => url.endsWith("/form")));
     // Its process ends with the older interface's, before it can be asked for anything.
@@ -417,7 +419,7 @@ async function dies(web, says) {
     layout.started.add(back);
     const next = await electronPage(layout, staged);
     app.page = next.page;
-    await next.page.getByRole("tab", { name: "Form" }).waitFor({ timeout: 30_000 });
+    await next.page.getByRole("tab", { name: "Form" }).waitFor({ timeout: patient(30_000) });
     await app.visit(`${web.address}/again`, "Page again");
     const who = await pagesAt(next.port).run("/again", "who.textContent");
     if (who !== "who=owner") fail(`the site knows ${who}`);

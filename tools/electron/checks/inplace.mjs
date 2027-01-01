@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { coreFile, DESKTOP, freePort, running, sleep, until } from "../../e2e-lib.mjs";
+import { coreFile, DESKTOP, freePort, patient, running, sleep, until } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 import { record, strangers } from "../frames.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
@@ -37,11 +37,11 @@ export default async function check(says) {
       const pid = app.window.pid;
       await app.newSession();
       await app.say("say hello");
-      await page.locator(".chat-row").filter({ hasText: "hello" }).last().waitFor({ timeout: 20_000 });
+      await page.locator(".chat-row").filter({ hasText: "hello" }).last().waitFor({ timeout: patient(20_000) });
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
       await app.say(`use open_file ${JSON.stringify({ path: "readme.md", line: 1, message: "Look here." })}`);
       const file = page.getByRole("tab", { name: "readme.md" });
-      await file.waitFor({ timeout: 30_000 });
+      await file.waitFor({ timeout: patient(30_000) });
       if ((await file.getAttribute("aria-selected")) !== "true") await file.click();
       await page.locator(".cm-content").getByText("Atlas").click();
       await page.keyboard.type("mine");
@@ -99,7 +99,7 @@ export default async function check(says) {
         stage(withInterface("one", `globalThis.interfaceIs = "one";`));
         await swapsTo("one");
         // It goes after a few seconds, which comparing the pictures can take.
-        await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
+        await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: patient(10_000) });
       });
       await isSame();
       if (first.worst > STRANGE) fail(`${first.worst * 100} % of a picture was neither the old interface nor the new one`);
@@ -153,7 +153,7 @@ export default async function check(says) {
       };
       for (const [name, line] of Object.entries(broken)) {
         stage(withInterface(name, line, true));
-        await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 40_000 });
+        await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: patient(40_000) });
         if (!(await page.evaluate(() => globalThis.interfaceIs === "two"))) fail("another interface is there");
         await isSame();
         await page.getByRole("tab", { name: "Home", selected: true }).waitFor();
@@ -163,14 +163,14 @@ export default async function check(says) {
       says("an interface that does not start gives its place back to the one before, with every page as it is");
 
       stage(withInterface("four", `globalThis.interfaceIs = "four";`), true, true);
-      await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
+      await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: patient(90_000) });
       await page.getByRole("status").getByRole("button", { name: "Update" }).click();
-      await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 60_000 });
+      await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: patient(60_000) });
       await isSame();
-      await page.locator(".app-notices .banner").filter({ hasText: "onnect" }).waitFor({ state: "detached", timeout: 30_000 });
+      await page.locator(".app-notices .banner").filter({ hasText: "onnect" }).waitFor({ state: "detached", timeout: patient(30_000) });
       await app.page.getByRole("tab").first().click();
       await app.say("say still here");
-      await page.locator(".chat-row").filter({ hasText: "still here" }).last().waitFor({ timeout: 20_000 });
+      await page.locator(".chat-row").filter({ hasText: "still here" }).last().waitFor({ timeout: patient(20_000) });
       says("a core that does not start gives its place back too, and the chat goes on");
     });
   } finally {

@@ -3,7 +3,7 @@
 
 import { appendFileSync, copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanUp, CORE, coreFile, DESKTOP, HELPER, helperFile, holdUpdate, letUpdateIn, processes, ps, scratchLayout, sleep, stamp, start, until } from "../../e2e-lib.mjs";
+import { cleanUp, CORE, coreFile, DESKTOP, HELPER, helperFile, holdUpdate, letUpdateIn, patient, processes, ps, scratchLayout, sleep, stamp, start, until } from "../../e2e-lib.mjs";
 import { electronPage, fail, launcher, packed, release, target } from "../app.mjs";
 import { strangers } from "../frames.mjs";
 import { onScreen } from "../onscreen.mjs";
@@ -46,7 +46,7 @@ export default async function noblink(says) {
       placeWindow(nextWindow, "after", dataDir);
       start(layout, { FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off", FERESA_TAKE_PLACE: "1", ...(scale ? { FERESA_SCALE: String(scale) } : {}) });
       const { browser, page } = await electronPage(layout, 0);
-      await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+      await page.getByText("Add a project to start").first().waitFor({ timeout: patient(30_000) });
       await holdUpdate(page);
       const { pid } = helperFile(layout);
       for (const one of [pid, coreFile(layout).pid]) started.add(one);
@@ -67,7 +67,7 @@ export default async function noblink(says) {
       });
       await browser.close().catch(() => {});
       const next = await electronPage(layout, began);
-      await next.page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+      await next.page.getByText("Add a project to start").first().waitFor({ timeout: patient(30_000) });
       await sleep(3_000);
       const frames = await end();
       await next.browser.close().catch(() => {});

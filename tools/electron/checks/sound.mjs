@@ -1,6 +1,6 @@
 // A page muted or made quieter from its tab, measured where Windows plays it, and what it is remembered through.
 
-import { sleep, until } from "../../e2e-lib.mjs";
+import { patient, sleep, until } from "../../e2e-lib.mjs";
 import { fail, withApp } from "../app.mjs";
 import { reachMain } from "../main-process.mjs";
 import { LOUD, loudness, site } from "../sound.mjs";
@@ -95,14 +95,14 @@ export default async function check(says) {
       await sleep(600);
       if (!(await card().isVisible())) fail("the volume went away while it was dragged");
       await page.mouse.up();
-      await card().waitFor({ state: "hidden", timeout: 3_000 });
+      await card().waitFor({ state: "hidden", timeout: patient(3_000) });
       await plays("the slider dragged to a quarter", 0.25);
       await speaker("Third").hover();
       await card().waitFor();
       // Straight onto the page, over nothing of Feresa's own, and there it moves on.
       await page.mouse.move(below.x + below.width / 2, below.y + below.height / 2);
       await page.mouse.move(below.x + below.width / 2 + 20, below.y + below.height / 2);
-      await card().waitFor({ state: "hidden", timeout: 3_000 });
+      await card().waitFor({ state: "hidden", timeout: patient(3_000) });
       says("resting on the speaker shows the volume, which goes once the pointer is over the page");
 
       stage(withInterface("one", `globalThis.interfaceIs = "one";`));

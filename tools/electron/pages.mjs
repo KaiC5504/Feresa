@@ -2,7 +2,7 @@
 // window's own shell does and tells of a page, asked from the interface as the interface asks it.
 
 import { createServer } from "node:http";
-import { freePort, sleep, until } from "../e2e-lib.mjs";
+import { freePort, patient, sleep, until } from "../e2e-lib.mjs";
 import { fail } from "./app.mjs";
 import { inspect } from "./inspector.mjs";
 
@@ -64,7 +64,7 @@ export async function begin(app, flags) {
   await app.addProject();
   await app.newSession();
   await app.say("say hello");
-  await app.page.locator(".chat-row").filter({ hasText: "hello" }).nth(1).waitFor({ timeout: 20_000 });
+  await app.page.locator(".chat-row").filter({ hasText: "hello" }).nth(1).waitFor({ timeout: patient(20_000) });
   await app.page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
   await sleep(500);
   await app.page.evaluate(() => {

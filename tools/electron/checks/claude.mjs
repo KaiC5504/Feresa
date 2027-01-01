@@ -3,7 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { freePort, sleep, until } from "../../e2e-lib.mjs";
+import { freePort, patient, sleep, until } from "../../e2e-lib.mjs";
 import { fail, withApp } from "../app.mjs";
 import { begin, has, inProgram, same, SECRET, serveShop, WebPage } from "../pages.mjs";
 
@@ -287,6 +287,8 @@ async function typedInAPress(page, app, port) {
   await box.focus();
   await page.run("globalThis.strange = []; addEventListener('keydown', ({ key }) => strange.push(key), true); 1");
   const at = await page.find('button "Add"');
+  // Keys that reach a busy interface by different ways come in the wrong order.
+  await box.evaluate((box) => box.addEventListener("focus", () => queueMicrotask(() => { for (const end = Date.now() + 200; Date.now() < end; ); }), { once: true }));
   const typing = inProgram(
     port,
     `(async () => {
@@ -295,7 +297,7 @@ async function typedInAPress(page, app, port) {
       const listeners = page.listenerCount("before-input-event");
       const began = Date.now();
       while (page.listenerCount("before-input-event") === listeners) {
-        if (Date.now() - began > 5000) throw new Error("nothing was pressed");
+        if (Date.now() - began > ${patient(5_000)}) throw new Error("nothing was pressed");
         await new Promise((done) => setTimeout(done, 1));
       }
       for (const type of ["keyDown", "char", "keyUp"]) page.sendInputEvent({ type, keyCode: "k" });
@@ -307,6 +309,8 @@ async function typedInAPress(page, app, port) {
   await page.until("the key in the message box", async () => (await box.inputValue()) === "k");
   await page.until("Ctrl+A in the message box", () => box.evaluate(({ selectionStart, selectionEnd }) => selectionStart === 0 && selectionEnd === 1));
   same("the keys the page got", await page.run("strange"), []);
+  await page.act("press", await page.find('textbox "Name"'), "é");
+  has(await page.run("document.querySelector('#name').value"), "é");
   await box.fill("");
 }
 

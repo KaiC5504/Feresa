@@ -1,6 +1,6 @@
 // What each of the window's programs uses while nothing happens: one finished chat in front and the PC's load beside it.
 
-import { ps, sleep } from "../e2e-lib.mjs";
+import { patient, ps, sleep } from "../e2e-lib.mjs";
 import { tree, withApp } from "./app.mjs";
 
 /**
@@ -35,7 +35,7 @@ export const atRest = (work) =>
     await app.addProject();
     await app.newSession();
     await app.say("say hello");
-    await app.page.locator(".chat-row").filter({ hasText: "hello" }).last().waitFor({ timeout: 20_000 });
+    await app.page.locator(".chat-row").filter({ hasText: "hello" }).last().waitFor({ timeout: patient(20_000) });
     await app.page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
     // The load's readout slows down a minute after the last key or click.
     await sleep(65_000);

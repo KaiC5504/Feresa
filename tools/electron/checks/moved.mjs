@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { freePort, repo } from "../../e2e-lib.mjs";
+import { freePort, patient, repo } from "../../e2e-lib.mjs";
 import { fail, packed, withApp } from "../app.mjs";
 import { quit, startWithMain } from "../main.mjs";
 
@@ -14,7 +14,7 @@ const electron = createRequire(join(repo, "apps", "desktop", "package.json"))("e
 
 async function leftIn(profile, address, script) {
   const env = { ...process.env, LEFT: JSON.stringify({ profile, address, script: `(${script})()` }) };
-  const left = spawn(electron, [join(import.meta.dirname, "..", "old-window.cjs")], { env, stdio: "ignore", timeout: 30_000 });
+  const left = spawn(electron, [join(import.meta.dirname, "..", "old-window.cjs")], { env, stdio: "ignore", timeout: patient(30_000) });
   const [status] = await once(left, "exit");
   if (status !== 0) fail(`nothing was left in ${profile}`);
 }

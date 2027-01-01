@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ps, running, sleep, until } from "../../e2e-lib.mjs";
+import { patient, ps, running, sleep, until, within } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 import { reachMain } from "../main-process.mjs";
 import { forget, installFor, withProgram } from "../staging.mjs";
@@ -260,7 +260,7 @@ async function scripts(app, { program, mine, tab }, says) {
   for (const [at, [what, line]] of starts.entries()) {
     const seen = await watch(app.root);
     await app.say(script(app, `play${at}.cmd`, line));
-    await tab.waitFor({ timeout: 40_000 });
+    await tab.waitFor({ timeout: patient(40_000) });
     const taken = await until("the script's window to be taken in", 20_000, () => mine().find(({ owner, at }) => owner !== 0 && at[0] === PARKED));
     if ((await tab.getAttribute("aria-selected")) === "true") fail("its tab came before the chat");
     // Some games change their window once more after that.
@@ -288,7 +288,7 @@ async function scripts(app, { program, mine, tab }, says) {
     spawnSync("taskkill", ["/PID", String(taken.pid), "/F"]);
     // One the owner looked at stays, and is closed by hand.
     if (at === 0) await tab.locator("..").getByRole("button", { name: /close/i }).click();
-    await tab.waitFor({ state: "detached", timeout: 40_000 });
+    await tab.waitFor({ state: "detached", timeout: patient(40_000) });
   }
   says("its tab, never looked at, goes when it has ended");
 }
@@ -311,14 +311,15 @@ async function hangs(app, { main, program, mine, isParked, tab }, says) {
   const chat = app.page.getByRole("tab").first();
   const isLaid = () => mine().some(({ at }) => at[0] !== PARKED);
   await app.say(script(app, "play.cmd", `"${exported(app, program)}" --windowed`));
-  await tab.waitFor({ timeout: 40_000 });
+  await tab.waitFor({ timeout: patient(40_000) });
   await tab.click();
   await until("it to be in the tab", 20_000, isLaid);
 
   writeFileSync(hang, "");
   await sleep(500);
   await chat.click();
-  await until("a hanging game to leave with its tab", 2_000, isParked, 100);
+  // After 3 s it would leave its tab by itself.
+  await within("a hanging game to leave with its tab", 2_000, isParked, 100);
   if (await notice.isVisible()) fail("it was given up at once");
   says("a game that hangs goes out of sight with its tab");
   await turns("behind another tab");
@@ -329,7 +330,7 @@ async function hangs(app, { main, program, mine, isParked, tab }, says) {
   writeFileSync(hang, "");
   await sleep(500);
   await turns("in its tab");
-  await notice.waitFor({ timeout: 10_000 });
+  await notice.waitFor({ timeout: patient(10_000) });
   await until("it to leave the tab", 2_000, isParked, 100);
   await app.page.screenshot({ path: join(target, "apps-hangs.png") });
   await until("Windows to count it as hanging", 15_000, () => ghosts(app.root)[0]?.hung);
@@ -338,17 +339,17 @@ async function hangs(app, { main, program, mine, isParked, tab }, says) {
   if (ghost !== null && ghost !== PARKED) fail(`Windows shows a picture of it at ${ghost}`);
   says("it leaves the tab, which says so, and Windows shows no picture in its place");
   rmSync(hang);
-  await notice.waitFor({ state: "detached", timeout: 10_000 });
+  await notice.waitFor({ state: "detached", timeout: patient(10_000) });
   await until("it to be back by itself", 10_000, isLaid);
   says("it comes back by itself once it answers");
 
   writeFileSync(hang, "");
-  await notice.waitFor({ timeout: 10_000 });
+  await notice.waitFor({ timeout: patient(10_000) });
   const [{ pid }] = mine();
   if (!running(pid)) fail("there is no game to stop");
   await app.page.getByRole("button", { name: "Stop it" }).click();
   await until("it to be stopped", 10_000, () => !running(pid));
-  await notice.waitFor({ state: "detached", timeout: 10_000 });
+  await notice.waitFor({ state: "detached", timeout: patient(10_000) });
   says("Stop it ends its program");
 }
 
@@ -356,7 +357,7 @@ async function hangs(app, { main, program, mine, isParked, tab }, says) {
 async function lives(app, { stage, main, program, mine, isParked, tab }, says) {
   const start = async (name) => {
     await app.say(script(app, name, `"${program}" --path "%~dp0." --windowed`));
-    await tab.waitFor({ timeout: 40_000 });
+    await tab.waitFor({ timeout: patient(40_000) });
     const [one] = await until("the script's window to be taken in", 20_000, () => (mine().some(({ owner, at }) => owner !== 0 && at[0] === PARKED) ? mine() : undefined));
     if (one.drawn) fail("a game that nobody looked at is drawn");
     return one;
@@ -387,7 +388,7 @@ async function lives(app, { stage, main, program, mine, isParked, tab }, says) {
     await fills(app, isParked, says, " after an update");
     spawnSync("taskkill", ["/PID", String(first.pid), "/F"]);
     await tab.locator("..").getByRole("button", { name: /close/i }).click();
-    await tab.waitFor({ state: "detached", timeout: 20_000 });
+    await tab.waitFor({ state: "detached", timeout: patient(20_000) });
 
     const second = await start("second.cmd");
     await main((electron) => electron.app.quit()).catch(() => {});
@@ -409,9 +410,9 @@ async function claudes(app, { main, program, mine, isParked, tab }, says) {
 
   const seen = await watch(app.root);
   await app.say(`use app_open ${JSON.stringify({ app: "godot", program, args: ["--", "fills"] })}`);
-  await tab.waitFor({ timeout: 40_000 });
+  await tab.waitFor({ timeout: patient(40_000) });
   await until("the game", 40_000, () => said().includes("ready"));
-  await tab.waitFor({ state: "detached", timeout: 20_000 });
+  await tab.waitFor({ state: "detached", timeout: patient(20_000) });
   await until("the game to end", 15_000, () => mine().length === 0);
   says("what Claude opens closes with its turn when the owner did not look at it");
   const { front, shown, looks, at: place } = await seen();
@@ -483,7 +484,7 @@ async function claudes(app, { main, program, mine, isParked, tab }, says) {
 
   await app.page.getByRole("button", { name: "Allow once" }).click();
   await app.say(`start "${program}" --path .`);
-  await app.page.getByText("Refused.").waitFor({ timeout: 20_000 });
+  await app.page.getByText("Refused.").waitFor({ timeout: patient(20_000) });
   if (mine().length > 0) fail("a Godot started by hand was let through");
   says("starting it by hand is refused");
 
@@ -502,8 +503,8 @@ async function claudes(app, { main, program, mine, isParked, tab }, says) {
   const waits = Array(4).fill("use app_look {}");
   await app.say([`use app_open ${JSON.stringify({ app: "godot", program, editor: true, args: ["res://main.tscn"] })}`, ...waits, ...change].join("\n"));
   const editor = app.page.getByRole("tab", { name: "Godot editor" });
-  await editor.waitFor({ timeout: 180_000 });
-  await app.page.getByRole("button", { name: "Send" }).waitFor({ timeout: 60_000 });
+  await editor.waitFor({ timeout: patient(180_000) });
+  await app.page.getByRole("button", { name: "Send" }).waitFor({ timeout: patient(60_000) });
   await sleep(6_000);
   if (!(await editor.isVisible()) || mine().length === 0) fail("the editor closed with work that was not saved");
   await editor.click();
@@ -512,7 +513,7 @@ async function claudes(app, { main, program, mine, isParked, tab }, says) {
   if (!(await editor.isVisible()) || mine().length === 0) fail("closing its tab lost what was not saved");
   says("an editor with work that is not saved stays until its question is answered");
   spawnSync("taskkill", ["/PID", String(mine()[0].pid), "/F"]);
-  await editor.waitFor({ state: "detached", timeout: 10_000 });
+  await editor.waitFor({ state: "detached", timeout: patient(10_000) });
 
   await app.newTab("Apps");
   await app.page.getByRole("menuitem", { name: "Godot", exact: true }).click();
