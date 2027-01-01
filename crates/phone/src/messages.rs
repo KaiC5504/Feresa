@@ -50,6 +50,10 @@ pub struct SavedMessage {
     /// Why the PC would not take it. It then waits for the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// How many times it went to another device. Should the app end with a copy on both, this
+    /// tells the one that counts.
+    #[serde(default)]
+    pub handed_over: u32,
 }
 
 impl SavedMessage {
@@ -108,6 +112,15 @@ impl Outgoing {
     /// The PC has its pictures, so what goes next is the message itself.
     fn is_all_there(&self) -> bool {
         self.at.0 >= self.pictures.len()
+    }
+
+    /// No device can have it, and the one its chat is on is to get it.
+    fn is_unclaimed(&self) -> bool {
+        self.waits() && self.saved.tried_ms.is_none() && self.saved.start.is_none()
+    }
+
+    fn is_untouched(&self) -> bool {
+        self.at == (0, 0) && self.due != Due::Sent
     }
 
     /// Others can go before it, but not those of its own chat.
@@ -235,9 +248,8 @@ impl State {
 
     /// The PC refused it or was never given any of it; another may be there already.
     fn can_change(&self, message: &Outgoing) -> bool {
-        let untouched = message.at == (0, 0) && message.due != Due::Sent;
         message.saved.refused.is_some()
-            || (message.saved.tried_ms.is_none() && (untouched || self.link.is_none()))
+            || (message.saved.tried_ms.is_none() && (message.is_untouched() || self.link.is_none()))
     }
 
     pub fn anything_waits(&self) -> bool {
@@ -273,6 +285,51 @@ impl State {
             about: None,
             read: None,
         })
+    }
+
+    /// The messages that can still go to another device, in their order.
+    pub fn unclaimed(&self) -> Vec<SavedMessage> {
+        let kept = self.messages.iter().filter(|it| it.is_unclaimed());
+        kept.map(|message| message.saved.clone()).collect()
+    }
+
+    pub fn pictures_of(&self, send_id: &str) -> Vec<Arc<Vec<u8>>> {
+        let mut kept = self.messages.iter();
+        let message = kept.find(|message| message.saved.send_id == send_id);
+        message.map_or_else(Vec::new, |message| message.pictures.clone())
+    }
+
+    /// Takes it out for another device, unless this one may have it by now.
+    pub fn give_away(&mut self, send_id: &str) -> Option<Outgoing> {
+        let of_it = |it: &Outgoing| it.is_unclaimed() && it.saved.send_id == send_id;
+        let at = self.messages.iter().position(of_it)?;
+        let message = self.messages.remove(at);
+        self.let_videos_go(send_id);
+        self.messages_changed(&message.saved.thread_id);
+        self.note(LogLevel::Info, "message", &format!("given away {send_id}"));
+        self.send_due();
+        Some(message)
+    }
+
+    /// `saved` is how the message is kept here.
+    pub fn take_over(&mut self, mut message: Outgoing, saved: SavedMessage) {
+        message.start_over(Due::Now);
+        message.tries = 0;
+        message.waits_for_videos = !saved.videos.is_empty();
+        message.saved = saved;
+        let SavedMessage {
+            send_id,
+            thread_id,
+            at_ms,
+            ..
+        } = message.saved.clone();
+        let later = |it: &Outgoing| it.saved.at_ms > at_ms && it.is_untouched();
+        let place = self.messages.iter().position(later);
+        let place = place.unwrap_or(self.messages.len());
+        self.messages.insert(place, message);
+        self.note(LogLevel::Info, "message", &format!("taken over {send_id}"));
+        self.messages_changed(&thread_id);
+        self.send_due();
     }
 
     pub fn take_back(&mut self, send_id: &str) -> Option<TakenBack> {
@@ -346,6 +403,9 @@ impl State {
         self.messages.iter().position(|message| {
             let thread_id = message.saved.thread_id.as_str();
             if !message.waits() || held_up.contains(&thread_id) {
+                return false;
+            }
+            if self.seeks_places() && message.is_unclaimed() {
                 return false;
             }
             if message.holds_up_its_chat() {

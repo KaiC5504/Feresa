@@ -19,6 +19,7 @@ use tokio::time::timeout;
 use crate::door::Door;
 use crate::drive::Driver;
 use crate::link::What;
+use crate::messages::SavedMessage;
 use crate::saved;
 use crate::state::{Clock, Need, Shared};
 use crate::{LinkState, PairedDevice, PhoneError, broken, files, for_ever, lock};
@@ -203,6 +204,62 @@ impl Device {
         let need = on.then(|| self.shared.need());
         let before = std::mem::replace(&mut *lock(&self.moving), need);
         drop(before);
+    }
+
+    /// Has `to` send a message that this device cannot have yet. It is on disk there before it goes
+    /// here; `false` when it could not be kept there.
+    pub fn hand_over(&self, to: &Device, mut message: SavedMessage) -> bool {
+        let (from, to) = (&self.shared, &to.shared);
+        // Both, so that no saver drops what is copied, or saves that it is gone here too early.
+        let _disks = (lock(&from.disk), lock(&to.disk));
+        if from.lock().over || to.lock().over || to.lock().pairing.is_none() {
+            return false;
+        }
+        message.handed_over += 1;
+        let (pictures, videos) = {
+            let state = from.lock();
+            let send_id = &message.send_id;
+            (state.pictures_of(send_id), state.videos_anew(send_id))
+        };
+        for (picture, bytes) in message.pictures.iter().zip(&pictures) {
+            if saved::put_outgoing(&to.dir, &picture.picture_id, bytes).is_err() {
+                return false;
+            }
+        }
+        let (mut files, mut messages) = {
+            let state = to.lock();
+            (state.files.to_save(), state.messages_to_save())
+        };
+        if let Some(videos) = &videos {
+            files.kept.push(videos.clone());
+            if files::copy_videos(&from.dir, &to.dir, videos).is_err()
+                || !saved::put_files(&to.dir, &files)
+            {
+                return false;
+            }
+        }
+        messages.push(message.clone());
+        messages.sort_by_key(|message| message.at_ms);
+        if !saved::put_messages(&to.dir, &messages) {
+            return false;
+        }
+        from.with(|from| {
+            to.with(|to| match from.give_away(&message.send_id) {
+                Some(outgoing) => {
+                    if let Some(videos) = videos {
+                        to.take_over_videos(videos);
+                    }
+                    to.take_over(outgoing, message);
+                }
+                // What was just written there is to go again.
+                None => {
+                    to.unsaved.messages = true;
+                    to.unsaved.files = true;
+                    to.unsaved.urgent = true;
+                }
+            });
+        });
+        true
     }
 
     /// What the Live card shows for the Home held now; `name` is the device's, when there are several.

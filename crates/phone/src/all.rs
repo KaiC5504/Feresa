@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use feresa_phone_protocol::{HomeSession, OtherDevice, PushSetup};
 
 use crate::device::{Device, Own};
+use crate::messages::SavedMessage;
 use crate::saved::{self, Pairing};
 use crate::state::News;
 use crate::{HomeView, LinkPath, LinkState, PairedDevice, PhoneError, Transfer, home, lock};
@@ -58,6 +59,7 @@ impl All {
                 let _ = fs::remove_dir_all(other);
             }
         }
+        drop_copies(&devices);
         let all = Self {
             dir,
             own,
@@ -155,6 +157,53 @@ impl All {
             }
         }
         best
+    }
+
+    /// Has each message that no device can have yet go to the one its chat's session is on now,
+    /// which may have moved since it was written.
+    pub fn place_messages(&self) {
+        let devices = self.shown();
+        let mut to_place = devices.clone();
+        to_place.retain(|device| device.shared.lock().is_to_place());
+        for from in devices.iter().filter(|_| devices.len() > 1) {
+            let unclaimed = from.shared.lock().unclaimed();
+            for message in unclaimed {
+                let to = self.moved_to(&devices, from, &message);
+                // One that cannot go holds up the rest, which keep their order.
+                if to.is_some_and(|to| !from.hand_over(&to, message)) {
+                    break;
+                }
+            }
+        }
+        for device in to_place {
+            device.shared.with(|state| state.placed());
+        }
+    }
+
+    /// Where a message of `from` is to go instead, as a Home says that was told since it was
+    /// written. What was known before that led to `from`.
+    fn moved_to(
+        &self,
+        devices: &[Arc<Device>],
+        from: &Arc<Device>,
+        message: &SavedMessage,
+    ) -> Option<Arc<Device>> {
+        let thread_id = &message.thread_id;
+        let session_id = session_of(devices, thread_id)
+            .or_else(|| Some(from.shared.saved_chat(thread_id)?.session_id))?;
+        let (device, session, told) = newest_copy(devices, &session_id)?;
+        let said = self.held().said.get(thread_id).map(|(_, at_ms)| *at_ms);
+        if told.seen_ms < said.max(Some(message.at_ms)) {
+            return None;
+        }
+        let to = match &session.moved_to {
+            None => device,
+            Some(name) => {
+                let is_it = |it: &&Arc<Device>| it.view().is_some_and(|it| it.name == *name);
+                devices.iter().find(is_it)?.clone()
+            }
+        };
+        (!Arc::ptr_eq(&to, from)).then_some(to)
     }
 
     /// The device whose page of the chat is open, else as `with_chat`.
@@ -479,10 +528,37 @@ fn has_left(session: &HomeSession, devices: &[PairedDevice]) -> bool {
     there.peek().is_some() && there.all(|device| device.current)
 }
 
+/// The app can end after a message is kept at the device it goes to and before it is gone from the
+/// one it was for.
+fn drop_copies(devices: &[Arc<Device>]) {
+    let mut newest: HashMap<String, u32> = HashMap::new();
+    let all = devices.iter();
+    for message in all.flat_map(|it| it.shared.lock().messages_to_save()) {
+        let most = newest.entry(message.send_id).or_default();
+        *most = message.handed_over.max(*most);
+    }
+    for device in devices {
+        let unclaimed = device.shared.lock().unclaimed();
+        for message in unclaimed {
+            if message.handed_over < newest[&message.send_id] {
+                drop(device.shared.with(|it| it.give_away(&message.send_id)));
+            }
+        }
+    }
+}
+
+/// The session a chat is in.
+fn session_of(devices: &[Arc<Device>], thread_id: &str) -> Option<String> {
+    let mut devices = devices.iter();
+    devices.find_map(|device| device.shared.lock().session_of(thread_id))
+}
+
 /// The newest copy of the session a chat is in, and its device.
 fn counts_on(devices: &[Arc<Device>], thread_id: &str) -> Option<(Arc<Device>, HomeSession, Told)> {
-    let mut ids = devices.iter();
-    let id = ids.find_map(|device| device.shared.lock().session_of(thread_id))?;
+    newest_copy(devices, &session_of(devices, thread_id)?)
+}
+
+fn newest_copy(devices: &[Arc<Device>], id: &str) -> Option<(Arc<Device>, HomeSession, Told)> {
     let copies = devices.iter().filter_map(|device| {
         let state = device.shared.lock();
         let session = state.home().iter().find(|it| it.session_id == id)?;

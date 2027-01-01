@@ -153,6 +153,11 @@ pub fn put_files(dir: &Path, files: &SavedFiles) -> bool {
     serde_json::to_vec(files).is_ok_and(|bytes| put_bytes(&dir.join(FILES), &bytes))
 }
 
+/// `false` when it could not be written, as on a full phone.
+pub fn put_messages(dir: &Path, messages: &[SavedMessage]) -> bool {
+    serde_json::to_vec(messages).is_ok_and(|bytes| put_bytes(&dir.join(MESSAGES), &bytes))
+}
+
 pub fn load_start(dir: &Path) -> Option<StartOptions> {
     read(&dir.join(START))
 }
@@ -287,7 +292,7 @@ fn to_save(state: &mut State) -> Vec<Save> {
     if unsaved.messages {
         let messages = state.messages_to_save();
         saves.push(Box::new(move |dir| {
-            put(&dir.join(MESSAGES), Some(&messages));
+            put_messages(dir, &messages);
             drop_sent_pictures(dir, &messages);
         }));
     }

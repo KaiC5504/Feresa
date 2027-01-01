@@ -25,7 +25,7 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use feresa_phone_protocol::{
     AppInfo, ChangedFile, ChatPage, Diff, LogLevel, Look, OpenIssue, PageAct, PcFolders, PushSetup,
@@ -197,9 +197,19 @@ impl Phone {
     /// Connects to every device a message waits for, and returns once none does; `false` when one
     /// still waits after `within_ms`.
     pub async fn deliver(&self, within_ms: u64) -> bool {
+        let end = Instant::now() + Duration::from_millis(within_ms);
         let every = self.all.every();
-        let gone = join_all(every.iter().map(|device| device.deliver(within_ms)));
-        gone.await.into_iter().all(|gone| gone)
+        loop {
+            let left = end.saturating_duration_since(Instant::now()).as_millis() as u64;
+            let gone = join_all(every.iter().map(|device| device.deliver(left))).await;
+            if !gone.into_iter().all(|gone| gone) {
+                return false;
+            }
+            // One can have gone to a device that was done before.
+            if !every.iter().any(|it| it.shared.lock().anything_waits()) {
+                return true;
+            }
+        }
     }
 
     /// The project's open issues that match.
@@ -591,6 +601,7 @@ async fn tell_news(all: Arc<All>, mut stirred: watch::Receiver<()>, listener: Ar
             }
         }
         all.clear_ended();
+        all.place_messages();
         let mut link = home;
         let mut files = home;
         for (_, news) in &told {

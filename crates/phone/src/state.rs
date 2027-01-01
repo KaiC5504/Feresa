@@ -115,6 +115,8 @@ pub struct State {
     seen_ms: Option<i64>,
     /// This connection has told Home, so `home` is how things are.
     home_told: bool,
+    /// Since then, messages whose chat is on another device have gone there.
+    placed: bool,
     chats: HashMap<String, Chat>,
     pub live: Option<Live>,
     outbox: Vec<Kept>,
@@ -280,6 +282,7 @@ impl State {
             home: Vec::new(),
             seen_ms: None,
             home_told: false,
+            placed: false,
             chats: HashMap::new(),
             live: None,
             outbox: Vec::new(),
@@ -495,6 +498,22 @@ impl State {
         self.home_told && matches!(self.link_state, LinkState::Connected { .. })
     }
 
+    /// With several devices, a message waits until it is known which one its chat is on: this one
+    /// would refuse it if that is another.
+    pub fn seeks_places(&self) -> bool {
+        !self.placed && self.several.load(Ordering::Relaxed)
+    }
+
+    /// Home is told, but the messages are not placed by it.
+    pub fn is_to_place(&self) -> bool {
+        self.home_told && !self.placed
+    }
+
+    pub fn placed(&mut self) {
+        self.placed = true;
+        self.send_due();
+    }
+
     pub fn seen(&self) -> Option<i64> {
         match self.is_current() {
             true => Some(self.now_ms()),
@@ -587,6 +606,7 @@ impl State {
         self.pc_is_newer = false;
         self.log.link_up();
         self.home_told = false;
+        self.placed = false;
         self.drop_old_answers(now_ms);
         self.start_messages(now_ms);
         self.send_due();
