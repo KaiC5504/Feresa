@@ -16,8 +16,12 @@
   }
 }
 
+.trips-head {
+  gap: 12px;
+  padding: 8px 14px 4px 16px;
+}
+
 .trips-title {
-  padding: 12px 16px 2px;
   color: var(--text-2);
   font-size: 13px;
   font-weight: 400;
@@ -31,6 +35,62 @@
 .trip + .trip,
 .trips ul + .trips-note {
   border-top: 1px solid var(--line);
+}
+
+/* One width, so that the names start at the same place. */
+.trip-of {
+  flex: none;
+  width: 116px;
+}
+
+.trip-tag {
+  display: inline-block;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 24px;
+  vertical-align: middle;
+}
+
+.trip-tag-device {
+  color: var(--text-2);
+}
+
+.trip-now {
+  flex: none;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.trips-switch {
+  gap: 8px;
+  height: 28px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.trips-switch::after {
+  width: 28px;
+  height: 16px;
+  border-radius: var(--r-pill);
+  /* The knob is part of the track, and slides with its position. */
+  background: radial-gradient(circle, #eeeeee 5.5px, transparent 6px) 0 0 / 16px 16px no-repeat rgb(255 255 255 / 0.16);
+  transition: background-position 150ms, background-color 150ms;
+  content: "";
+}
+
+.trips-switch[aria-checked="true"]::after {
+  background-color: #7a7a7a;
+  background-position: 12px 0;
+}
+
+.trips-switch:hover:enabled {
+  color: var(--text);
 }
 
 .trip-name {
@@ -76,5 +136,9 @@
 @media (prefers-reduced-motion: reduce) {
   .trips {
     animation: none;
+  }
+
+  .trips-switch::after {
+    transition: none;
   }
 }

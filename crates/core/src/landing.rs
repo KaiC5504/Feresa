@@ -26,7 +26,7 @@ use crate::router::{bad_request, conflict, github_unavailable, internal, refuse 
 use crate::session_work::not_here;
 use crate::store::landings::{self as store, Job, Kept, Step};
 use crate::store::{now_ms, sessions, threads, work_through as by_itself};
-use crate::{Core, finish, git, lock, start_settings, work_through};
+use crate::{Core, finish, git, lock, start_settings, trips, work_through};
 
 /// GitHub can refuse a merge for a moment, such as while it works out whether there are conflicts.
 const MOST_REFUSED: u8 = 3;
@@ -787,16 +787,26 @@ async fn merged(
         );
         let told = tell(core, &kept, &text).await;
         end(core, &kept, due).await?;
+        settle_fix(core, session).await;
         return told.map_err(said);
     }
     if !end(core, &kept, Some(due.unwrap_or(Step::Ended))).await? {
         return Ok(());
     }
+    settle_fix(core, session).await;
     github::link_session_pull_or_log(core, &session.id).await;
     core.threads
         .say(core, &kept.chat, NoticeKind::Info, text)
         .await;
     Ok(())
+}
+
+/// Only once the pull request no longer counts as waiting: what its Claude says before that is found
+/// here, and what it says later stands at once.
+async fn settle_fix(core: &Core, session: &Session) {
+    if let Err(err) = trips::fix::merged(core, &session.id).await {
+        tracing::error!("what the merge fixed stays on the list: {err:#}");
+    }
 }
 
 /// Checks each session with nothing more to come, unless it is being checked already.

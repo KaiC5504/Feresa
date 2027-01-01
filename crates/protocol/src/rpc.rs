@@ -36,9 +36,10 @@ use crate::{
     SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder,
     SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams,
     Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
-    ThreadEvent, ThreadId, ThreadMeta, Trip, TripIdParams, TripInstalled, WebImageParams,
-    WorkThrough, WorkThroughChanged, WorkThroughParams, WorkThroughPickParams,
-    WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
+    ThreadEvent, ThreadId, ThreadMeta, Trip, TripFixedParams, TripFixing, TripIdParams,
+    TripInstalled, TripsByItself, WebImageParams, WorkThrough, WorkThroughChanged,
+    WorkThroughParams, WorkThroughPickParams, WorkThroughStartParams, WorkThroughStartPickedParams,
+    WrittenIssue,
 };
 
 pub trait Method {
@@ -1131,6 +1132,11 @@ methods! {
     TripInstall = "trips.install": TripIdParams => TripInstalled;
     /// Takes one off the list until it fails again.
     TripClear = "trips.clear": TripIdParams => Empty;
+    /// Starts a session that fixes the cause. Answers the one under way when there is one.
+    TripFixStart = "trips.fix": TripIdParams => TripFixing;
+    TripFixed = "trips.fixed": TripFixedParams => Empty;
+    TripsByItselfGet = "trips.by_itself": Empty => TripsByItself;
+    TripsByItselfSet = "trips.set_by_itself": TripsByItself => Empty;
     CoreShutdown = "core.shutdown": Empty => Empty;
     /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
     /// running in the helper for the next core. Requests after it answer `unavailable`. With
@@ -1383,6 +1389,8 @@ events! {
     OnFileAsked = "files.asked": FileAsked;
     OnSkillChanged = "skill.changed": SkillProposal;
     OnProjectProposalChanged = "project.proposal_changed": ProjectProposal;
+    /// What keeps failing is to be read again.
+    OnTripsChanged = "trips.changed": Empty;
     OnLandingChanged = "landing.changed": LandingChanged;
     OnAfterMergeChanged = "after_merge.changed": AfterMerge;
     OnWorkThroughChanged = "work_through.changed": WorkThroughChanged;

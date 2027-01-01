@@ -194,6 +194,8 @@ pub struct CoreConfig {
     pub install_dir: Option<PathBuf>,
     pub update_times: UpdateTimes,
     pub work_through: WorkThroughTimes,
+    /// How often Feresa looks whether it can have the next failure fixed by itself.
+    pub trips_look_every: Duration,
     pub landing: LandingTimes,
     /// Where paired phones reach this core from.
     pub phone_net: PhoneNet,
@@ -275,6 +277,7 @@ impl CoreConfig {
             install_dir: None,
             update_times: UpdateTimes::default(),
             work_through: WorkThroughTimes::default(),
+            trips_look_every: Duration::from_secs(30),
             landing: LandingTimes::default(),
             phone_net: PhoneNet::Off,
             phone_code_life: PHONE_CODE_LIFE,
@@ -344,7 +347,7 @@ pub struct Core {
     /// Woken when a session leaves a folder to be deleted.
     pub(crate) leftover_added: Notify,
     pub(crate) claude_updates: ClaudeUpdates,
-    pub(crate) installs: trips::Installs,
+    pub(crate) trips: trips::Trips,
     pub devices: Devices,
     pub(crate) moving: Moving,
     pub(crate) runs: Runs,
@@ -732,7 +735,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         starts: Starts::default(),
         leftover_added: Notify::new(),
         claude_updates,
-        installs: trips::Installs::default(),
+        trips: trips::Trips::default(),
         devices,
         moving: Moving::default(),
         runs: Runs::default(),
@@ -805,6 +808,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let work_throughs = tokio::spawn(async move {
         tokio::join!(
             work_through::keep_going(of_work.clone()),
+            trips::keep_going(of_work.clone()),
             landing::keep_going(of_work)
         );
     });

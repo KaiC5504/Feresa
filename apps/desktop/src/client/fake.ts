@@ -264,6 +264,7 @@ export function createFakeConnection(seed: {
   };
   const programs = structuredClone(seed.programs ?? {});
   let trips = seed.trips ?? [];
+  let tripsByItself = false;
   const deletedFolders = new Set<string>();
   let sessions = [...seed.sessions];
   let threads = [...seed.threads];
@@ -1667,6 +1668,21 @@ export function createFakeConnection(seed: {
     },
     "trips.clear": ({ trip_id }) => {
       trips = trips.filter((trip) => trip.id !== trip_id);
+      return {};
+    },
+    "trips.fix": ({ trip_id }) => {
+      const session_id = sessions[0]?.id ?? "s-fix";
+      trips = trips.map((trip) => (trip.id === trip_id ? { ...trip, fix: { state: "working", session_id } } : trip));
+      emit("trips.changed", {});
+      return { session_id };
+    },
+    "trips.fixed": () => {
+      throw new RpcFailure("bad_request", "Only Claude says what is fixed.");
+    },
+    "trips.by_itself": () => ({ on: tripsByItself }),
+    "trips.set_by_itself": ({ on }) => {
+      tripsByItself = on;
+      emit("trips.changed", {});
       return {};
     },
     "device.list": () => devices,

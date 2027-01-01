@@ -368,6 +368,14 @@ const AREAS: &[Area] = &[
         refuses: &[],
     },
     Area {
+        name: "fixing what keeps failing",
+        tools: &["failure_fixed"],
+        main: Main::Elsewhere("the message that starts the session"),
+        agents: Agents::Nothing("the main agent says when it is fixed"),
+        guide: None,
+        refuses: &[],
+    },
+    Area {
         name: "merging by itself",
         tools: &[],
         main: Main::Elsewhere("the message that starts a session which works through issues"),
@@ -561,7 +569,7 @@ mod tests {
 
     #[test]
     fn every_tool_is_in_an_area_that_names_it() {
-        let tools = tools(true, true, true);
+        let tools = tools(true, true, true, true);
         let there: BTreeSet<&str> = tools.iter().filter_map(|it| it["name"].as_str()).collect();
         let mut listed = BTreeSet::from(["guide"]);
         for area in AREAS {

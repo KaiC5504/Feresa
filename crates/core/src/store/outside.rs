@@ -94,6 +94,11 @@ pub fn has_read(db: &Connection, id: &SessionId, what: &[String]) -> anyhow::Res
     exec(db, sql, params![id.0, all.join("\n")])
 }
 
+/// Whether a stranger's text or code can be in what the session's chats say.
+pub fn has_any(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
+    Ok(!was_read(db, id)?.is_empty() || !code_of(db, id)?.is_empty())
+}
+
 /// What the session's agents read of somebody else's, the newest last. A mark that names nothing is
 /// none: the owner's own texts made those too.
 pub fn was_read(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<String>> {

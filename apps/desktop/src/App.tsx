@@ -1584,6 +1584,7 @@ export function App(props: {
                             }
                       }
                       trips={tripPlaces()}
+                      onOpenSession={showSession}
                       onStart={(picked) => start(project.id, picked)}
                       onLeave={() => leavePage()}
                     />

@@ -20,7 +20,9 @@ use crate::router::internal;
 use crate::store::landings::{self, Kept, Step};
 use crate::store::{sessions, threads, work_through};
 use crate::worktrees::{Losses, path_key};
-use crate::{Core, chats, git, github, landing, works_in, worktrees};
+use crate::{Core, chats, git, github, landing, trips, works_in, worktrees};
+
+const UNSAID: &str = "This session was started to fix what commands keep failing on, and has not said that it is fixed. Call failure_fixed first. If it cannot be fixed, ask the owner to take it off the list.";
 
 pub(crate) async fn finish(
     core: &Core,
@@ -32,6 +34,9 @@ pub(crate) async fn finish(
         card,
     } = params;
     let thread = core.chat(&chat).await?;
+    if trips::fix::is_unsaid(core, &thread.session_id).await? {
+        return Ok(not_safe(vec![UNSAID.into()], Vec::new()));
+    }
     let asks = Asks {
         chat: Some(&chat),
         given_up: scratch_repositories.as_deref(),
@@ -78,8 +83,8 @@ async fn check(
     // Held to the end: a move must not pack what this removes.
     let (session, _working) = core.work_in(id).await?;
     let session = with_its_branch(core, session).await;
-    let id = session.id.clone();
-    let by_itself = core.db(move |db| work_through::is_by_itself(db, &id));
+    let of = session.id.clone();
+    let by_itself = core.db(move |db| work_through::is_by_itself(db, &of));
     let handed = handed_over(core, &session).await?;
     let waits = landing::stage_in(&handed).and_then(Stage::merging);
     // GitHub can still call one open that Feresa has just merged.
@@ -129,6 +134,10 @@ async fn check(
         (Some(stage), report) if report.safe => not_safe(vec![stage.left()], report.facts),
         (_, report) => report,
     };
+    // Also where the owner merged it on GitHub.
+    if report.safe {
+        trips::fix::merged(core, id).await.map_err(internal)?;
+    }
     Ok((report, stands))
 }
 
@@ -143,7 +152,7 @@ fn merged_in(number: u32) -> String {
 
 /// What became of the pull request of a session Claude works in by itself: the fact that it is
 /// merged, or why the session is not finished.
-async fn merged(
+pub(crate) async fn merged(
     core: &Core,
     session: &Session,
 ) -> Result<Result<Option<String>, String>, RpcError> {
@@ -387,7 +396,7 @@ async fn still_working(
 
 /// What the session's own folder and branch hold: a fact when all is saved, or what is not. A
 /// branch that Feresa `waits` to merge is no more than that.
-async fn own_place(
+pub(crate) async fn own_place(
     core: &Core,
     session: &Session,
     waits: bool,
