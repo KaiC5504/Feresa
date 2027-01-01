@@ -63,7 +63,7 @@ describe("start settings", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Remove CLAUDE.local.md" }));
     fireEvent.click(dialog.getByRole("button", { name: "Save" }));
     await settle();
-    expect(saved()).toEqual([{ project_id: "feresa", skill: "running-a-slice", files: ["CLAUDE.md", ".claude/"], after_merge: "" }]);
+    expect(saved()).toEqual([{ project_id: "feresa", skill: "running-a-slice", files: ["CLAUDE.md", ".claude/"] }]);
     expect(view.queryByRole("dialog")).toBeNull();
 
     const again = await show();
@@ -72,7 +72,7 @@ describe("start settings", () => {
     fireEvent.click(again.getByRole("option", { name: /^None/ }));
     fireEvent.click(again.getByRole("button", { name: "Save" }));
     await settle();
-    expect(saved()[1]).toEqual({ project_id: "feresa", files: ["CLAUDE.md", ".claude/"], after_merge: "" });
+    expect(saved()[1]).toEqual({ project_id: "feresa", files: ["CLAUDE.md", ".claude/"] });
   });
 
   it("keeps_the_command_for_after_a_merge_and_clears_it", async () => {
@@ -150,7 +150,6 @@ describe("start settings", () => {
         project_id: "feresa",
         skill: "efficient",
         files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/", "certs/", ".env", "config/local.json"],
-        after_merge: "",
       },
     ]);
   });

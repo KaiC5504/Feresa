@@ -180,6 +180,7 @@ impl Run {
             ASKED.set(Some(asked));
             config.issue_picker = Arc::new(ScriptedPicker(sender));
             config.landing.look_every = Duration::from_millis(20);
+            config.landing.checks_appear = Duration::ZERO;
             config.work_through = WorkThroughTimes {
                 look_every: Duration::from_millis(20),
                 quiet: Duration::from_millis(60),
@@ -575,18 +576,17 @@ fn landing_is(state: &str, head: &str, conclusion: Option<&str>) {
     gh().reply("query Landing(", answer(&now));
 }
 
-#[tokio::test]
-async fn a_chat_whose_merge_waits_is_at_work_and_hears_when_it_is_merged() {
-    let mut run = Run::new().await;
+/// The run's session for issue 3 hands over its pull request and ends its turn.
+async fn hands_over(run: &mut Run) -> (Agent, String) {
     github_has(&[mine(3, &[])]);
     gh().reply("actions/runs", r#"{"workflow_runs": []}"#);
     gh().reply("pr merge 12", "");
     run.start(&[3], 1).await.unwrap();
-    let (mut agent, _) = run.works().await;
+    let (agent, _) = run.works().await;
     let session = run.session(3).await;
     let head = lab::git(Path::new(&session.workdir), &["rev-parse", "HEAD"]);
-    let head = head.trim();
-    landing_is("OPEN", head, None);
+    let head = head.trim().to_owned();
+    landing_is("OPEN", &head, None);
     let params = LandingAskParams {
         thread_id: run.chat(3).await,
         subject: "Merge: it works (#12)".into(),
@@ -595,12 +595,31 @@ async fn a_chat_whose_merge_waits_is_at_work_and_hears_when_it_is_merged() {
     };
     run.client.call::<LandingAsk>(params).await.unwrap();
     ends(&agent).await;
+    (agent, head)
+}
+
+#[tokio::test]
+async fn a_merge_the_owner_calls_off_is_not_handed_over_again() {
+    let mut run = Run::new().await;
+    let (mut agent, _) = hands_over(&mut run).await;
+    let session_id = run.session(3).await.id;
+    let params = LandingCancelParams { session_id };
+    run.client.call::<LandingCancel>(params).await.unwrap();
+    run.until(&[NeedsYou]).await;
+    assert!(!was_sent_something(&mut agent));
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_whose_merge_waits_is_at_work_and_hears_when_it_is_merged() {
+    let mut run = Run::new().await;
+    let (mut agent, head) = hands_over(&mut run).await;
     let why = "a slow machine only asks it to go on later, which the message below shows";
     pause(Duration::from_millis(400), why).await;
     assert!(!was_sent_something(&mut agent));
     assert_eq!(run.now().await.issues[0].state, Working);
 
-    landing_is("OPEN", head, Some("SUCCESS"));
+    landing_is("OPEN", &head, Some("SUCCESS"));
     let text = takes_message(&mut agent).await;
     assert!(text.starts_with("From Feresa: #12 is merged"), "{text}");
     run.merges(3, &agent).await;

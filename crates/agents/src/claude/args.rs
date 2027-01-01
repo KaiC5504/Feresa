@@ -215,6 +215,7 @@ mod tests {
                 "mcp__feresa__ask_to_delete",
                 "mcp__feresa__propose_skill",
                 "mcp__feresa__propose_project",
+                "mcp__feresa__propose_after_merge",
                 "mcp__feresa__guide",
                 "mcp__feresa__open_file",
                 "mcp__feresa__set_progress",
@@ -235,7 +236,7 @@ mod tests {
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 27);
+        assert_eq!(args.len(), plain.len() + 28);
     }
 
     #[test]

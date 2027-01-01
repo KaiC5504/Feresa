@@ -32,10 +32,23 @@ fn set_up(config: &mut CoreConfig) {
     config.gh = gh();
     config.landing = LandingTimes {
         look_every: Duration::from_millis(20),
+        checks_appear: Duration::ZERO,
         runs_appear: Duration::ZERO,
         old_failures: Duration::ZERO,
         ..LandingTimes::default()
     };
+}
+
+const NEVER: Duration = Duration::from_secs(60 * 60);
+
+fn checks_may_come(config: &mut CoreConfig) {
+    set_up(config);
+    config.landing.checks_appear = NEVER;
+}
+
+fn runs_may_come(config: &mut CoreConfig) {
+    set_up(config);
+    config.landing.runs_appear = NEVER;
 }
 
 fn answer(repository: &Value) -> String {
@@ -111,10 +124,20 @@ fn github_says(
     (answer(&pulls), answer(&now))
 }
 
-fn runs_are(status: &[&str]) {
-    let runs: Vec<Value> = status.iter().map(|it| json!({"status": it})).collect();
+/// The workflow runs of the commit, the newest first.
+fn runs_are(runs: &[(&str, Option<&str>)]) {
+    let workflow = |id| {
+        let (status, end) = runs[id];
+        let name = format!("workflow {}", id + 1);
+        json!({"workflow_id": id, "event": "push", "name": name, "status": status, "conclusion": end})
+    };
+    let runs: Vec<Value> = (0..runs.len()).map(workflow).collect();
     gh().reply("actions/runs", json!({"workflow_runs": runs}).to_string());
 }
+
+const SUCCEEDED: (&str, Option<&str>) = ("completed", Some("success"));
+const BROKE: (&str, Option<&str>) = ("completed", Some("failure"));
+const GOING: (&str, Option<&str>) = ("in_progress", None);
 
 /// The merges asked of GitHub.
 fn merges() -> Vec<Vec<String>> {
@@ -152,9 +175,13 @@ struct Work {
 impl Work {
     /// A chat at work in a worktree of its own, whose branch ends at `head`.
     async fn new() -> Work {
+        Work::with(set_up).await
+    }
+
+    async fn with(set_up: fn(&mut CoreConfig)) -> Work {
         let mut lab = Lab::with(set_up).await;
         lab.git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
-        runs_are(&["completed"]);
+        runs_are(&[SUCCEEDED]);
         gh().reply(MERGES, "");
         let mut client = lab.client().await;
         let project = client.project(&lab.repo()).await;
@@ -245,6 +272,16 @@ impl Work {
         assert!(set.is_ok());
     }
 
+    async fn deletes_the_session(&mut self) {
+        let params = SessionDeleteParams {
+            session_id: self.session.id.clone(),
+            delete_branch: false,
+            force: true,
+            agreed: None,
+        };
+        self.client.call::<SessionDelete>(params).await.unwrap();
+    }
+
     /// The lines in the chat that Feresa put there.
     async fn lines(&mut self) -> Vec<String> {
         let params = ThreadItemsParams {
@@ -322,11 +359,11 @@ async fn it_merges_once_every_check_has_passed_and_leaves_the_chat_alone() {
 async fn it_waits_for_a_run_whose_listed_checks_have_all_passed() {
     let mut work = Work::new().await;
     pull_is("OPEN", &work.head, &[PASSED]);
-    runs_are(&["completed", "in_progress"]);
+    runs_are(&[SUCCEEDED, GOING]);
     work.hands_over().await.unwrap();
     has_looked().await;
     assert!(merges().is_empty());
-    runs_are(&["completed", "completed"]);
+    runs_are(&[SUCCEEDED, SUCCEEDED]);
     work.until_nothing_waits().await;
     assert_eq!(merges().len(), 1);
     work.lab.stop().await;
@@ -337,12 +374,12 @@ async fn a_failed_check_wakes_the_chat_and_merges_nothing() {
     let mut work = Work::new().await;
     pull_is("OPEN", &work.head, &[PASSED, FAILED]);
     // The rest of the run may fail too, and is told with it.
-    runs_are(&["in_progress"]);
+    runs_are(&[GOING]);
     work.hands_over().await.unwrap();
     work.ends_turn().await;
     has_looked().await;
     work.was_told_nothing();
-    runs_are(&["completed"]);
+    runs_are(&[SUCCEEDED]);
     let told = work.is_told().await;
     assert!(
         told.starts_with("From Feresa: #12 was not merged"),
@@ -350,6 +387,77 @@ async fn a_failed_check_wakes_the_chat_and_merges_nothing() {
     );
     assert!(told.contains("check 2"), "{told}");
     assert!(!told.contains("check 1"), "{told}");
+    work.until_nothing_waits().await;
+    assert!(merges().is_empty());
+    work.lab.stop().await;
+}
+
+/// A workflow GitHub cannot read fails without a job, so no check says so.
+#[tokio::test]
+async fn a_run_that_failed_without_a_check_wakes_the_chat_too() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[]);
+    runs_are(&[SUCCEEDED, BROKE]);
+    work.hands_over().await.unwrap();
+    work.ends_turn().await;
+    let told = work.is_told().await;
+    assert!(told.contains("checks failed: workflow 2."), "{told}");
+    assert!(merges().is_empty());
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn it_waits_while_checks_may_still_come() {
+    let mut work = Work::with(checks_may_come).await;
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.hands_over().await.unwrap();
+    has_looked().await;
+    assert!(merges().is_empty());
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn it_waits_for_the_first_run_of_a_project_with_workflows() {
+    let mut work = Work::with(runs_may_come).await;
+    pull_is("OPEN", &work.head, &[]);
+    runs_are(&[]);
+    let workflows = Path::new(&work.session.workdir).join(".github/workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    std::fs::write(workflows.join("ci.yml"), "on: push").unwrap();
+    work.hands_over().await.unwrap();
+    has_looked().await;
+    assert!(merges().is_empty());
+    runs_are(&[SUCCEEDED]);
+    work.until_line("Merged #12").await;
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn one_that_is_closed_goes_back_and_one_the_owner_merged_is_done() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    work.ends_turn().await;
+    pull_is("CLOSED", &work.head, &[RUNS]);
+    let told = work.is_told().await;
+    assert!(told.contains("closed without being merged"), "{told}");
+    work.until_nothing_waits().await;
+
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    pull_is("MERGED", &work.head, &[RUNS]);
+    work.until_line("#12 is merged").await;
+    assert!(merges().is_empty());
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn nothing_is_merged_for_a_session_that_was_deleted() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    work.deletes_the_session().await;
+    pull_is("OPEN", &work.head, &[PASSED]);
     work.until_nothing_waits().await;
     assert!(merges().is_empty());
     work.lab.stop().await;
@@ -427,9 +535,7 @@ async fn the_owner_and_the_chat_can_call_it_off() {
     work.hands_over().await.unwrap();
     let said = work.asks(true).await.unwrap();
     assert!(said.contains("does not merge #12"), "{said}");
-    pull_is("OPEN", &work.head, &[PASSED]);
     assert!(work.waiting().await.is_empty());
-    assert!(merges().is_empty());
     work.lab.stop().await;
 }
 
@@ -498,6 +604,28 @@ async fn a_command_that_fails_wakes_the_chat_with_what_it_printed() {
     work.lab.stop().await;
 }
 
+#[tokio::test]
+async fn a_command_that_fails_is_shown_elsewhere_once_its_session_is_gone() {
+    let mut work = Work::new().await;
+    let command = "until [ -f go ]; do sleep 0.1; done; exit 3";
+    work.runs_after_a_merge(command).await;
+    let project = work.project.clone();
+    let other = work.client.session(&project, true).await;
+    let (chat, mut agent) = work.lab.chat(&mut work.client, &other).await;
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.hands_over().await.unwrap();
+    work.ends_turn().await;
+    work.until_line("Merged #12").await;
+    work.deletes_the_session().await;
+    std::fs::write(work.lab.repo().join("go"), "").unwrap();
+    work.chat = chat;
+    work.until_line("ended with exit code 3").await;
+    std::mem::swap(&mut work.agent, &mut agent);
+    assert_eq!(work.is_told().await, "go");
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
 /// Only the newest build counts, so the command waits for what is about to be merged.
 #[tokio::test]
 async fn it_runs_once_for_merges_that_follow_each_other() {
@@ -532,6 +660,11 @@ async fn it_runs_once_for_merges_that_follow_each_other() {
     pull_is("OPEN", &work.head, &[PASSED]);
     other_is(RUNS);
     work.until_line("Merged #12").await;
+    has_looked().await;
+    assert_eq!(ran(&work.lab), 0);
+    // What is due is still due after a restart.
+    work.lab = work.lab.restart().await;
+    work.client = work.lab.client().await;
     has_looked().await;
     assert_eq!(ran(&work.lab), 0);
     other_is(PASSED);

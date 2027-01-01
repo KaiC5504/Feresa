@@ -954,7 +954,6 @@ methods! {
     /// Checks that nothing of the session would be lost, removes the extra worktrees and temp
     /// files it made, and marks it safe to remove.
     SessionFinish = "session.finish": SessionFinishParams => FinishReport;
-    /// The open issues Claude may take by itself, in the order it would.
     /// Merges the chat's pull request once its checks have passed, or calls that off. The answer
     /// is for Claude.
     LandingAsk = "landing.ask": LandingAskParams => LandingAnswer;
@@ -964,6 +963,7 @@ methods! {
     AfterMergePropose = "after_merge.propose": AfterMergeProposeParams => AfterMerge;
     AfterMergeGet = "after_merge.get": AfterMergeParams => AfterMerge;
     AfterMergeDecide = "after_merge.decide": AfterMergeDecideParams => AfterMerge;
+    /// The open issues Claude may take by itself, in the order it would.
     WorkThroughIssues = "work_through.issues": WorkThroughParams => Vec<GithubSummary>;
     WorkThroughList = "work_through.list": Empty => Vec<WorkThrough>;
     /// Replaces one that has ended; `conflict` while another is under way in the project.

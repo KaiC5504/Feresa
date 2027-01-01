@@ -15,7 +15,7 @@ use super::{millis, tell};
 use crate::router::{bad_request, conflict, not_found, refuse};
 use crate::runs::Shell;
 use crate::store::landings::{self as store, Kept, Step};
-use crate::store::{now_ms, projects};
+use crate::store::{now_ms, projects, threads};
 use crate::{Core, lock, start_settings};
 
 const LONGEST_COMMAND: usize = 2000;
@@ -150,13 +150,13 @@ pub(super) fn start_due(core: &Arc<Core>, all: &[Kept], commands: &mut JoinSet<(
             continue;
         }
         let its = |it: &&Kept| !it.waits() && it.project == project;
-        let merged: Vec<Kept> = all.iter().filter(its).cloned().collect();
+        let ids: Vec<i64> = all.iter().filter(its).map(|it| it.id).collect();
         let runs = Runs {
             core: core.clone(),
             project,
         };
         commands.spawn(async move {
-            if let Err(err) = runs.it(merged).await {
+            if let Err(err) = runs.it(ids).await {
                 tracing::error!("what follows a merge failed: {err:#}");
             }
         });
@@ -180,19 +180,26 @@ impl Drop for Runs {
 impl Runs {
     /// Runs it for all of `merged`, which stay kept until it has ended: a core that stops before
     /// leaves them to the next one.
-    async fn it(&self, merged: Vec<Kept>) -> anyhow::Result<()> {
+    async fn it(&self, mut ids: Vec<i64>) -> anyhow::Result<()> {
         let core = &self.core;
         let id = self.project.clone();
         let read = core.store.call(move |db| {
             let command = start_settings::get(db, &id)?.after_merge;
-            Ok(projects::get(db, &id)?.zip(command))
+            let found = projects::get(db, &id)?.zip(command);
+            // The run before may have ended only now, and been for these.
+            let mut merged = store::list(db)?;
+            merged.retain(|kept| ids.contains(&kept.id));
+            Ok((found, merged))
         });
-        let found = read.await?;
+        let (found, merged) = read.await?;
+        if merged.is_empty() {
+            return Ok(());
+        }
         let ended = match &found {
             Some((project, command)) => Some(self.run(project, command).await),
             None => None,
         };
-        let ids: Vec<i64> = merged.iter().map(|kept| kept.id).collect();
+        ids = merged.iter().map(|kept| kept.id).collect();
         let forget = core.store.call(move |db| {
             for id in ids {
                 store::remove(db, id)?;
@@ -213,7 +220,8 @@ impl Runs {
         forget.await
     }
 
-    /// The chat merged last that can still be told.
+    /// The chat merged last that can still be told. When all of them are gone, the project's
+    /// newest chat shows it and its Claude is left alone.
     async fn tell_one(&self, merged: &[Kept], why: &str) {
         for kept in merged.iter().rev() {
             match tell(&self.core, kept, why).await {
@@ -221,7 +229,17 @@ impl Runs {
                 Err(err) => tracing::warn!("a chat could not be told: {}", err.message),
             }
         }
-        tracing::error!("nobody could be told: {why}");
+        tracing::error!("no chat that was merged could be told: {why}");
+        let id = self.project.clone();
+        let newest = self.core.store.call(move |db| threads::newest_in(db, &id));
+        if let Ok(Some(chat)) = newest.await {
+            let text = why.replacen("the command", "The command", 1);
+            let say = self
+                .core
+                .threads
+                .say(&self.core, &chat, NoticeKind::Error, text);
+            say.await;
+        }
     }
 
     /// How long it took, or what the chat is told of its failure.

@@ -138,6 +138,8 @@ async fn initialize_lists_the_tools_with_instructions() {
             "change_issue",
             "propose_issue_batch",
             "finish_session",
+            "merge_when_passed",
+            "propose_after_merge",
             "ask_to_delete",
             "open_file",
             "set_progress",

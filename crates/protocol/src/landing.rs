@@ -6,7 +6,6 @@ use ts_rs::TS;
 
 use crate::{ProjectId, SessionId, ThreadId};
 
-pub const LAND_TOOL: &str = "mcp__feresa__merge_when_passed";
 pub const AFTER_MERGE_TOOL: &str = "mcp__feresa__propose_after_merge";
 
 const SUGGESTED: &str = "Suggested ";

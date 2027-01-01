@@ -26,7 +26,7 @@ Judge each change yourself. A big or risky one (a feature, core or protocol chan
 
 **CI stays fast (the owner's rule).** When it fails, make the change pass; never slow CI down to get there: no going back to one plain `cargo test` job, no dropped shards or caches. Never skip a test to pass either.
 
-**A test that fails at random is a bug to fix (the owner's choice, `docs/decisions.md` §2).** `tools/ci/wait.ps1` runs failed jobs once more and names those that then passed. Read their log and fix the cause, in the same change when it is small, or name the test in the report. Usually the test counts on a busy machine being quick: make it wait for the state it needs, not for a time.
+**A test that fails at random is a bug to fix (the owner's choice, `docs/decisions.md` §2).** `tools/ci/wait.ps1`, which staging runs, runs failed jobs once more and names those that then passed; on a pull request Feresa tells you what failed. Read their log and fix the cause, in the same change when it is small, or name the test in the report. Usually the test counts on a busy machine being quick: make it wait for the state it needs, not for a time.
 
 CI enforces it:
 

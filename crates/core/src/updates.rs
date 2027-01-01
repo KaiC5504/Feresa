@@ -67,7 +67,7 @@ pub(crate) async fn at_work(core: &Core) -> anyhow::Result<AtWork> {
     Ok(AtWork {
         agents,
         moves,
-        commands: core.runs.tasks.under_way(),
+        commands: core.runs.tasks.under_way() + core.landings.under_way(),
         files: core.devices.files.under_way() + core.ssh.transfers.under_way(),
         screens: core.devices.screens_shown(),
         arriving: core.updates.receiving.try_lock().is_err(),

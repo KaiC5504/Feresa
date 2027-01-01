@@ -19,7 +19,7 @@ export function StartSettingsDialog(props: {
   commands: SlashCommand[];
   /** Named from the project's folder, a folder with a slash after it. */
   pickFiles(): Promise<string[]>;
-  /** `afterMerge` is empty for nothing, and absent where it cannot be set. */
+  /** `afterMerge` is empty for nothing, and absent when it stays as it is. */
   onSave(skill: string | undefined, files: string[], afterMerge: string | undefined): Promise<void>;
   onClose(): void;
 }) {
@@ -32,7 +32,9 @@ export function StartSettingsDialog(props: {
   const afterId = createUniqueId();
   const missing = () => skill() !== undefined && !props.commands.some((command) => command.name === skill());
 
-  const save = () => props.onSave(skill(), files(), props.worktrees ? afterMerge().trim() : undefined);
+  // Sent only when it was changed here: a card in a chat may have set another one meanwhile.
+  const before = props.settings.after_merge ?? "";
+  const save = () => props.onSave(skill(), files(), afterMerge() === before ? undefined : afterMerge().trim());
 
   async function add() {
     const picked = await props.pickFiles();

@@ -22,7 +22,7 @@ use crate::router::{bad_request, conflict, github_unavailable, internal};
 use crate::session_work::not_here;
 use crate::store::landings::{self as store, Kept, Step};
 use crate::store::{now_ms, sessions, work_through as by_itself};
-use crate::{Core, git, start_settings, work_through};
+use crate::{Core, git, lock, start_settings, work_through};
 
 /// GitHub can refuse a merge for a moment, such as while it works out whether there are conflicts.
 const MOST_REFUSED: u8 = 3;
@@ -31,6 +31,8 @@ const MOST_REFUSED: u8 = 3;
 pub struct LandingTimes {
     /// How often GitHub is asked.
     pub look_every: Duration,
+    /// How long after the hand-over GitHub may not list all of the checks yet.
+    pub checks_appear: Duration,
     /// How long a repository with workflows may take to list the first run.
     pub runs_appear: Duration,
     /// How long after the hand-over GitHub may still show a failure from before a rerun.
@@ -45,6 +47,7 @@ impl Default for LandingTimes {
     fn default() -> Self {
         LandingTimes {
             look_every: Duration::from_secs(15),
+            checks_appear: Duration::from_secs(30),
             runs_appear: Duration::from_secs(2 * 60),
             old_failures: Duration::from_secs(45),
             gather: Duration::from_secs(10 * 60),
@@ -60,6 +63,13 @@ pub(crate) struct Landings {
     acting: tokio::sync::Mutex<()>,
     /// The projects whose command runs.
     running: Mutex<HashSet<ProjectId>>,
+}
+
+impl Landings {
+    /// How many projects' commands run.
+    pub(crate) fn under_way(&self) -> u32 {
+        lock(&self.running).len() as u32
+    }
 }
 
 fn millis(time: Duration) -> i64 {
@@ -105,6 +115,8 @@ pub(crate) async fn cancel(
     let Some(kept) = call_off(core, &params.session_id).await? else {
         return Err(conflict("Feresa does not wait to merge this any more."));
     };
+    // Or a session that works by itself would be told to go on, and hand it over again.
+    core.work_throughs.owner_stopped(&kept.chat);
     let text = format!(
         "You called off the merge of #{}. Claude can hand it over again.",
         kept.pull.unwrap_or_default()
@@ -329,7 +341,10 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
     };
     match now.state {
         GithubState::Open => {}
-        GithubState::Merged => return merged(core, kept, &session).await,
+        GithubState::Merged => {
+            let text = format!("#{number} is merged");
+            return merged(core, kept, &session, text).await;
+        }
         _ => {
             let why = format!("#{number} was closed without being merged.");
             return give_back(core, &kept, &why).await;
@@ -416,21 +431,22 @@ async fn verdict(
         return Ok(Verdict::Wait);
     }
     let times = &core.config.landing;
-    let (runs, going) = github::workflow_runs(core, repo, &now.head)
+    let runs = github::workflow_runs(core, repo, &now.head)
         .await
         .map_err(said)?;
-    if going > 0 {
+    if runs.going > 0 {
         return Ok(Verdict::Wait);
     }
-    if failed {
+    if failed || !runs.failed.is_empty() {
         let old = age_ms < millis(times.old_failures);
         return Ok(match old {
             true => Verdict::Wait,
+            false if named.is_empty() => Verdict::Failed(runs.failed.join(", ")),
             false => Verdict::Failed(named.join(", ")),
         });
     }
-    let may_come = runs == 0 && github::has_workflows(Path::new(session.folder()));
-    if may_come && age_ms < millis(times.runs_appear) {
+    let may_come = runs.count == 0 && github::has_workflows(Path::new(session.folder()));
+    if age_ms < millis(times.checks_appear) || (may_come && age_ms < millis(times.runs_appear)) {
         return Ok(Verdict::Wait);
     }
     Ok(Verdict::Passed)
@@ -460,7 +476,11 @@ async fn merge(
     };
     drop(acting);
     if is_merged {
-        return merged(core, kept, session).await;
+        let text = match kept.step {
+            Step::Checks { total: 0, .. } => format!("Merged #{number}"),
+            _ => format!("Merged #{number}, as all of its checks have passed"),
+        };
+        return merged(core, kept, session, text).await;
     }
     let Step::Checks { refused, .. } = &mut kept.step else {
         return Ok(());
@@ -475,7 +495,7 @@ async fn merge(
     }
     let why = done.err().map(|err| err.message).unwrap_or_default();
     let why = format!(
-        "#{number} was not merged, though its checks have passed. {why} Put that right, push, and call merge_when_passed again."
+        "#{number} was not merged, as GitHub refused it. {why} Put that right, push, and call merge_when_passed again."
     );
     give_back(core, &kept, &why).await
 }
@@ -500,7 +520,13 @@ async fn finish(core: &Core, kept: &Kept, next: Option<Step>) -> anyhow::Result<
     .await
 }
 
-async fn merged(core: &Arc<Core>, kept: Kept, session: &Session) -> anyhow::Result<()> {
+/// `text` is the line the chat gets.
+async fn merged(
+    core: &Arc<Core>,
+    kept: Kept,
+    session: &Session,
+    text: String,
+) -> anyhow::Result<()> {
     let number = kept.pull.unwrap_or_default();
     let (project, id) = (kept.project.clone(), kept.session.clone());
     let read = core.store.call(move |db| {
@@ -519,7 +545,6 @@ async fn merged(core: &Arc<Core>, kept: Kept, session: &Session) -> anyhow::Resu
         );
         return tell(core, &kept, &text).await.map_err(said);
     }
-    let text = format!("Merged #{number}, as all of its checks have passed");
     core.threads
         .say(core, &kept.chat, NoticeKind::Info, text)
         .await;

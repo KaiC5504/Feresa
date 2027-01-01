@@ -2,6 +2,8 @@
 
 use feresa_protocol::{GithubKind, GithubPullChecks, GithubRepo, GithubState, RpcError};
 
+use serde_json::Value;
+
 use super::{gql, item_vars, missing_item, parse, queries, rest, run, unreadable};
 use crate::Core;
 
@@ -25,13 +27,21 @@ pub(crate) async fn pull_now(
         .ok_or_else(|| missing_item(GithubKind::Pull, number))
 }
 
-/// How many workflow runs GitHub has of a commit, and how many of them have not ended. A job that
-/// waits for another one is among the checks only once it can start, but its run is there before.
+/// The newest run of each workflow for a commit.
+pub(crate) struct WorkflowRuns {
+    pub count: usize,
+    pub going: usize,
+    /// The names of those that failed. One that GitHub cannot read has no job, and so no check.
+    pub failed: Vec<String>,
+}
+
+/// A job that waits for another one is among the checks only once it can start, but its run is
+/// there before.
 pub(crate) async fn workflow_runs(
     core: &Core,
     repo: &GithubRepo,
     commit: &str,
-) -> Result<(usize, usize), RpcError> {
+) -> Result<WorkflowRuns, RpcError> {
     let path = format!(
         "repos/{}/{}/actions/runs?head_sha={commit}&per_page=100",
         repo.owner, repo.repo
@@ -40,8 +50,28 @@ pub(crate) async fn workflow_runs(
     let Some(runs) = said["workflow_runs"].as_array() else {
         return Err(unreadable(anyhow::anyhow!("no list of workflow runs")));
     };
-    let going = runs.iter().filter(|run| run["status"] != "completed");
-    Ok((runs.len(), going.count()))
+    let mut newest: Vec<&Value> = Vec::new();
+    // GitHub lists the newest first.
+    for run in runs {
+        let same =
+            |it: &&Value| it["workflow_id"] == run["workflow_id"] && it["event"] == run["event"];
+        if !newest.iter().any(same) {
+            newest.push(run);
+        }
+    }
+    let has_failed = |run: &&&Value| {
+        let ends = ["failure", "startup_failure", "timed_out", "action_required"];
+        ends.iter().any(|end| run["conclusion"] == *end)
+    };
+    let name = |run: &&Value| run["name"].as_str().unwrap_or("a workflow").to_owned();
+    Ok(WorkflowRuns {
+        count: newest.len(),
+        going: runs
+            .iter()
+            .filter(|run| run["status"] != "completed")
+            .count(),
+        failed: newest.iter().filter(has_failed).map(name).collect(),
+    })
 }
 
 /// Merges it with a merge commit, as git can then tell that the session's work is in. GitHub
