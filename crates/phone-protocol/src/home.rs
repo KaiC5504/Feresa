@@ -42,6 +42,9 @@ pub struct HomeSession {
     /// can tell the newer one. `None` from a Feresa that does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
+    /// Its work is done and checked, and `DeleteSession` may delete it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub safe_to_remove: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

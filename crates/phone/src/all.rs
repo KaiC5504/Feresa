@@ -159,6 +159,11 @@ impl All {
         best
     }
 
+    /// The device the session is on now; `None` when no Home lists it any more.
+    pub fn with_session(&self, session_id: &str) -> Option<Arc<Device>> {
+        newest_copy(&self.shown(), session_id).map(|(device, ..)| device)
+    }
+
     /// Has each message that no device can have yet go to the one its chat's session is on now,
     /// which may have moved since it was written.
     pub fn place_messages(&self) {

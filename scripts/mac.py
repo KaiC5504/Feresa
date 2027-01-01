@@ -53,7 +53,7 @@ LOCKED = 75
 NOT_NOW = 75
 # What `ssh` ends with when it has no connection, or loses it.
 NO_SSH = 255
-SCREENS = ["home", "calm", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
+SCREENS = ["home", "calm", "working", "quiet", "bins", "remove", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
            "held", "heldhome", "heldwaits", "question", "plan", "unsent", "cards", "proposals", "turns", "thinking", "compacting", "rewound", "rewind", "videos", "select",
            "files", "send", "sendgone", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",

@@ -9,6 +9,7 @@ enum DemoScreen: String {
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
     case turns, thinking, compacting, rewound, rewind, videos, select
     case nonotify, nonotifydevices
+    case bins, remove
     case laptopoff, files, send, sendgone, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
@@ -26,7 +27,7 @@ enum DemoScreen: String {
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .held, .heldhome, .heldwaits: "held"
         case .rewind: "turns"
-        case .videos: "quiet"
+        case .videos, .bins, .remove: "quiet"
         case .folded: "turns"
         case .sheet, .browser, .terminal, .changes, .diff, .new, .issues, .files, .send, .sendgone, .nofiles, .folders, .landed, .select: "working"
         case .cardworking: "calm"
@@ -73,6 +74,7 @@ enum DemoScreen: String {
             }.last
             model.path = [.ask(thread: thread, item: item ?? "")]
         case .devices, .nonotifydevices: model.go(to: .devices)
+        case .remove: model.removal = demo.home.sessions.first(where: \.safeToRemove).map { Removal(session: $0) }
         case .new, .issues: model.path = [.newSession]
         case .files, .filesaway: model.go(to: .files)
         case .send, .sendgone, .filesoff, .folders:

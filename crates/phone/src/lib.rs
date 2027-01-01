@@ -328,6 +328,21 @@ impl Phone {
         }
     }
 
+    /// Deletes a session that is safe to remove; answers what of it stays, in words for the
+    /// owner. `OutOfReach` may come after it was deleted.
+    pub async fn delete_session(&self, session_id: String) -> Result<Option<String>, PhoneError> {
+        if self.all.paired().is_empty() {
+            return Err(PhoneError::NotPaired);
+        }
+        let Some(device) = self.all.with_session(&session_id) else {
+            return Ok(None);
+        };
+        match device.call(Request::DeleteSession { session_id }).await? {
+            Reply::Deleted { note } => Ok(note),
+            _ => Err(broken()),
+        }
+    }
+
     /// Types into a terminal, keys as a terminal sends them. Calls that follow each other without
     /// waiting may arrive in another order.
     pub async fn type_in_terminal(

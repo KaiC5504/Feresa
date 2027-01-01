@@ -42,7 +42,16 @@ struct HomePage: View {
             .placeList(.home)
             .refreshable { await model.refresh() }
         }
+        .sheet(item: Binding { canAsk ? model.removal : nil } set: { if $0 == nil, canAsk { model.removal = nil } }) {
+            DeleteSheet(removal: $0)
+        }
+        #if DEBUG
+        .onAppear { if DemoScreen.asked == .bins { open = Set(quiet.map(\.id)) } }
+        #endif
     }
+
+    /// It would stand over the cover, over what waits and over another page.
+    private var canAsk: Bool { model.isAt(.home) && !model.lock.covers && model.asking == nil }
 
     private func card(_ live: [HomeSession]) -> some View {
         VStack(spacing: 0) {
@@ -63,7 +72,7 @@ struct HomePage: View {
             .buttonStyle(SurfaceButton())
             .accessibilityValue(isUnfolded ? "Open" : "Closed")
             if isUnfolded {
-                SessionList(sessions: group.sessions, of: group.device.name, isOpen: isOpen(group.id)) { session in
+                SessionList(sessions: group.sessions, of: group.device.name, isOpen: isOpen(group.id)) { session, _ in
                     SessionRow(session: session, device: nil, isFirst: false, isOff: true)
                 }
                 .transition(.opacity)
@@ -99,15 +108,18 @@ struct HomePage: View {
 struct SessionList<Row: View>: View {
     let sessions: [HomeSession]
     let name: String
+    /// Where the line above its button begins.
+    let inset: CGFloat
     @Binding var isOpen: Bool
-    let row: (HomeSession) -> Row
+    /// Also told whether it is the first.
+    let row: (HomeSession, Bool) -> Row
     private let quietShown = 8
 
     init(
-        sessions: [HomeSession], of name: String, isOpen: Binding<Bool>,
-        @ViewBuilder row: @escaping (HomeSession) -> Row
+        sessions: [HomeSession], of name: String, inset: CGFloat = SessionRow.text, isOpen: Binding<Bool>,
+        @ViewBuilder row: @escaping (HomeSession, Bool) -> Row
     ) {
-        (self.sessions, self.name, _isOpen, self.row) = (sessions, name, isOpen, row)
+        (self.sessions, self.name, self.inset, _isOpen, self.row) = (sessions, name, inset, isOpen, row)
     }
 
     var body: some View {
@@ -115,11 +127,14 @@ struct SessionList<Row: View>: View {
         let left = isOpen ? 0 : max(0, quiet - quietShown)
         let shown = sessions.dropLast(left)
         VStack(spacing: 0) {
-            ForEach(shown, id: \.sessionId) { row($0) }
+            ForEach(shown, id: \.sessionId) { session in
+                row(session, session.sessionId == shown.first?.sessionId)
+                    .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.15))))
+            }
             if quiet > quietShown {
                 Button(isOpen ? "Show fewer" : "Show \(left) more") { withAnimation(.glide) { isOpen.toggle() } }
                     .buttonStyle(QuietButton())
-                    .overlay(alignment: .top) { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, SessionRow.text) }
+                    .overlay(alignment: .top) { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, inset) }
                     .accessibilityHint("The other sessions of \(name)")
             }
         }
@@ -203,7 +218,7 @@ extension Model {
 
     private func below(_ waits: [Ask]) -> [HomeSession] {
         let above = Set(waits.map(\.sessionId))
-        return home.sessions.filter { !above.contains($0.sessionId) && !isOff($0) }
+        return home.sessions.filter { !above.contains($0.sessionId) && !isOff($0) && !deleting.contains($0.sessionId) }
     }
 
     /// What needs the owner or has ended, in the title's words, and the rest of what goes on.
@@ -224,7 +239,7 @@ extension Model {
 
     var offGroups: [OffGroup] {
         home.devices.filter { off.contains($0.id) }.compactMap { device in
-            let own = home.sessions.filter { !hasSeveral || home.on[$0.sessionId] == device.id }
+            let own = home.sessions.filter { (!hasSeveral || home.on[$0.sessionId] == device.id) && !deleting.contains($0.sessionId) }
             return own.isEmpty ? nil : OffGroup(device: device, sessions: own)
         }
     }

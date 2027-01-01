@@ -32,7 +32,8 @@ final class HomeCheck: XCTestCase {
                 withVelocity: 260, thenHoldForDuration: 0.4)
             XCTAssertEqual(title.frame, place, "the title moved")
         }
-        let old = app.staticTexts["Old logs"].firstMatch
+        // A row with a bin holds one text, which then counts as the button itself.
+        let old = app.buttons["Old logs"].firstMatch
         XCTAssertFalse(old.exists, "old sessions are not folded away")
         drag(from: 0.7, to: 0.5)
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Harbor, '")).firstMatch.tap()
@@ -629,6 +630,63 @@ final class HomeCheck: XCTestCase {
         box.descendants(matching: .any)["Model and effort"].firstMatch.tap()
         sleep(1)
         XCTAssert(app.keyboards.firstMatch.exists, "a button in the box closed the keyboard")
+    }
+
+    @MainActor
+    func testASafeSessionIsDeletedAfterAQuestion() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "bins"]
+        app.launch()
+        @MainActor func picture(_ name: String) throws {
+            sleep(1)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "bin-\(name).png"))
+        }
+        @MainActor func bin(_ session: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label == 'Safe to remove' AND value == %@", session)).firstMatch
+        }
+        @MainActor func reach(_ row: XCUIElement) {
+            let low = app.frame.height - 120
+            for _ in 0..<4 where !row.exists || row.frame.maxY > low { app.swipeUp(velocity: .slow) }
+            sleep(1)
+        }
+        let maps = app.buttons["Offline maps"].firstMatch, logs = app.buttons["Old logs"].firstMatch
+        let remove = app.buttons["Delete session"].firstMatch
+        XCTAssert(bin("Offline maps").waitForExistence(timeout: 20), "a session that is safe to remove has no bin")
+        XCTAssertFalse(bin("Shorter readme").exists, "one that is not safe has a bin")
+        let size = bin("Offline maps").frame.size
+        XCTAssert(size.width >= 44 && size.height >= 44, "the bin is too small to tap: \(size)")
+
+        reach(maps)
+        XCTAssert(maps.exists, "the row is not there to delete")
+        bin("Offline maps").tap()
+        XCTAssert(remove.waitForExistence(timeout: 5), "the bin asks nothing")
+        XCTAssertFalse(app.buttons["Back"].exists, "the bin opened the chat")
+        try picture("ask")
+        app.buttons["Keep"].firstMatch.tap()
+        XCTAssert(remove.waitForNonExistence(timeout: 5))
+        XCTAssert(maps.exists, "Keep deleted it")
+
+        bin("Offline maps").tap()
+        XCTAssert(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssert(maps.waitForNonExistence(timeout: 5), "a deleted session still shows")
+        sleep(2)
+        XCTAssertFalse(maps.exists, "a deleted session came back")
+        try picture("gone")
+
+        reach(logs)
+        bin("Old logs").tap()
+        XCTAssert(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        let why = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Something is still running in it.'")).firstMatch
+        XCTAssert(why.waitForExistence(timeout: 10), "nothing says why it was kept")
+        try picture("kept")
+        app.buttons["OK"].firstMatch.tap()
+        XCTAssert(bin("Old logs").waitForExistence(timeout: 5), "a session that was kept did not come back")
+        reach(logs)
+        logs.tap()
+        XCTAssert(app.buttons["Back"].firstMatch.waitForExistence(timeout: 5), "a row with a bin does not open its chat")
     }
 
     @MainActor

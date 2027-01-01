@@ -477,6 +477,7 @@ fn at_rest(now: i64) -> Vec<HomeSession> {
             branch: Some("issue-4".into()),
             issues: vec![4],
             pull: pull(38, PullState::Merged),
+            safe_to_remove: true,
             ..session(
                 "crash",
                 ("Crash when a folder is empty", "Lighthouse"),
@@ -533,6 +534,7 @@ fn at_rest(now: i64) -> Vec<HomeSession> {
     ];
     sessions.extend(more.iter().zip(2..).map(|(title, days)| HomeSession {
         branch: Some("main".into()),
+        safe_to_remove: ["Offline maps", "Old logs"].contains(title),
         ..session(
             title,
             (

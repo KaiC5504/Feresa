@@ -30,6 +30,10 @@ import UserNotifications
     var commands: [String: String] = [:]
     var quietOrder = QuietOrder.saved() { didSet { if quietOrder != oldValue { quietOrder.save() } } }
     var startDraft = StartDraft.saved() { didSet { startDraft.save() } }
+    /// The sessions the owner deletes, until no device lists them any more.
+    var deleting: Set<String> = []
+    /// What is asked or said of one of them, which waits until Home is in view.
+    var removal: Removal?
     /// What a new session can start with on each device, as it last said.
     var startOptions: [String: StartOptions] = [:]
     /// The owner's messages a chat's page does not show yet, oldest first.
@@ -196,6 +200,7 @@ import UserNotifications
         commands = [:]
         startDraft = StartDraft()
         quietOrder = QuietOrder()
+        (deleting, removal) = ([], nil)
         startOptions = [:]
         waiting = [:]
         chatTrouble = [:]
@@ -416,6 +421,7 @@ import UserNotifications
     fileprivate func homeChanged(_ new: HomeView) {
         let others = new.devices.map(\.id) != home.devices.map(\.id)
         withAnimation(homeMoves) { home = new }
+        deleting.formIntersection(new.sessions.map(\.sessionId))
         icons.homeChanged(new)
         // Which of them can still be changed goes with the link.
         for thread in waiting.keys where shows(thread) { readWaiting(thread) }

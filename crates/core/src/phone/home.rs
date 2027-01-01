@@ -491,6 +491,8 @@ impl Model {
                 Mark::Running => self.watched.get(&thread.id).and_then(|w| w.plan),
                 _ => None,
             },
+            safe_to_remove: session.safe_to_remove
+                && !matches!(mark, Mark::Running | Mark::NeedsYou),
             ..base
         })
     }

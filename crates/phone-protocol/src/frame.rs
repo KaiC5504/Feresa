@@ -282,6 +282,11 @@ pub enum Request {
         page_id: String,
         number: u64,
     },
+    /// Deletes a session that is `safe_to_remove`, unless it would lose anything by now; answers
+    /// `Deleted`, also when it is gone already.
+    DeleteSession {
+        session_id: String,
+    },
     Unpair {},
 }
 
@@ -372,6 +377,11 @@ pub enum Reply {
     },
     Page {
         page_id: String,
+    },
+    Deleted {
+        /// What of it stays on the PC, in whole sentences.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Done {},
     Failed {

@@ -78,6 +78,8 @@ pub struct Said {
     pub makes_slowly: bool,
     /// The connection breaks at the next `Stop`.
     pub breaks_on_stop: bool,
+    /// Why a session may not be deleted.
+    pub keeps_session: Option<String>,
     /// What `Picture` gives.
     pub picture: Vec<u8>,
     pub lets_go: bool,
@@ -126,6 +128,7 @@ impl Pc {
             starts: Vec::new(),
             makes_slowly: false,
             breaks_on_stop: false,
+            keeps_session: None,
             picture: Vec::new(),
             lets_go: true,
             takes_log: true,
@@ -494,6 +497,18 @@ impl Pc {
                 said.breaks_on_stop = false;
                 failed(Failure::Other)
             }
+            Request::DeleteSession { session_id } => match said.keeps_session.clone() {
+                Some(message) => Reply::Failed {
+                    code: Failure::Unavailable,
+                    message,
+                },
+                None => {
+                    said.home.retain(|session| session.session_id != session_id);
+                    Reply::Deleted {
+                        note: Some("Its branch stays.".into()),
+                    }
+                }
+            },
             Request::Changes { .. } => Reply::Changes { files: Vec::new() },
             Request::Diff { .. } => failed(Failure::NotFound),
             Request::Stop { .. }

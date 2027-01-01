@@ -663,7 +663,7 @@ fn what_only_a_device_decides_names_it_when_the_phone_has_several() {
             [
                 format!("Edit and post it on {pc}"),
                 format!("Start it on {pc}"),
-                format!("Delete the session on {pc}"),
+                format!("Delete it with the bin on Home, or on {pc}"),
                 format!("Only {pc} deletes them"),
                 format!("Read its review and decide on {pc}"),
             ]

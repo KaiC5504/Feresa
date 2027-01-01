@@ -11,30 +11,36 @@ struct SessionRow: View {
     let isFirst: Bool
     /// Its device is off, so this is how it was.
     var isOff = false
-    /// No heading above it says the project.
+    /// Without it the row stands in the well of its project, which has the name above it.
     var namesProject = true
     /// It makes room for its grip and opens nothing.
     var isArranging = false
     @Environment(Model.self) private var model
     @Environment(\.dynamicTypeSize) private var size
 
+    /// Where its words begin in a well.
+    static let inWell: CGFloat = 14
+    private var hasBin: Bool { session.safeToRemove && !isArranging }
+    /// A row in a well has one only for what the owner has to know of it.
+    private var hasMark: Bool { namesProject || session.movedTo != nil || session.mark != .idle }
+
     var body: some View {
         let project = namesProject && !session.project.isEmpty ? session.project : nil
         let hasLine = project != nil || device != nil
         Button { if !isArranging { model.path.append(.chat(thread: session.threadId)) } } label: {
-            HStack(spacing: 14) {
-                mark.frame(width: 34)
+            HStack(spacing: namesProject ? 14 : 10) {
+                if hasMark { mark.frame(width: namesProject ? 34 : 20) }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(session.title)
-                            .type(17, isOff || session.group == .quiet ? .medium : .semibold)
-                            .foregroundStyle(isOff ? Color.text3 : .text1)
+                            .type(namesProject ? 17 : 16, !namesProject ? .regular : isOff || session.group == .quiet ? .medium : .semibold)
+                            .foregroundStyle(isOff ? Color.text3 : namesProject ? .text1 : Color(hex: 0xd6d6d6))
                             .lineLimit(size.isAccessibilitySize ? 3 : 1)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                         if !isArranging {
                             if !hasLine, let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
-                            Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3)
+                            if !hasBin { Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3) }
                         }
                     }
                     if hasLine {
@@ -49,15 +55,17 @@ struct SessionRow: View {
                     }
                 }
             }
-            .padding(.vertical, 11)
-            .padding(.leading, 16)
-            .padding(.trailing, isArranging ? Grip.width : 16)
-            .frame(minHeight: hasLine ? 66 : 54)
+            .padding(.vertical, namesProject ? 11 : 8)
+            .padding(.leading, namesProject ? 16 : Self.inWell)
+            .padding(.trailing, isArranging ? Grip.width : hasBin ? BinButton.width : namesProject ? 16 : 12)
+            .frame(minHeight: namesProject ? (hasLine ? 66 : 54) : 48)
             .overlay(alignment: .top) {
-                if !isFirst { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, Self.text) }
+                if !isFirst { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, namesProject ? Self.text : Self.inWell) }
             }
         }
         .buttonStyle(SurfaceButton())
+        .accessibilityValue(hasMark ? "" : session.mark.kind.words)
+        .overlay(alignment: .trailing) { if hasBin { BinButton(session: session) } }
     }
 
     @ViewBuilder private var mark: some View {
