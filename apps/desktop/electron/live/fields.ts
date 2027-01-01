@@ -9,7 +9,7 @@ const MOST_OPTIONS = 1_000;
 const MOST_LETTERS = 200;
 /** The page can be busy with the press. */
 const CAUGHT_WITHIN = 2_000;
-/** Ends before the file dialogs are left to the PC again (`OPENS_WITHIN`), as a file picker that is caught opens one. */
+/** Less than `OPENS_WITHIN`, as a file picker that is caught opens a file dialog. */
 const LISTENS_FOR = 900;
 
 /**
@@ -114,7 +114,7 @@ const GIVES = `(({ picks, text }) => {
   if (!at?.isConnected || at.matches(":disabled")) return "gone";
   if (picks !== undefined) {
     const chosen = picks.map((place) => options?.[place]);
-    if (chosen.some((option) => option?.closest("select") !== at || option.matches(":disabled"))) return "gone";
+    if (chosen.some((option) => option?.closest("select") !== at || (!at.multiple && option.matches(":disabled")))) return "gone";
     const before = options.map((option) => option.selected);
     if (at.multiple) for (const option of options) option.selected = option.matches(":disabled") ? option.selected : chosen.includes(option);
     else if (chosen.length > 0) chosen[0].selected = true;

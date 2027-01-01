@@ -13,7 +13,7 @@ type About = { accept: string; folder: boolean; handles: boolean };
 export type Chooser = { session: string | undefined; node: number; handles: boolean; what: Extract<LookedAskKind, { kind: "files" }> };
 
 const ABOUT = `function () { return { accept: String(this.accept), folder: this.webkitdirectory === true, handles: this.dataset?.feresa === "handles" }; }`;
-const TAKEN = `function () { return this.dataset.feresa === "taken"; }`;
+const STATE = "function () { return this.dataset.feresa; }";
 const hears = (event: string) => `function () { this.dispatchEvent(new Event("${event}", { bubbles: true })); }`;
 
 /** The file dialogs that taps open, which would else stand on the PC's screen, where nobody may be. */
@@ -67,7 +67,7 @@ export class Choosers {
 
   private async about(chooser: Pick<Chooser, "node" | "session">) {
     const { accept = "", folder = false, handles = false } = (await this.on<About>(chooser, ABOUT)) ?? {};
-    const accepts = accept.slice(0, 2_000).split(",").map((one) => one.trim());
+    const accepts = (typeof accept === "string" ? accept : "").slice(0, 2_000).split(",").map((one) => one.trim());
     return { accepts: accepts.filter((one) => one !== ""), folder, handles };
   }
 
@@ -81,7 +81,7 @@ export class Choosers {
     try {
       if (!handles) return await this.page.cdp.send<void>("DOM.setFileInputFiles", { files, backendNodeId: node }, session);
       await this.drop(chooser, files, scale);
-      if (!(await this.on<boolean>(chooser, TAKEN))) throw new Error("nothing took the drop");
+      if ((await this.on<string>(chooser, STATE)) !== "taken") throw new Error("nothing took the drop");
     } catch {
       if (handles) await this.cancel(chooser);
       throw new Error("The page takes no file there any more. Tap it again.");
@@ -90,6 +90,8 @@ export class Choosers {
 
   private async drop(chooser: Chooser, files: string[], scale: number) {
     await this.on(chooser, hears(DROPS));
+    // Something else of the page would get the files.
+    if ((await this.on<string>(chooser, STATE)) !== "ready") throw new Error("the page is covered");
     const at = { x: 5 * scale, y: 5 * scale, data: { items: [], files, dragOperationsMask: 1 } };
     for (const type of ["dragEnter", "dragOver", "drop"]) await this.page.cdp.send("Input.dispatchDragEvent", { type, ...at }, chooser.session);
   }

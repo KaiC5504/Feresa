@@ -382,7 +382,7 @@ async function asks({ main, phone, thread, port, says }) {
   await tap("some");
   const some = await asked("the list of several");
   same("the list of several", [some.what.several, some.what.options.map(({ chosen }) => chosen)], [true, [true, true, false, false]]);
-  await answer({ reply: "picks", at: [2, 3] }, some.id);
+  await answer({ reply: "picks", at: [1, 2, 3] }, some.id);
   await heard("some Ben,Cy,Di");
   await tap("some");
   await answer({ reply: "picks", at: [] }, (await asked("the list of several again")).id);
