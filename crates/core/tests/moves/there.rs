@@ -705,11 +705,48 @@ async fn deleting_a_moved_session_changed_since_still_refuses() {
     let check = delete_check(&mut lab).await;
     assert_eq!(
         (check.uncommitted, check.unpushed, check.merged),
-        (1, 1, false)
+        (1, 0, true),
+        "the laptop has the commit, and not the file"
     );
     let refused = delete(&mut lab).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::Conflict);
     assert_eq!(read(Path::new(&folder), "new.txt"), "changed here since\n");
+}
+
+#[tokio::test]
+async fn a_branch_that_went_on_here_since_the_move_goes_only_once_agreed() {
+    let mut lab = moved_with_changes().await;
+    let folder = lab.session_at(&lab.pc).await.unwrap().workdir;
+    git(Path::new(&folder), &["add", "new.txt"]);
+    git(Path::new(&folder), &["commit", "-q", "-m", "here only"]);
+    let session_id = lab.session.clone();
+    let checked = lab
+        .pc
+        .client
+        .call::<SessionDeleteCheck>(SessionDeleteCheckParams {
+            session_id: session_id.clone(),
+        });
+    let DeleteCheck { worktree, id, .. } = checked.await.unwrap();
+    let check = worktree.unwrap();
+    assert_eq!(
+        (check.uncommitted, check.unpushed, check.merged),
+        (0, 1, false),
+        "of the two commits, the laptop has the first"
+    );
+    let refused = delete(&mut lab).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    let project = lab.root.join("pc/app");
+    let branches = ["branch", "--format=%(refname:short)"];
+    assert!(git(&project, &branches).contains(&check.branch));
+
+    let agreed = lab.pc.client.call::<SessionDelete>(SessionDeleteParams {
+        session_id,
+        delete_branch: true,
+        force: false,
+        agreed: id,
+    });
+    assert_eq!(agreed.await.unwrap(), SessionDeleted::default());
+    assert_eq!(git(&project, &branches), "main");
 }
 
 /// Adds a worktree beside the session's own and has the PC know that the session made it.

@@ -599,6 +599,15 @@ pub async fn renamed(session: &Session) -> Option<String> {
     (name != worktree.branch).then(|| name.to_owned())
 }
 
+/// How much of a session's own work another device has had.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sent {
+    Nothing,
+    /// The commits up to this one; something here is not as it was sent.
+    UpTo(String),
+    All,
+}
+
 /// What a delete would lose, as the owner is told it and item by item.
 pub struct Survey {
     pub check: WorktreeCheck,
@@ -658,9 +667,9 @@ fn spelled(path: &Path) -> String {
 }
 
 /// What deleting the session would lose; `None` when nothing is left of its worktree and branch,
-/// or Feresa did not make them. With `sent`, all of the session's own work is on another device,
-/// so only what sits in the worktree without being part of it counts.
-pub async fn survey(session: &Session, sent: bool) -> Result<Option<Survey>, RpcError> {
+/// or Feresa did not make them. What was `sent` is not lost; with all of it sent, only what sits in
+/// the worktree without being part of the session's own work counts.
+pub async fn survey(session: &Session, sent: &Sent) -> Result<Option<Survey>, RpcError> {
     let began = Instant::now();
     for pause in LOOK_AGAIN {
         match look(session, sent).await {
@@ -684,7 +693,7 @@ fn unreadable(folder: &str, err: &anyhow::Error) -> RpcError {
     ))
 }
 
-async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
+async fn look(session: &Session, sent: &Sent) -> anyhow::Result<Option<Survey>> {
     let Some(worktree) = made_by_feresa(session) else {
         return Ok(None);
     };
@@ -698,7 +707,7 @@ async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
     let key = path_key(folder);
     let mut losses = Losses::default();
     if listed {
-        losses = held_only_by(folder, sent, &worktrees).await?;
+        losses = held_only_by(folder, *sent == Sent::All, &worktrees).await?;
     } else if let Some(gone) = worktrees.iter().find(|other| other.key == key)
         && commit_exists(&repo, &gone.head).await?
     {
@@ -713,8 +722,12 @@ async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
     if !there && losses.is_empty() {
         return Ok(None);
     }
-    if there && !sent {
-        let (unpushed, merged) = branch_state(&repo, &worktree.branch, &worktree.base).await?;
+    if there && *sent != Sent::All {
+        let had = match sent {
+            Sent::UpTo(head) => Some(head.as_str()),
+            _ => None,
+        };
+        let (unpushed, merged) = branch_state(&repo, &worktree.branch, &worktree.base, had).await?;
         losses.branch = unpushed;
         losses.unmerged = !merged;
     }
@@ -955,18 +968,30 @@ async fn commits(folder: &Path, revisions: &[&str]) -> anyhow::Result<HashSet<St
 }
 
 /// The commits of the session's branch that are on neither its base nor a remote, and whether
-/// the branch is merged into its base, here or on `origin` as last fetched.
+/// the branch is merged into its base, here or on `origin` as last fetched. What is in `had`,
+/// the newest commit another device got, counts as both.
 async fn branch_state(
     repo: &Path,
     branch: &str,
     base: &str,
+    had: Option<&str>,
 ) -> anyhow::Result<(HashSet<String>, bool)> {
     let branch = format!("refs/heads/{branch}");
     let mut revisions = vec![branch.as_str(), "--not", "--remotes"];
     if commit_exists(repo, base).await? {
         revisions.push(base);
     }
+    let mut had_all = false;
+    if let Some(had) = had
+        && commit_exists(repo, had).await?
+    {
+        revisions.push(had);
+        had_all = is_ancestor(repo, &branch, had).await?;
+    }
     let unpushed = commits(repo, &revisions).await?;
+    if had_all {
+        return Ok((unpushed, true));
+    }
     // A session started on a detached HEAD has a bare commit as its base, which keeps nothing.
     for base in [
         format!("refs/heads/{base}"),
@@ -1010,7 +1035,7 @@ pub(crate) async fn holds_head(folder: &Path, base: &str) -> anyhow::Result<bool
 }
 
 pub(crate) async fn is_merged(folder: &Path, branch: &str, base: &str) -> anyhow::Result<bool> {
-    Ok(branch_state(folder, branch, base).await?.1)
+    Ok(branch_state(folder, branch, base, None).await?.1)
 }
 
 /// What the owner agreed to lose with a delete.
@@ -1048,7 +1073,7 @@ impl Agreed {
 /// Refuses a delete that would lose more than was agreed to, or whose losses git cannot tell.
 pub async fn ensure_nothing_lost(
     session: &Session,
-    sent: bool,
+    sent: &Sent,
     delete_branch: bool,
     agreed: &Agreed,
 ) -> Result<(), RpcError> {
@@ -1098,7 +1123,7 @@ pub async fn ensure_nothing_lost(
 /// nothing more than `agreed` would be lost, no trouble git has keeps the worktree.
 pub async fn remove(
     session: &Session,
-    sent: bool,
+    sent: &Sent,
     delete_branch: bool,
     agreed: &Agreed,
 ) -> Result<Removed, RpcError> {

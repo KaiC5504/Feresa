@@ -38,9 +38,7 @@ pub(crate) use self::check::{
 };
 pub(crate) use self::receive::{arriving_in, expects, new_project};
 pub(crate) use self::recover::{meet, recover, take};
-pub(crate) use self::send::{
-    call_off, cancel, forget_work, is_as_sent, origin_of, start, turn_ended,
-};
+pub(crate) use self::send::{call_off, cancel, forget_work, origin_of, sent_of, start, turn_ended};
 use self::wire::{Answer, Ask};
 use crate::events::Outbox;
 use crate::store::moves as store;

@@ -27,7 +27,7 @@ use crate::store::outside::{Pull, take_code};
 use crate::store::sessions::{self as store, Place};
 use crate::store::{landings, made as made_store, new_id, now_ms, projects, threads};
 use crate::threads::Scope;
-use crate::worktrees::{Agreed, FetchFailed, Losses, Made, Removed, Survey};
+use crate::worktrees::{Agreed, FetchFailed, Losses, Made, Removed, Sent, Survey};
 use crate::{
     Core, chats, copied, finish, git, github, landing, leftovers, lock, made, moves, outside,
     start_settings, works_in, worktrees,
@@ -425,7 +425,7 @@ async fn delete_check(ctx: Ctx, params: SessionDeleteCheckParams) -> Result<Dele
     let (own, unreadable) = if shared {
         (None, None)
     } else {
-        match worktrees::survey(&session, is_as_sent(&ctx.core, &session).await).await {
+        match worktrees::survey(&session, &sent_of(&ctx.core, &session).await).await {
             Ok(own) => (own, None),
             Err(err) => (None, Some(err.message)),
         }
@@ -517,7 +517,7 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
         &told
     };
     let shared = shares_worktree(&ctx.core, &session).await?;
-    let sent = is_as_sent(&ctx.core, &session).await;
+    let sent = sent_of(&ctx.core, &session).await;
     let ensure_nothing_lost = async |shared: bool| {
         let stage = stage(&ctx.core, &session.id).await?;
         if let Some(number) = stage.and_then(Stage::merging)
@@ -528,7 +528,7 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
             )));
         }
         if !shared {
-            worktrees::ensure_nothing_lost(&session, sent, delete_branch, agreed).await?;
+            worktrees::ensure_nothing_lost(&session, &sent, delete_branch, agreed).await?;
         }
         for folder in made_besides(&ctx.core, &session, shared).await? {
             if let Ok(survey) = &folder.holds
@@ -570,7 +570,7 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
     let Removed { left, branch_stays } = if shared {
         Removed::default()
     } else {
-        worktrees::remove(&session, sent, delete_branch, agreed).await?
+        worktrees::remove(&session, &sent, delete_branch, agreed).await?
     };
     moves::forget_work(&ctx.core, &session).await;
     let id = params.session_id.clone();
@@ -659,15 +659,13 @@ pub(super) fn agreed_to(core: &Core, id: Option<String>) -> Result<Agreed, RpcEr
     })?))
 }
 
-/// Whether the session's work here is all on the device it moved to. When that cannot be told, the
-/// delete warns as for any other session.
-async fn is_as_sent(core: &Core, session: &Session) -> bool {
-    moves::is_as_sent(core, session)
-        .await
-        .unwrap_or_else(|err| {
-            tracing::warn!("cannot tell whether a moved session is as it was sent: {err:#}");
-            false
-        })
+/// How much of the session's work here the device it moved to has had. When that cannot be told,
+/// the delete warns as for any other session.
+async fn sent_of(core: &Core, session: &Session) -> Sent {
+    moves::sent_of(core, session).await.unwrap_or_else(|err| {
+        tracing::warn!("cannot tell what of a moved session was sent: {err:#}");
+        Sent::Nothing
+    })
 }
 
 /// Whether another session works in this one's folder: once an agent has removed its worktree, a

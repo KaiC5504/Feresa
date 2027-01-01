@@ -71,10 +71,12 @@ export type AgreedLoss = {
   agreed?: string;
 };
 
+export type HereLoss = AgreedLoss & { deleteBranch?: boolean };
+
 export interface DeleteOptions extends AgreedLoss {
   deleteBranch: boolean;
   /** Of what is left on this device of a session that is deleted on another one. */
-  here?: AgreedLoss;
+  here?: HereLoss;
 }
 
 export type SessionStart = {
