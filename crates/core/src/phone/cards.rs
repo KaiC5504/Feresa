@@ -376,8 +376,8 @@ impl Plan {
             if *shown == content {
                 return;
             }
-            let only_plans = without_plans(shown) == without_plans(&content);
-            if only_plans && !passed(card.sent_ms, now_ms, LINE_PAUSE_MS) {
+            let only_looks = without_looks(shown) == without_looks(&content);
+            if only_looks && !passed(card.sent_ms, now_ms, LINE_PAUSE_MS) {
                 next.wake(card.sent_ms + LINE_PAUSE_MS);
                 return;
             }
@@ -416,11 +416,11 @@ fn is_refused(refused_ms: Option<i64>, now_ms: i64) -> bool {
     refused_ms.is_some_and(|at| !passed(at, now_ms, REFUSED_PAUSE_MS))
 }
 
-fn without_plans(card: &Card) -> Card {
+fn without_looks(card: &Card) -> Card {
     let mut card = card.clone();
     let text = &mut card.text;
     for session in text.sessions.iter_mut().chain(&mut text.asks) {
-        session.plan = None;
+        (session.plan, session.icon) = (None, None);
     }
     card
 }

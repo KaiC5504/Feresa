@@ -86,32 +86,23 @@ async fn look(core: &Arc<Core>) {
         }
     };
     let icons = &core.phones.icons;
-    let there: HashSet<ProjectId> = projects.iter().map(|project| project.id.clone()).collect();
+    let mut known = Known::new();
     for project in projects.into_iter().filter(|project| !project.chats) {
         let folder = PathBuf::from(&project.path);
         let found = tokio::task::spawn_blocking(move || find(&folder)).await;
-        let Ok(found) = found else {
-            continue;
-        };
-        let id = found.map(|picture| {
+        if let Ok(Some(picture)) = found {
             let id = id_of(&picture);
             lock(&icons.pictures).insert(id.clone(), picture.into());
-            id
-        });
-        icons.known.send_if_modified(|known| {
-            let before = match id.clone() {
-                Some(id) => known.insert(project.id, id),
-                None => known.remove(&project.id),
-            };
-            before != id
-        });
+            known.insert(project.id, id);
+        }
     }
-    icons.known.send_if_modified(|known| {
-        let before = known.len();
-        known.retain(|project, _| there.contains(project));
-        known.len() != before
+    let used: HashSet<String> = known.values().cloned().collect();
+    // All at once: a phone keeps only the pictures of the icons it is told.
+    icons.known.send_if_modified(|before| {
+        let is_new = *before != known;
+        *before = known;
+        is_new
     });
-    let used: HashSet<String> = icons.known.borrow().values().cloned().collect();
     lock(&icons.pictures).retain(|id, _| used.contains(id));
 }
 

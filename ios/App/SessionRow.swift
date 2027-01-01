@@ -76,7 +76,6 @@ private struct SessionFace: View {
     let session: HomeSession
     let isOff: Bool
     let icon: String?
-    @State private var turns = false
     @Environment(\.accessibilityReduceMotion) private var still
     private static let size: CGFloat = 34
     private static let line: CGFloat = 2.5
@@ -104,8 +103,7 @@ private struct SessionFace: View {
     }
 
     private var edge: some View {
-        let radius = Self.size * 0.24 + 3, side = Self.around - Self.line
-        let shape = Edge(radius: radius)
+        let shape = Edge(radius: Self.size * 0.24 + 3)
         return ZStack {
             shape.stroke(Color(hex: 0x3a3a3a), lineWidth: Self.line)
             if let plan = session.plan {
@@ -113,15 +111,27 @@ private struct SessionFace: View {
                     .stroke(Color.frost, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
                     .animation(still ? nil : .glide, value: plan.done)
             } else if !still {
-                let length = 4 * (side - 2 * radius) + 2 * .pi * radius
-                shape
-                    .stroke(Color.frost, style: StrokeStyle(
-                        lineWidth: Self.line, lineCap: .round, dash: [length * 0.18, length * 0.82], dashPhase: turns ? -length : 0))
-                    .animation(.linear(duration: 5).repeatForever(autoreverses: false), value: turns)
-                    .onAppear { turns = true }
+                Turning(shape: shape, side: Self.around - Self.line, line: Self.line)
             }
         }
         .padding(Self.line / 2)
+    }
+}
+
+/// A view of its own, so that it starts anew each time an agent goes back to work.
+private struct Turning: View {
+    let shape: Edge
+    let side: CGFloat
+    let line: CGFloat
+    @State private var turns = false
+
+    var body: some View {
+        let length = 4 * (side - 2 * shape.radius) + 2 * .pi * shape.radius
+        shape
+            .stroke(Color.frost, style: StrokeStyle(
+                lineWidth: line, lineCap: .round, dash: [length * 0.18, length * 0.82], dashPhase: turns ? -length : 0))
+            .animation(.linear(duration: 5).repeatForever(autoreverses: false), value: turns)
+            .onAppear { turns = true }
     }
 }
 

@@ -992,8 +992,9 @@ mod tests {
                 });
                 home.push(working);
             }
-            let card = card::content(&home, None).unwrap();
-            let working = card::content(&home[1..], None).unwrap();
+            let device = Some("A laptop with quite a long name of its own");
+            let card = card::content(&home, device).unwrap();
+            let working = card::content(&home[1..], device).unwrap();
             let alert = Alert::BannerAndSound;
             for push in [
                 Push::start("card-1800000000000", &card, alert, &sender(), &KEY, NOW_MS),

@@ -138,7 +138,6 @@ import UserNotifications
     }
 
     func cameToFront() {
-        Model.shared.icons.cameToFront()
         homeChanged()
         Task { await Model.shared.sendPush() }
     }

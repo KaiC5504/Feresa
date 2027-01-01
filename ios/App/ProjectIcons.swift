@@ -10,21 +10,19 @@ import SwiftUI
     func homeChanged(_ home: HomeView) {
         let wanted = Set(home.sessions.compactMap(\.icon))
         for id in wanted.subtracting(here) where IconFiles.has(id) { here.insert(id) }
+        let current = Set(home.devices.filter(\.current).map(\.id))
         for session in home.sessions {
+            let device = home.on[session.sessionId]
             guard let id = session.icon, !here.contains(id), IconFiles.file(id) != nil,
-                  asked.insert(id).inserted else { continue }
-            Task { await fetch(id, from: home.on[session.sessionId]) }
+                  device.map(current.contains) ?? home.current, asked.insert(id).inserted else { continue }
+            Task { await fetch(id, from: device) }
         }
-    }
-
-    /// What could not be had before is asked for once more.
-    func cameToFront() {
-        asked = []
-        homeChanged(Model.shared.home)
     }
 
     private func fetch(_ id: String, from device: String?) async {
         guard let data = try? await Model.shared.phone?.projectIcon(device: device, icon: id) else {
+            // The next change on Home asks again.
+            asked.remove(id)
             return logLine("icons", "\(id) did not come", .warn)
         }
         guard !Model.shared.isUnpaired, IconFiles.keep(data, as: id) else { return }

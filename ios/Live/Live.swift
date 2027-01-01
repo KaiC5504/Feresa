@@ -26,6 +26,8 @@ struct LiveCard: Widget {
             } compactLeading: {
                 if let asks = shown.asks, let project = asks.project {
                     ProjectFace(project: project, icon: asks.icon, size: 23, isRound: true)
+                        .accessibilityElement()
+                        .accessibilityLabel(shown.spoken)
                 } else {
                     IslandSide(ring: shown.rings.first, mark: shown.mark)
                 }
@@ -73,6 +75,11 @@ struct Shown {
         return waits ? "Feresa needs you" : "Your agents are working"
     }
 
+    var spoken: String {
+        guard let asks else { return title }
+        return [asks.title, asks.project, "needs you"].compactMap(\.self).joined(separator: ", ")
+    }
+
     /// Nothing is allowed unseen: only a permission whose whole text is on the card.
     var canAnswer: Bool { state.kind == .permission && !state.cut && words != nil }
     /// A permission comes in the lines it is drawn in, broken by `card.rs`; iOS breaks anything else.
@@ -109,6 +116,7 @@ private struct CardTitle: View {
                 StatusMark(kind: shown.mark, twinkles: false)
             }
             Text(shown.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                .accessibilityLabel(shown.spoken)
         }
         .foregroundStyle(Color.text1)
     }
@@ -140,7 +148,10 @@ private struct Rings: View {
                         .accessibilityLabel(session.spoken)
                 }
                 if sessions.count > 4 {
-                    column("More") { rest(Array(sessions.dropFirst(3).prefix(4))) }
+                    let others = Array(sessions.dropFirst(3))
+                    column("More") { rest(Array(others.prefix(4))) }
+                        .accessibilityElement()
+                        .accessibilityLabel("More: " + others.map(\.title).joined(separator: ", "))
                 }
             }
         }
@@ -196,18 +207,32 @@ private struct LockCard: View {
         .widgetURL(shown.link)
     }
 
-    /// iOS cuts a card at 160 points: only what fits one line leaves room for a large icon beside it.
+    /// iOS cuts a card at 160 points: only what fits one line leaves room for a large icon beside it. A command has to fit
+    /// there at its full size, as Allow is shown only for one that is wholly in view.
     @ViewBuilder private var question: some View {
         let detail = shown.words?.detail ?? ""
         if shown.fitsOneLine, let asks = shown.asks, let project = asks.project {
-            HStack(spacing: 12) {
-                ProjectFace(project: project, icon: asks.icon, size: 46, isRound: true)
-                VStack(alignment: .leading, spacing: 4) {
-                    title { Text(shown.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.text1).lineLimit(1) }
-                    Detail(text: detail, lines: 1, shown: shown)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    ProjectFace(project: project, icon: asks.icon, size: 46, isRound: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        title {
+                            Text(shown.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.text1).lineLimit(1)
+                                .accessibilityLabel(shown.spoken)
+                        }
+                        .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
+                        Detail(text: detail, lines: 1, shown: shown)
+                    }
                 }
+                stacked(detail)
             }
         } else {
+            stacked(detail)
+        }
+    }
+
+    private func stacked(_ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             title { CardTitle(shown: shown) }
             if !detail.isEmpty { Detail(text: detail, lines: 3, shown: shown) }
         }
