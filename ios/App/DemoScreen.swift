@@ -4,7 +4,7 @@ import SwiftUI
 
 /// `-Screen <name>` opens a debug build on made-up data, for the simulator's pictures.
 enum DemoScreen: String {
-    case home, calm, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, chats, new, issues
+    case home, calm, cardworking, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, chats, new, issues
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
     case turns, thinking, compacting, rewound, rewind, videos
     case nonotify, nonotifydevices
@@ -25,6 +25,7 @@ enum DemoScreen: String {
         case .videos: "quiet"
         case .folded: "turns"
         case .sheet, .browser, .terminal, .changes, .diff, .new, .issues, .files, .send, .sendgone, .nofiles, .folders, .landed: "working"
+        case .cardworking: "calm"
         case .home, .waits, .devices, .pair, .joined, .card, .chats, .share, .sharecopying, .shareunpaired: "needs_you"
         }
         if [.pair, .joined, .share, .sharecopying, .shareunpaired].contains(self) { return }
@@ -45,7 +46,7 @@ enum DemoScreen: String {
             (third.id, third.name) = ("demo-mac", "Mac mini")
             demo.home.devices.append(third)
         }
-        model.show(demo, cards: self == .card)
+        model.show(demo, cards: self == .card || self == .cardworking)
         let thread = demo.chat.threadId
         switch self {
         case .waits:

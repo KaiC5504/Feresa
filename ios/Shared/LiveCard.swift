@@ -78,10 +78,15 @@ nonisolated struct CardWords: Codable {
     var more: Int
     /// The device's name, when the phone has several.
     var device: String?
+    /// The session that waits.
+    var asks: Line?
 
     struct Line: Codable {
         var title: String
-        var line: String
+        /// Nil from a device that tells no projects.
+        var project: String?
+        var icon: String?
+        var plan: Steps?
     }
 }
 

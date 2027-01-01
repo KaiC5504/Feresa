@@ -296,6 +296,14 @@ async fn pictures_too_big_to_send_are_refused_at_once() {
 }
 
 #[tokio::test]
+async fn a_projects_icon_comes_whole() {
+    let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
+    let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
+    let icon = soon(phone.project_icon(None, "0a1b".into())).await;
+    assert_eq!(icon.unwrap(), b"0a1b");
+}
+
+#[tokio::test]
 async fn a_picture_is_fetched_in_parts_and_kept() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
