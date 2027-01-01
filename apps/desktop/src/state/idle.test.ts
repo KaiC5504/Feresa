@@ -45,6 +45,8 @@ describe("idle", () => {
       expect(somethingOpen(), popup).toBe(true);
     }
 
+    document.body.innerHTML = `<div class="page-full"><button class="popover"></button></div>`;
+    expect(somethingOpen()).toBe(false);
     document.body.innerHTML = `<div class="file-find"><div class="popover"><input class="page-find-box" /></div></div>`;
     document.querySelector("input")!.value = "word";
     expect(somethingOpen()).toBe(false);

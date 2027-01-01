@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { NativeImage } from "electron";
+import { type NativeImage, nativeImage } from "electron";
 import type { LookedAsk } from "../src/protocol/LookedAsk";
 import type { PageSpot } from "../src/protocol/PageSpot";
 import type { OwnerReply } from "../src/protocol/OwnerReply";
@@ -286,7 +286,8 @@ export class Live {
     this.pages.popups.hasDrawn(page);
     const bitmap = image.toBitmap();
     if (one.last?.equals(bitmap)) return false;
-    const data = jpegOf(image, one);
+    // The bitmap is in sRGB, and the picture itself in the colours of the monitor's profile.
+    const data = jpegOf(nativeImage.createFromBitmap(bitmap, { width, height }), one);
     if (data === undefined) return false;
     one.last = bitmap;
     one.owed = false;

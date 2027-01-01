@@ -10,6 +10,7 @@ import { createFakeBrowser } from "./fake";
 vi.mock("../chat/ChatView", () => ({ ChatView: () => <textarea class="composer-input" /> }));
 
 const SESSION = "issue-view";
+const pageState = { id: "a", url: "https://example.com/", title: "Example", loading: false, can_go_back: false, can_go_forward: false, zoom: 1, full_screen: false, gone: false };
 
 async function show() {
   const browser = createFakeBrowser();
@@ -22,7 +23,7 @@ async function show() {
   await new Promise((resolve) => setTimeout(resolve, 0));
   const click = (name: string | RegExp, role = "button") => fireEvent.click(view.getByRole(role, { name }));
   const calls = (method: string) => browser.calls.filter(([name]) => name === method);
-  return { ...view, click, calls };
+  return { ...view, browser, click, calls };
 }
 
 beforeEach(() => {
@@ -79,4 +80,26 @@ it("a site whose errors the owner asked for is still listened to in the interfac
   takeCarried(packed);
   const after = await show();
   expect(after.calls("tools")).toEqual([["tools", "a", "off"], ["tools", "a", "errors"]]);
+});
+
+it("a page that fills the window still does in the interface after an update, and one that left it does not", async () => {
+  const before = await show();
+  before.browser.emit.state(pageState);
+  before.click("Full screen");
+  const whole = { x: 0, y: 0, width: innerWidth, height: innerHeight, radius: 0 };
+  expect(before.calls("place").at(-1)).toEqual(["place", "a", whole]);
+  const packed = packCarried();
+  cleanup();
+
+  takeCarried(packed);
+  const after = await show();
+  expect(after.calls("place").at(-1)).toEqual(["place", "a", whole]);
+  after.click("Exit full screen");
+  expect(after.calls("place").at(-1)).not.toEqual(["place", "a", whole]);
+  const left = packCarried();
+  cleanup();
+
+  takeCarried(left);
+  const last = await show();
+  expect(last.queryByRole("button", { name: "Exit full screen" })).toBeNull();
 });

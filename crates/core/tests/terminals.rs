@@ -863,17 +863,6 @@ async fn start_ping(client: &mut Client, id: &TerminalId) -> u32 {
     pid
 }
 
-async fn ends_soon(pid: u32) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while running(pid) {
-        if Instant::now() > deadline {
-            return false;
-        }
-        feresa_testing::look_again().await;
-    }
-    true
-}
-
 #[tokio::test]
 async fn removing_a_project_closes_its_terminals() {
     let core = TestCore::start().await;
@@ -891,7 +880,7 @@ async fn removing_a_project_closes_its_terminals() {
         })
         .await
         .unwrap();
-    assert!(ends_soon(pid).await, "the ping outlived its project");
+    feresa_testing::until("the end of the project's ping", || !running(pid)).await;
     client
         .wait_until("terminal.removed", |client| {
             client.removed.contains(&terminal.id)
@@ -957,7 +946,7 @@ async fn deleting_a_worktree_session_ends_its_terminals_before_the_folder_goes()
         .await
         .unwrap();
     assert!(!workdir.exists());
-    assert!(ends_soon(pid).await);
+    feresa_testing::until("the end of the session's ping", || !running(pid)).await;
     core.stop().await;
 }
 
