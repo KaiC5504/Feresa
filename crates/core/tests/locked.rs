@@ -1903,6 +1903,7 @@ async fn freeze_waits_for_a_finish_that_may_remove_folders() {
         let params = SessionFinishParams {
             thread_id: chat,
             scratch_repositories: None,
+            card: None,
         };
         client.call::<SessionFinish>(params).await
     });

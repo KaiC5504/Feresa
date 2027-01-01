@@ -272,6 +272,63 @@ impl Work {
         assert!(set.is_ok());
     }
 
+    /// Claude says that the work is finished.
+    async fn finishes(&mut self) -> FinishReport {
+        let done = Completed {
+            issue: None,
+            done: vec!["It works".into()],
+        };
+        let card = FinishCard {
+            summary: "Made it work.".into(),
+            completed: vec![done],
+            how_to_test: vec!["Open it".into()],
+        };
+        let params = SessionFinishParams {
+            thread_id: self.chat.clone(),
+            scratch_repositories: None,
+            card: Some(card),
+        };
+        self.client.call::<SessionFinish>(params).await.unwrap()
+    }
+
+    async fn is_safe(&mut self) -> bool {
+        let params = SessionListParams { project_id: None };
+        let sessions = self.client.call::<SessionList>(params).await.unwrap();
+        let session = sessions.iter().find(|it| it.id == self.session.id);
+        session.unwrap().safe_to_remove
+    }
+
+    /// GitHub has the work on its main branch, for the next fetch.
+    fn is_on_github(&self) {
+        let github = self.lab.folders.path().join("github.git");
+        let github = github.to_str().unwrap().replace('\\', "/");
+        self.lab
+            .git(&["init", "-q", "--bare", "-b", "main", &github]);
+        let work = format!("{}:refs/heads/main", self.head);
+        self.lab.git(&["push", "-q", &github, &work]);
+        let instead = format!("url.{github}.insteadOf");
+        let origin = "https://github.com/o/app.git";
+        self.lab.git(&["config", &instead, origin]);
+    }
+
+    /// The card Feresa put in the chat by itself.
+    async fn until_card(&mut self) -> ItemBody {
+        let started = Instant::now();
+        loop {
+            let items = self.items().await.into_iter().map(|item| item.body);
+            let mut cards = items.filter(|it| matches!(it, ItemBody::SafeToRemove { .. }));
+            if let Some(card) = cards.next() {
+                return card;
+            }
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "no card: {:?}",
+                self.lines().await
+            );
+            feresa_testing::look_again().await;
+        }
+    }
+
     async fn deletes_the_session(&mut self) {
         let params = SessionDeleteParams {
             session_id: self.session.id.clone(),
@@ -284,19 +341,22 @@ impl Work {
 
     /// The lines in the chat that Feresa put there.
     async fn lines(&mut self) -> Vec<String> {
-        let params = ThreadItemsParams {
-            thread_id: self.chat.clone(),
-            start: 0,
-            limit: 100,
-        };
-        let items = self.client.call::<ThreadItems>(params).await.unwrap();
-        let items = items.into_iter();
+        let items = self.items().await.into_iter();
         items
             .filter_map(|item| match item.body {
                 ItemBody::Notice { text, .. } => Some(text),
                 _ => None,
             })
             .collect()
+    }
+
+    async fn items(&mut self) -> Vec<Item> {
+        let params = ThreadItemsParams {
+            thread_id: self.chat.clone(),
+            start: 0,
+            limit: 100,
+        };
+        self.client.call::<ThreadItems>(params).await.unwrap()
     }
 
     async fn until_line(&mut self, part: &str) {
@@ -539,19 +599,152 @@ async fn the_owner_and_the_chat_can_call_it_off() {
     work.lab.stop().await;
 }
 
+/// The owner deletes a session as soon as it says that it is safe to remove.
 #[tokio::test]
-async fn a_session_is_not_finished_while_its_merge_waits() {
+async fn a_session_is_safe_to_remove_only_once_the_merge_and_its_command_are_done() {
+    let mut work = Work::new().await;
+    work.runs_after_a_merge("until [ -f go ]; do sleep 0.1; done")
+        .await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("Never say now"), "{said}");
+    let report = work.finishes().await;
+    assert!(!report.safe && report.later, "{report:?}");
+    assert_eq!(
+        report.left,
+        ["Feresa still waits to merge pull request #12."]
+    );
+    assert!(report.text().starts_with("Not safe to remove yet"));
+    work.ends_turn().await;
+    assert!(!work.is_safe().await);
+
+    work.is_on_github();
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.until_line("Merged #12").await;
+    assert!(!work.is_safe().await);
+    let report = work.finishes().await;
+    assert!(!report.safe && report.later, "{report:?}");
+    assert!(report.left[0].contains("after a merge"), "{report:?}");
+
+    std::fs::write(work.lab.repo().join("go"), "").unwrap();
+    let card = work.until_card().await;
+    let ItemBody::SafeToRemove {
+        summary,
+        facts,
+        completed,
+        how_to_test,
+        status,
+        ..
+    } = card
+    else {
+        panic!("{card:?}");
+    };
+    assert_eq!(summary, "Made it work.");
+    assert_eq!(completed[0].done, ["It works"]);
+    assert_eq!(how_to_test, ["Open it"]);
+    assert_eq!(status, StepStatus::Done);
+    assert_eq!(facts[0], "All work is committed and merged into main");
+    assert!(work.is_safe().await);
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn what_is_left_after_the_merge_wakes_the_chat_and_shows_no_card() {
     let mut work = Work::new().await;
     pull_is("OPEN", &work.head, &[RUNS]);
     work.hands_over().await.unwrap();
-    let params = SessionFinishParams {
-        thread_id: work.chat.clone(),
-        scratch_repositories: None,
+    assert!(work.finishes().await.later);
+    work.ends_turn().await;
+    let forgotten = Path::new(&work.session.workdir).join("forgotten.txt");
+    std::fs::write(forgotten, "").unwrap();
+    work.is_on_github();
+    pull_is("OPEN", &work.head, &[PASSED]);
+    let told = work.is_told().await;
+    assert!(told.contains("not safe to remove yet"), "{told}");
+    assert!(told.contains("1 file in"), "{told}");
+    assert!(!work.is_safe().await);
+    work.lab.stop().await;
+}
+
+/// Something else that is left is told at once, while Claude is there to sort it out.
+#[tokio::test]
+async fn work_that_is_not_saved_is_told_before_the_merge() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    let forgotten = Path::new(&work.session.workdir).join("forgotten.txt");
+    std::fs::write(forgotten, "").unwrap();
+    let report = work.finishes().await;
+    assert!(!report.safe && !report.later, "{report:?}");
+    assert!(report.left[0].contains("1 file in"), "{report:?}");
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_open_pull_request_is_not_safe_and_a_hand_over_takes_it_back() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    work.asks(true).await.unwrap();
+    // As after a merge by hand, so that the branch alone would be safe.
+    let on_main = ["update-ref", "refs/heads/main", &work.head];
+    work.lab.git(&on_main);
+    let report = work.finishes().await;
+    assert!(!report.safe && !report.later, "{report:?}");
+    assert!(
+        report.left[0].contains("#12 is not merged yet"),
+        "{report:?}"
+    );
+
+    pull_is("MERGED", &work.head, &[PASSED]);
+    let report = work.finishes().await;
+    assert!(report.safe, "{report:?}");
+    assert!(work.is_safe().await);
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    assert!(!work.is_safe().await);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn deleting_a_session_whose_merge_waits_has_to_be_agreed_to() {
+    let mut work = Work::new().await;
+    let check = async |work: &mut Work| {
+        let session_id = work.session.id.clone();
+        let params = SessionDeleteCheckParams { session_id };
+        work.client
+            .call::<SessionDeleteCheck>(params)
+            .await
+            .unwrap()
     };
-    let report = work.client.call::<SessionFinish>(params).await.unwrap();
-    assert!(!report.safe);
-    let waits = |line: &String| line.contains("waits to merge pull request #12");
-    assert!(report.left.iter().any(waits), "{report:?}");
+    let delete = async |work: &mut Work, agreed: Option<String>| {
+        let params = SessionDeleteParams {
+            session_id: work.session.id.clone(),
+            delete_branch: false,
+            force: false,
+            agreed,
+        };
+        work.client.call::<SessionDelete>(params).await
+    };
+    let before = check(&mut work).await;
+    assert_eq!(before.merging, None);
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    for agreed in [None, before.id] {
+        let refused = delete(&mut work, agreed).await.unwrap_err();
+        assert!(
+            refused.message.contains("waits to merge #12"),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(work.waiting().await.len(), 1);
+
+    let told = check(&mut work).await;
+    assert_eq!(told.merging, Some(12));
+    delete(&mut work, told.id).await.unwrap();
+    assert!(work.waiting().await.is_empty());
+    assert!(merges().is_empty());
     work.lab.stop().await;
 }
 

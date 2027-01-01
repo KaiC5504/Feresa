@@ -2,6 +2,10 @@
 
 export type FinishReport = { safe: boolean, 
 /**
+ * Nothing is left but the merge Feresa waits for. It checks again by itself after that.
+ */
+later?: boolean, 
+/**
  * What keeps the session from being safe to remove.
  */
 left: Array<string>, 

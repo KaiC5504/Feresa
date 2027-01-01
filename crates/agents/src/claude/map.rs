@@ -3270,6 +3270,7 @@ mod tests {
         };
         let mut report = FinishReport {
             safe: true,
+            later: false,
             left: Vec::new(),
             facts: vec!["All work is committed".into()],
             still_here: here.clone(),

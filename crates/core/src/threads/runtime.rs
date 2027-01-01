@@ -932,9 +932,11 @@ impl ThreadTask {
                     let _ = done.send(saved);
                 }
             }
-            Command::Say { kind, text, reply } => {
-                self.notice(kind, text.clone()).await;
-                if kind == NoticeKind::Error {
+            Command::Say { body, reply } => {
+                self.show(body.as_ref().clone()).await;
+                if let ItemBody::Notice { kind, text, .. } = *body
+                    && kind == NoticeKind::Error
+                {
                     self.alert(AlertKind::Failed, None, text).await;
                 }
                 self.save().await;
@@ -2522,16 +2524,22 @@ impl ThreadTask {
     }
 
     async fn notice(&mut self, kind: NoticeKind, text: String) {
+        let compacted = None;
+        self.show(ItemBody::Notice {
+            kind,
+            text,
+            compacted,
+        })
+        .await;
+    }
+
+    async fn show(&mut self, body: ItemBody) {
         let item = Item {
             id: ItemId(new_id()),
             turn_id: None,
             parent_id: None,
             at_ms: now_ms(),
-            body: ItemBody::Notice {
-                kind,
-                text,
-                compacted: None,
-            },
+            body,
         };
         self.emit(ThreadEvent::Upsert { item }).await;
     }

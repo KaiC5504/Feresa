@@ -1049,6 +1049,7 @@ fn work_through_changed_event() {
 fn a_finish_answer_gives_its_facts_back_only_when_safe() {
     let report = |safe| FinishReport {
         safe,
+        later: false,
         left: vec!["A file is not committed.".into()],
         facts: vec!["All work is committed".into(), "Two".into()],
         still_here: vec![r"D:\r\a".into()],

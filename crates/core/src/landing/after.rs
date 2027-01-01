@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use feresa_protocol::{
     AfterMerge, AfterMergeDecideParams, AfterMergeProposeParams, AfterMergeState, NoticeKind,
-    OnAfterMergeChanged, Project, ProjectId, RpcError,
+    OnAfterMergeChanged, Project, ProjectId, RpcError, SessionId,
 };
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::{millis, tell};
+use super::{Finishing, check, millis, tell};
 use crate::router::{bad_request, conflict, not_found, refuse};
 use crate::runs::Shell;
 use crate::store::landings::{self as store, Kept, Step};
@@ -199,13 +199,7 @@ impl Runs {
             Some((project, command)) => Some(self.run(project, command).await),
             None => None,
         };
-        ids = merged.iter().map(|kept| kept.id).collect();
-        let forget = core.store.call(move |db| {
-            for id in ids {
-                store::remove(db, id)?;
-            }
-            Ok(())
-        });
+        let mut told = None;
         match ended {
             None => {}
             Some(Ok(took)) => {
@@ -215,17 +209,39 @@ impl Runs {
                     say.await;
                 }
             }
-            Some(Err(why)) => self.tell_one(&merged, &why).await,
+            Some(Err(why)) => told = self.tell_one(&merged, &why).await,
         }
-        forget.await
+        // Held before the rows go, so that the sessions count as busy all the while.
+        let checks: Vec<_> = merged.iter().map(|it| Finishing::of(core, it)).collect();
+        ids = merged.iter().map(|kept| kept.id).collect();
+        let forget = core.store.call(move |db| {
+            // Claude may have finished a session while the command ran.
+            let mut ended = store::list(db)?;
+            ended.retain(|kept| ids.contains(&kept.id));
+            for id in ids {
+                store::remove(db, id)?;
+            }
+            Ok(ended)
+        });
+        let ended = forget.await?;
+        for (at, kept) in ended.iter().enumerate() {
+            let newer = ended[at + 1..].iter().any(|it| it.session == kept.session);
+            // The one that looks into the failure finishes again after that.
+            if !newer && told.as_ref() != Some(&kept.session) {
+                check(core, kept).await;
+            }
+        }
+        drop(checks);
+        Ok(())
     }
 
     /// The chat merged last that can still be told. When all of them are gone, the project's
     /// newest chat shows it and its Claude is left alone.
-    async fn tell_one(&self, merged: &[Kept], why: &str) {
+    /// Answers the session that was told.
+    async fn tell_one(&self, merged: &[Kept], why: &str) -> Option<SessionId> {
         for kept in merged.iter().rev() {
             match tell(&self.core, kept, why).await {
-                Ok(()) => return,
+                Ok(()) => return Some(kept.session.clone()),
                 Err(err) => tracing::warn!("a chat could not be told: {}", err.message),
             }
         }
@@ -240,6 +256,7 @@ impl Runs {
                 .say(&self.core, &chat, NoticeKind::Error, text);
             say.await;
         }
+        None
     }
 
     /// How long it took, or what the chat is told of its failure.
@@ -275,7 +292,7 @@ impl Runs {
             });
         };
         Err(format!(
-            "the command that runs after a merge in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner.",
+            "the command that runs after a merge in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner. The session is not shown as safe to remove before you call finish_session again.",
             project.name,
             log.display(),
             tail(&text)

@@ -335,6 +335,7 @@ export function DeleteSessionDialog(props: {
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
     if (props.unsaved.length > 0 || props.editor !== undefined || losesHere()) return true;
+    if (found()?.merging !== undefined || found()?.after_merge) return true;
     if (unreadable() !== undefined || made().some((one) => lostIn(one) !== "")) return true;
     const w = worktree();
     if (w === undefined) return false;
@@ -347,9 +348,15 @@ export function DeleteSessionDialog(props: {
   };
   /** What goes with the session's own worktree and branch. */
   const losses = () => {
+    const merging = found()?.merging;
+    const landing = [
+      merging !== undefined && `Pull request #${merging} is not merged yet, and Feresa will not merge it any more`,
+      found()?.after_merge && "What runs after its merge has not ended, and its Claude could not fix a failure",
+    ];
     const w = worktree();
-    if (w === undefined) return [];
+    if (w === undefined) return landing.filter(Boolean);
     return [
+      ...landing,
       ...lossesOf(w),
       w.unpushed > 0 && count(w.unpushed, "commit not pushed", "commits not pushed"),
       deletesBranch() && !w.merged && `Branch ${w.branch} not merged`,

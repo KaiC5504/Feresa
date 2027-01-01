@@ -928,10 +928,12 @@ export function createFakeConnection(seed: {
       const worktree = session.worktree;
       const made = seed.made?.[session_id];
       const id = `check-${session_id}`;
-      if (!worktree?.made_by_feresa) return made === undefined ? {} : { id, made };
+      const merging = landings.find((it) => it.session_id === session_id)?.pull;
+      if (!worktree?.made_by_feresa) return made === undefined && merging === undefined ? {} : { id, made, merging };
       return {
         id,
         made,
+        merging,
         worktree: seed.deleteChecks?.[session_id] ?? {
           path: session.workdir,
           branch: worktree.branch,

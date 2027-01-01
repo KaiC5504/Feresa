@@ -201,6 +201,8 @@ async fn remove_check(ctx: Ctx, params: ProjectRemoveCheckParams) -> Result<Dele
         id: Some(remember(&ctx.core, losses)),
         unreadable: None,
         made,
+        merging: None,
+        after_merge: false,
     })
 }
 

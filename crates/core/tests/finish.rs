@@ -60,6 +60,7 @@ impl Finishing {
         let params = SessionFinishParams {
             thread_id: self.chat.clone(),
             scratch_repositories,
+            card: None,
         };
         self.client.call::<SessionFinish>(params).await.unwrap()
     }

@@ -615,6 +615,8 @@ pub struct Losses {
     /// The branch's commits that are on neither its base nor a remote.
     branch: HashSet<String>,
     unmerged: bool,
+    /// The pull request Feresa would not merge any more.
+    pub(crate) merging: Option<u32>,
 }
 
 impl Losses {
@@ -1024,6 +1026,15 @@ pub enum Agreed {
 }
 
 impl Agreed {
+    /// Whether the owner knows that this pull request will not be merged.
+    pub(crate) fn covers_merge(&self, number: u32) -> bool {
+        match self {
+            Agreed::Anything => true,
+            Agreed::Losses(agreed) => agreed.merging == Some(number),
+            Agreed::Nothing => false,
+        }
+    }
+
     /// For a folder whose branch stays.
     pub(crate) fn covers(&self, losses: &Losses) -> bool {
         match self {

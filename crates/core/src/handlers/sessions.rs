@@ -14,6 +14,7 @@ use futures_util::future::join_all;
 
 use super::{each_once, ensure_git, images, title};
 use crate::events::Outbox;
+use crate::landing::Stage;
 use crate::local_issues::{is_local, with_title_of_now};
 use crate::phone::videos;
 use crate::router::{
@@ -28,7 +29,7 @@ use crate::store::{made as made_store, new_id, now_ms, projects, threads};
 use crate::threads::Scope;
 use crate::worktrees::{Agreed, FetchFailed, Losses, Made, Removed, Survey};
 use crate::{
-    Core, chats, copied, finish, git, github, leftovers, lock, made, moves, outside,
+    Core, chats, copied, finish, git, github, landing, leftovers, lock, made, moves, outside,
     start_settings, works_in, worktrees,
 };
 
@@ -445,13 +446,20 @@ async fn delete_check(ctx: Ctx, params: SessionDeleteCheckParams) -> Result<Dele
         .into_iter()
         .map(|folder| made_check(folder, &mut losses))
         .collect();
-    let id = (worktree.is_some() || !made.is_empty()).then(|| remember(&ctx.core, losses));
+    let stage = landing::stage(&ctx.core, &session.id);
+    let stage = stage.await.map_err(internal)?;
+    let merging = stage.and_then(Stage::merging);
+    losses.merging = merging;
+    let told = worktree.is_some() || !made.is_empty() || merging.is_some();
+    let id = told.then(|| remember(&ctx.core, losses));
     Ok(DeleteCheck {
         worktree,
         shared,
         id,
         unreadable,
         made,
+        merging,
+        after_merge: stage.is_some() && merging.is_none(),
     })
 }
 
@@ -506,6 +514,14 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
     let shared = shares_worktree(&ctx.core, &session).await?;
     let sent = is_as_sent(&ctx.core, &session).await;
     let ensure_nothing_lost = async |shared: bool| {
+        let stage = landing::stage(&ctx.core, &session.id);
+        if let Some(number) = stage.await.map_err(internal)?.and_then(Stage::merging)
+            && !agreed.covers_merge(number)
+        {
+            return Err(conflict(format!(
+                "Feresa still waits to merge #{number}, and would not merge it any more. Delete the session again to see all it would lose."
+            )));
+        }
         if !shared {
             worktrees::ensure_nothing_lost(&session, sent, delete_branch, agreed).await?;
         }
@@ -559,6 +575,7 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
         .change(move |db, out| {
             let threads = threads::list(db, &id)?;
             let deleted = store::delete(db, &id)?;
+            landing::drop_waiting(db, out, &id)?;
             if let Some(left) = left {
                 leftovers::add(db, left.to_string_lossy().into_owned())?;
             }

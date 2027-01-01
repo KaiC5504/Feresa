@@ -21,4 +21,12 @@ unreadable?: string,
 /**
  * What the session made besides its own worktree, and goes with it.
  */
-made?: Array<MadeCheck>, };
+made?: Array<MadeCheck>, 
+/**
+ * The pull request Feresa still waits to merge, and would not merge any more.
+ */
+merging?: number, 
+/**
+ * It is merged, and what the project runs after a merge has not ended.
+ */
+after_merge?: boolean, };

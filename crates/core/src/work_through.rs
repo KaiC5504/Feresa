@@ -20,6 +20,7 @@ use tokio::time::Instant;
 
 pub(crate) use self::pick::{pick, start_picked};
 use crate::handlers::{sessions as make_session, threads as make_thread};
+use crate::landing::Stage;
 use crate::router::{bad_request, conflict, internal, no_such_project, refuse};
 use crate::session_work::not_here;
 use crate::store::work_through::{self as store, Chat, Kept};
@@ -404,14 +405,14 @@ async fn look(
     if lock(&core.work_throughs.stopped).remove(&chat.id) {
         chat.stopped = true;
     }
+    let stage = landing::stage(core, &session.id).await?;
     let busy = match session.status {
         SessionStatus::Running => true,
         SessionStatus::Idle => {
             let doing = core.threads.doing(&chat.id).await;
-            // While its pull request waits to be merged, the chat has nothing to do.
-            doing.turn.is_some()
-                || !doing.background.is_empty()
-                || landing::waiting(core, &session.id).await?.is_some()
+            // While its pull request waits to be merged, or what follows runs, the chat has
+            // nothing to do.
+            doing.turn.is_some() || !doing.background.is_empty() || stage.is_some()
         }
         SessionStatus::NeedsYou | SessionStatus::Failed => false,
     };
@@ -421,7 +422,10 @@ async fn look(
     let had_failed = chat.failed;
     chat.failed = session.status == SessionStatus::Failed;
     let mut seen = match session.status {
-        _ if busy => Seen::new(State::Working, None),
+        _ if busy => Seen {
+            merged_in: stage.and_then(Stage::merged),
+            ..Seen::new(State::Working, None)
+        },
         SessionStatus::NeedsYou => Seen::new(State::NeedsYou, None),
         SessionStatus::Failed => Seen::new(State::NeedsYou, Some(FAILED)),
         _ if session.safe_to_remove => {
@@ -564,7 +568,8 @@ async fn start_next(core: &Arc<Core>, kept: Kept) -> anyhow::Result<Option<Kept>
 /// signed out would fail them all.
 fn places_taken(kept: &Kept) -> usize {
     let takes = kept.shown.issues.iter().filter(|issue| match issue.state {
-        WorkIssueState::Working => true,
+        // Once merged, only what the project runs after it is left.
+        WorkIssueState::Working => issue.merged_in.is_none(),
         WorkIssueState::NeedsYou => {
             let chat = kept.chats.get(&kept.first_of(issue.link.number));
             chat.is_none_or(|chat| chat.failed)

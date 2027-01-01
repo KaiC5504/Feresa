@@ -1,4 +1,4 @@
-use feresa_protocol::{AfterMerge, AfterMergeState, ProjectId, SessionId, ThreadId};
+use feresa_protocol::{AfterMerge, AfterMergeState, FinishCard, ProjectId, SessionId, ThreadId};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,9 @@ pub struct Kept {
     pub subject: String,
     pub body: String,
     pub step: Step,
+    /// Claude finished the session already, and this is what it wrote for the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<FinishCard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +62,13 @@ pub fn waiting(db: &Connection, session: &SessionId) -> anyhow::Result<Option<Ke
     Ok(all.find(|kept| kept.waits() && kept.session == *session))
 }
 
+/// All that is still to come for the session: the merge, or what runs after one.
+pub fn of_session(db: &Connection, session: &SessionId) -> anyhow::Result<Vec<Kept>> {
+    let mut all = list(db)?;
+    all.retain(|kept| kept.session == *session);
+    Ok(all)
+}
+
 pub fn add(db: &Connection, kept: &Kept) -> anyhow::Result<()> {
     exec(
         db,
@@ -67,13 +77,19 @@ pub fn add(db: &Connection, kept: &Kept) -> anyhow::Result<()> {
     )
 }
 
-/// `false` when it is not kept any more.
+/// `false` when it is not kept any more. A card that came meanwhile stays.
 pub fn set(db: &Connection, kept: &Kept) -> anyhow::Result<bool> {
-    let changed = db.execute(
+    let Some(now) = list(db)?.into_iter().find(|it| it.id == kept.id) else {
+        return Ok(false);
+    };
+    let mut kept = kept.clone();
+    kept.card = kept.card.or(now.card);
+    exec(
+        db,
         "UPDATE landings SET json = ?2 WHERE id = ?1",
-        params![kept.id, serde_json::to_string(kept)?],
+        params![kept.id, serde_json::to_string(&kept)?],
     )?;
-    Ok(changed > 0)
+    Ok(true)
 }
 
 /// `false` when it was not kept any more.
