@@ -36,6 +36,8 @@ import SwiftUI
     @ObservationIgnored private var stream: Task<Void, Never>?
     @ObservationIgnored private var changed: ((ChatPage) -> Void)?
     @ObservationIgnored private var timed: String?
+    /// The chats whose agent has the queued message.
+    @ObservationIgnored private var given: Set<String> = []
 
     static func home(read: Set<String> = []) -> HomeView {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -92,7 +94,7 @@ import SwiftUI
                 worked: Worked(ms: 5_000, sinceMs: nil, outcome: .completed))
             page.read = ReadMark(toMs: Int64(Self.total - 2), after: [])
         }
-        if way == .queued { page = withQueued(page) }
+        if way == .queued { page = withQueued(page, given: given.contains(thread)) }
         self.changed = changed
         time("the PC's page")
         stream?.cancel()
@@ -122,20 +124,24 @@ import SwiftUI
         try await Task.sleep(for: .seconds(4))
         let wait = parts(thread).wait
         if wait == 150 { throw PhoneError.Failed(message: "Claude is still starting. Try again in a moment.") }
-        guard wait == 600 else { return }
+        guard wait == 600 else {
+            given.insert(thread)
+            changed?(withQueued(made(thread, (Self.total - Self.page)..<Self.total), given: true))
+            return
+        }
         try await Task.sleep(for: .seconds(2))
-        var page = withQueued(made(thread, (Self.total - Self.page)..<Self.total))
+        var page = withQueued(made(thread, (Self.total - Self.page)..<Self.total), given: false)
         changed?(page)
         page.about?.starting = true
         changed?(page)
     }
 
-    private func withQueued(_ page: ChatPage) -> ChatPage {
+    private func withQueued(_ page: ChatPage, given: Bool) -> ChatPage {
         var page = page
         let text = "Also write a line for the changelog"
         page.rows.append(Row(
             id: "queued", atMs: Int64(Self.total), title: text,
-            body: .you(text: text, pictures: 0, pictureIds: [], files: [], queued: true, given: false, worked: nil)))
+            body: .you(text: text, pictures: 0, pictureIds: [], files: [], queued: true, given: given, worked: nil)))
         page.about = demo(scene: "working").chat.about
         return page
     }
