@@ -39,7 +39,9 @@ use serde_json::{Value, json};
 use crate::areas::{self, Here};
 use crate::browser_use::COMES_BACK_WITHIN;
 use crate::drafts::BEING_POSTED;
-use crate::issue_rules::{CATEGORIES, follows, is_low, is_rare, reasoned, with_rare};
+use crate::issue_rules::{
+    CATEGORIES, LEFT_BECAUSE, follows, is_low, is_rare, left_for_later, reasoned, with_rare,
+};
 use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
@@ -220,10 +222,16 @@ impl Server {
         let args: DraftArgs = parse("draft_issue", arguments)?;
         let (why_low, why_rare) = (args.why_low.as_deref(), args.why_rare.as_deref());
         let labels = reasoned(args.labels, why_low, why_rare)?;
+        let body = if args.owner_brought_it_up {
+            args.body
+        } else {
+            let (because, why) = (args.left_because.as_deref(), args.why_not_now.as_deref());
+            left_for_later(&args.body, because, why, is_rare(&labels))?
+        };
         let params = DraftCreateParams {
             thread_id: self.thread_id.clone(),
             title: args.title,
-            body: args.body,
+            body,
             labels,
             assignees: args.assignees,
         };
@@ -583,6 +591,8 @@ struct DraftArgs {
     title: String,
     body: String,
     owner_brought_it_up: bool,
+    left_because: Option<String>,
+    why_not_now: Option<String>,
     #[serde(default)]
     labels: Vec<String>,
     why_low: Option<String>,
@@ -881,6 +891,15 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
     let why_rare = text(
         "Only with \"priority: low\": what makes this truly rare in normal use. Feresa then labels it \"rare\", which folds it away in the owner's list.",
     );
+    let reasons = LEFT_BECAUSE.map(|(name, _)| name);
+    let meanings = LEFT_BECAUSE.map(|(name, means)| format!("{name}: {means}."));
+    let left_because = json!({"type": "string", "enum": reasons, "description": format!(
+        "Needed for what you found yourself: why it is filed and not fixed in your work. {}",
+        meanings.join(" ")
+    )});
+    let why_not_now = text(
+        "Goes with left_because: the facts behind it, in a sentence. It is written under the issue for the owner to read. That nobody named the problem is no reason.",
+    );
     let assignees = strings("GitHub logins.");
     let draft = text("The draft's id, as draft_issue answered it (d-…).");
     let topics: Vec<_> = areas::guides().map(|guide| guide.topic).collect();
@@ -896,7 +915,7 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
     let mut tools = vec![
         tool(
             "draft_issue",
-            "Write an issue for this chat's project, instead of creating it with gh. What you found yourself is posted at once, without asking: to GitHub, or into Feresa itself for a project without a GitHub remote. In a repository the owner cannot write to it stays a draft. What the owner brought up stays a draft on a card in the chat, which they can edit, post or discard. Look at the open issues first, so none is filed twice. The repository may be public and nobody reads yours before it is posted: no names, paths of the owner's PC, keys or anything else private.",
+            "Write an issue for this chat's project, instead of creating it with gh. First fix what you found yourself, and do not file it, when it is in the part you are changing, can happen in normal use and is small, also when nobody named it; a rare case that does no harm is only a line in your report. What you found yourself and leave is posted at once, without asking: to GitHub, or into Feresa itself for a project without a GitHub remote. In a repository the owner cannot write to it stays a draft. What the owner brought up stays a draft on a card in the chat, which they can edit, post or discard. Look at the open issues first, so none is filed twice. The repository may be public and nobody reads yours before it is posted: no names, paths of the owner's PC, keys or anything else private.",
             json!({
                 "title": title,
                 "body": text("The issue's description, in Markdown."),
@@ -905,6 +924,8 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
                 "why_rare": why_rare,
                 "assignees": assignees,
                 "owner_brought_it_up": {"type": "boolean", "description": "false: you found the problem or the possible improvement yourself, so it is posted now. true: the owner told you of it, or asked for this issue or for drafts, so it waits for them."},
+                "left_because": left_because,
+                "why_not_now": why_not_now,
             }),
             &["title", "body", "labels", "owner_brought_it_up"],
         ),

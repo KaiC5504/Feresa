@@ -336,6 +336,8 @@ async fn a_draft_is_posted_into_feresa() {
     assert_eq!(issue.summary.labels.len(), 2);
 
     found["owner_brought_it_up"] = json!(false);
+    found["left_because"] = json!("big");
+    found["why_not_now"] = json!("It takes another file format.");
     let (text, is_error) = claude.call_tool("draft_issue", found).await;
     assert!(!is_error, "{text}");
     let draft = draft_id_in(&text).unwrap();

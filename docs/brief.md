@@ -22,7 +22,8 @@ The owner's own words for each are in §2.
 - **The owner names the device, and a moving session never leaves the owner's network** (§20): Claude always asks which device a session moves to, and the owner's computers talk only over the owner's own network.
 - **Our own, not somebody else's** (§2): "We make ours and only ours". No ready-made tool or program does a feature's work.
 - **Checks stay out of the way** (§2): no sound, nothing on the owner's screen, never taking the front.
-- **Normal use first** (§2): rare cases hold nothing up; they are named in the report and filed as issues, which Claude posts by itself (§12).
+- **Normal use first** (§2): rare cases hold nothing up; they are named in the report, and filed only when they could do real harm.
+- **Fix it, don't file it** (§12): what a session finds in the part it changes, in normal use and small, it fixes in the same work. Feresa refuses an issue of Claude's own without a reason why it was left.
 - **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
 - **A session's Claude removes only what its session made** (§3, §13): "do not want accident". Feresa does the removing, never on a guess; any other folder goes only on the owner's click.
 - **No agent reads what a stranger wrote on GitHub until the owner allows it** (§28), and a session that has read some has its risky commands wait for the owner. A stranger's code, from a pull request or a branch, runs only once the owner allows it.

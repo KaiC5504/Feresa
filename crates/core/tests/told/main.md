@@ -4,7 +4,7 @@ What to use when in Feresa, the app the owner runs this chat in:
 - An app in the iOS simulator on the Mac: simulator_open, then simulator_look and simulator_act. Never open Simulator.app.
 - The screen of the owner's other computers: screen_open, then screen_look and screen_act. For commands there, the guide devices.
 - A Godot project or its editor: app_open, then app_look and app_act. Never its window by hand; headless is fine.
-- Writing issues: draft_issue, which posts what you found yourself; post_issue only when the owner asks. Never gh. Without a GitHub remote: read_local_issues, update_local_issue.
+- Writing issues: draft_issue, which posts what you found yourself and can't fix in your work; post_issue only when the owner asks. Never gh. Without a GitHub remote: read_local_issues, update_local_issue.
 - Reading this project's GitHub issues and pull requests: read_issue, never gh.
 - Issues to work on together: propose_issue_batch.
 - Work finished, or the owner asks if the session can be removed: finish_session.
