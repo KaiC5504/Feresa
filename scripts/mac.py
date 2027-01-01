@@ -46,7 +46,7 @@ SMALL = ("Feresa small iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-SE
 CHECK_FAILED = 9
 # What `lockf` ends with when another has the lock.
 LOCKED = 75
-SCREENS = ["home", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
+SCREENS = ["home", "calm", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
            "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "videos",
            "files", "send", "sendgone", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",

@@ -275,6 +275,8 @@ pub(crate) type Wanted = Arc<dyn Fn(&Item) -> bool + Send + Sync>;
 pub(crate) struct Watched {
     pub seq: u64,
     pub items: Vec<Item>,
+    /// Its list of steps is left from before the owner's last message.
+    pub old_steps: bool,
 }
 
 pub(crate) enum Answer {

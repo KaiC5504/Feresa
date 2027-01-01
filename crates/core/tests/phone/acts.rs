@@ -471,12 +471,50 @@ async fn home_tells_how_far_the_agent_is_until_it_is_through() {
         }
     };
     link.home_until(&mut home, is(Some((0, 2)))).await;
+    assert_eq!(home[0].line.as_deref(), Some("Read"));
     agent
         .put(steps([TodoStatus::Done, TodoStatus::InProgress]))
         .await;
     link.home_until(&mut home, is(Some((1, 2)))).await;
+    assert_eq!(home[0].line.as_deref(), Some("Write"));
     agent.put(steps([TodoStatus::Done, TodoStatus::Done])).await;
     link.home_until(&mut home, is(None)).await;
+    assert_eq!(home[0].line.as_deref(), Some("Working"));
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_step_left_from_an_earlier_message_is_not_what_it_does_now() {
+    let mut lab = Lab::new().await;
+    let (thread, mut agent) = lab.chat("Steps").await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    agent.begins("first").await;
+    agent
+        .put(steps([TodoStatus::InProgress, TodoStatus::Pending]))
+        .await;
+    let says = |line: &'static str| {
+        move |home: &[HomeSession]| home.iter().any(|it| it.line.as_deref() == Some(line))
+    };
+    link.home_until(&mut home, says("Read")).await;
+    agent.ends("first").await;
+    link.home_until(&mut home, |home| home[0].mark != Mark::Running)
+        .await;
+
+    lab.window.send(&thread.id, "fix the typo").await;
+    let sent = loop {
+        if let Input::Send { item_id, .. } = agent.answer().await {
+            break item_id.0;
+        }
+    };
+    agent.takes(&sent).await;
+    agent.begins("second").await;
+    let fresh = |home: &[HomeSession]| says("Working")(home) && home[0].plan.is_none();
+    link.home_until(&mut home, fresh).await;
+    agent
+        .put(steps([TodoStatus::Done, TodoStatus::InProgress]))
+        .await;
+    link.home_until(&mut home, says("Write")).await;
     lab.stop().await;
 }
 

@@ -15,8 +15,11 @@ final class ChatCheck: XCTestCase {
         if let chat { app.launchArguments += ["-Chat", chat] }
         app.launch()
         if chat != nil { return }
-        XCTAssert(row("saved-0").waitForExistence(timeout: 20), "Home did not show")
-        // Home shows only the first of its quiet sessions until asked for the rest.
+        // Home folds its quiet sessions, and shows only the first of them until asked for the rest.
+        let fold = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lighthouse, '")).firstMatch
+        XCTAssert(fold.waitForExistence(timeout: 20), "Home did not show")
+        fold.tap()
+        XCTAssert(row("saved-0").waitForExistence(timeout: 5), "the fold did not open")
         app.buttons.matching(NSPredicate(format: "label MATCHES %@", "Show [0-9]+ more")).firstMatch.tap()
         XCTAssert(row("short-0").waitForExistence(timeout: 5), "Home did not show every chat")
     }

@@ -1,20 +1,25 @@
 import FeresaLink
 import SwiftUI
 
-/// What waits for the owner, then the sessions of each project, then those of devices that are off.
+/// Whether anything waits for the owner, then what goes on, then the quiet sessions folded by project, then those of
+/// devices that are off.
 struct HomePage: View {
     @Environment(Model.self) private var model
-    /// The projects whose older sessions show.
+    /// The projects whose quiet sessions show.
+    @State private var open: Set<String> = []
+    /// The projects and devices of which all sessions show.
     @State private var opened: Set<String> = []
     /// The devices that are off whose sessions the owner opened or closed.
     @State private var unfolded: [String: Bool] = [:]
 
     var body: some View {
         let waits = model.waits
-        let groups = model.projects(without: waits)
+        let live = model.live(without: waits)
+        let quiet = model.quiet(without: waits)
         let off = model.offGroups
         VStack(spacing: 0) {
-            PlaceTitle(text: "Feresa")
+            let words = model.headline(waits: waits, live: live)
+            PlaceTitle(text: words.title, below: words.below).animation(.glide, value: words.title)
             NotifyLine()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -26,13 +31,12 @@ struct HomePage: View {
                             WaitingEntry(message: $0).transition(.scale(scale: 0.9).combined(with: .opacity))
                         }
                     }
-                    ForEach(groups) { group in
-                        section(group).transition(.scale(scale: 0.96).combined(with: .opacity))
-                    }
+                    if !live.isEmpty { card(live).transition(.scale(scale: 0.96).combined(with: .opacity)) }
+                    if !quiet.isEmpty { folds(quiet).transition(.scale(scale: 0.96).combined(with: .opacity)) }
                     ForEach(off) { group in
                         fold(group).transition(.scale(scale: 0.96).combined(with: .opacity))
                     }
-                    if waits.isEmpty, groups.isEmpty, off.isEmpty, model.home.waiting.isEmpty { nothing }
+                    if waits.isEmpty, live.isEmpty, quiet.isEmpty, off.isEmpty, model.home.waiting.isEmpty { nothing }
                 }
             }
             .placeList(.home)
@@ -40,16 +44,38 @@ struct HomePage: View {
         }
     }
 
-    private func section(_ group: ProjectGroup) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            GroupTitle(name: group.name, device: group.device, working: group.sessions.count { $0.mark == .running })
-            SessionList(sessions: group.sessions, of: group.name, isOpen: isOpen(group.id)) { session, isFirst in
+    private func card(_ live: [HomeSession]) -> some View {
+        let names = Set(live.map(\.project)).count > 1
+        return VStack(spacing: 0) {
+            ForEach(live, id: \.sessionId) { session in
                 SessionRow(
-                    session: session, device: group.device == nil ? model.unusualDevice(of: session) : nil, isFirst: isFirst)
+                    session: session, device: nil, isFirst: session.sessionId == live.first?.sessionId, namesProject: names)
             }
-            .background(Color.sheet, in: .rect(cornerRadius: 24, style: .continuous))
-            .clipShape(.rect(cornerRadius: 24, style: .continuous))
-            .padding(.horizontal, 16)
+        }
+        .listCard()
+        .padding(.top, 16)
+    }
+
+    private func folds(_ quiet: [ProjectGroup]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            GroupTitle(name: "Quiet")
+            VStack(spacing: 0) {
+                ForEach(quiet) { group in
+                    let isOpen = open.contains(group.id)
+                    Button { withAnimation(.glide) { if isOpen { open.remove(group.id) } else { open.insert(group.id) } } } label: {
+                        ProjectLine(group: group, isOpen: isOpen, isFirst: group.id == quiet.first?.id)
+                    }
+                    .buttonStyle(SurfaceButton())
+                    .accessibilityValue(isOpen ? "Open" : "Closed")
+                    if isOpen {
+                        SessionList(sessions: group.sessions, of: group.name, isOpen: self.isOpen(group.id)) { session in
+                            SessionRow(session: session, device: model.unusualDevice(of: session), isFirst: false)
+                        }
+                        .transition(.opacity)
+                    }
+                }
+            }
+            .listCard()
         }
     }
 
@@ -62,7 +88,7 @@ struct HomePage: View {
             .buttonStyle(SurfaceButton())
             .accessibilityValue(isUnfolded ? "Open" : "Closed")
             if isUnfolded {
-                SessionList(sessions: group.sessions, of: group.device.name, isOpen: isOpen(group.id)) { session, _ in
+                SessionList(sessions: group.sessions, of: group.device.name, isOpen: isOpen(group.id)) { session in
                     SessionRow(session: session, device: nil, isFirst: false, isOff: true)
                 }
                 .transition(.opacity)
@@ -99,12 +125,12 @@ private struct SessionList<Row: View>: View {
     let sessions: [HomeSession]
     let name: String
     @Binding var isOpen: Bool
-    let row: (HomeSession, _ isFirst: Bool) -> Row
-    private let quietShown = 2
+    let row: (HomeSession) -> Row
+    private let quietShown = 8
 
     init(
         sessions: [HomeSession], of name: String, isOpen: Binding<Bool>,
-        @ViewBuilder row: @escaping (HomeSession, _ isFirst: Bool) -> Row
+        @ViewBuilder row: @escaping (HomeSession) -> Row
     ) {
         (self.sessions, self.name, _isOpen, self.row) = (sessions, name, isOpen, row)
     }
@@ -114,7 +140,7 @@ private struct SessionList<Row: View>: View {
         let left = isOpen ? 0 : max(0, quiet - quietShown)
         let shown = sessions.dropLast(left)
         VStack(spacing: 0) {
-            ForEach(shown, id: \.sessionId) { row($0, $0.sessionId == shown.first?.sessionId) }
+            ForEach(shown, id: \.sessionId) { row($0) }
             if quiet > quietShown {
                 Button(isOpen ? "Show fewer" : "Show \(left) more") { withAnimation(.glide) { isOpen.toggle() } }
                     .buttonStyle(QuietButton())
@@ -122,6 +148,40 @@ private struct SessionList<Row: View>: View {
                     .accessibilityHint("Older sessions of \(name)")
             }
         }
+    }
+}
+
+/// The one line that the quiet sessions of a project fold into.
+private struct ProjectLine: View {
+    let group: ProjectGroup
+    let isOpen: Bool
+    let isFirst: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Icon(.folder, size: 20).frame(width: 34)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(group.name).type(17, .medium).lineLimit(1)
+                Text("\(group.sessions.count)").type(14).foregroundStyle(Color.text3).contentTransition(.numericText())
+            }
+            Spacer(minLength: 0)
+            Icon(.chevron, size: 18).foregroundStyle(Color.text3).rotationEffect(.degrees(isOpen ? 90 : 0))
+        }
+        .foregroundStyle(Color.text2)
+        .padding(.vertical, 11)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 54)
+        .overlay(alignment: .top) {
+            if !isFirst { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, SessionRow.text) }
+        }
+    }
+}
+
+private extension View {
+    func listCard() -> some View {
+        background(Color.sheet, in: .rect(cornerRadius: 24, style: .continuous))
+            .clipShape(.rect(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 16)
     }
 }
 
@@ -159,13 +219,11 @@ struct OffGroup: Identifiable {
     var id: String { device.id }
 }
 
-/// The sessions of one project, those at work first.
+/// The quiet sessions of one project, the newest first.
 struct ProjectGroup: Identifiable {
     let id: String
     let name: String
     let sessions: [HomeSession]
-    /// Where all of them are, when that is not where most sessions are.
-    let device: PairedDevice?
 }
 
 extension Model {
@@ -175,22 +233,43 @@ extension Model {
         home.sessions.filter { !isOff($0) }.flatMap(\.asks).filter { $0.state == .pending || answering[$0.itemId] != nil }
     }
 
-    /// The projects by what goes on in them. A session that waits is on the card above and not here as well.
-    func projects(without waits: [Ask]) -> [ProjectGroup] {
-        let above = Set(waits.map(\.sessionId))
+    /// What has ended since the owner last looked, then what works. A session that waits is on the card above and not here as well.
+    func live(without waits: [Ask]) -> [HomeSession] {
+        let rest = below(waits).filter { $0.group != .quiet }
+        return rest.filter { $0.group == .unread } + rest.filter { $0.group != .unread }
+    }
+
+    func quiet(without waits: [Ask]) -> [ProjectGroup] {
+        let quiet = below(waits).filter { $0.group == .quiet }
         var names: [String] = []
-        var sessions: [String: [HomeSession]] = [:]
-        for session in home.sessions where !above.contains(session.sessionId) && !isOff(session) {
-            if sessions[session.project] == nil { names.append(session.project) }
-            sessions[session.project, default: []].append(session)
-        }
+        for session in quiet where !names.contains(session.project) { names.append(session.project) }
         return names.map { name in
-            let own = sessions[name] ?? []
-            let places = Set(own.map { unusualDevice(of: $0)?.id })
-            return ProjectGroup(
-                id: name, name: name.isEmpty ? "No project" : name, sessions: own,
-                device: places.count == 1 ? device(places.first ?? nil) : nil)
+            ProjectGroup(id: name, name: name.isEmpty ? "No project" : name, sessions: quiet.filter { $0.project == name })
         }
+    }
+
+    private func below(_ waits: [Ask]) -> [HomeSession] {
+        let above = Set(waits.map(\.sessionId))
+        return home.sessions.filter { !above.contains($0.sessionId) && !isOff($0) }
+    }
+
+    /// Whether the owner is needed, in the title's words, and the rest of what goes on.
+    func headline(waits: [Ask], live: [HomeSession]) -> (title: String, below: String?) {
+        let failed = live.count { $0.mark == .failed }, finished = live.count { $0.group == .unread } - failed
+        let working = live.count { $0.group == .working }
+        var parts: [String] = []
+        if !waits.isEmpty { parts.append(waits.count == 1 ? "1 needs you" : "\(waits.count) need you") }
+        let refused = home.waiting.count { $0.refused != nil }
+        if refused > 0 { parts.append("\(refused) not sent") }
+        if failed > 0 { parts.append("\(failed) failed") }
+        if finished > 0 { parts.append("\(finished) finished") }
+        // What was saved may be long past, so that nothing waits is only said once every device that is on has told.
+        // An ask that just ran out is not counted above, while its session still says it waits.
+        let isKnown = !allOff && !live.contains { $0.mark == .needsYou } && home.devices.allSatisfy { $0.current || off.contains($0.id) }
+        if parts.isEmpty { parts.append(isKnown ? "Nothing needs you" : "Feresa") }
+        if working > 0 { parts.append("\(working) working") }
+        let rest = parts.dropFirst().joined(separator: ", ")
+        return (parts[0], rest.isEmpty ? nil : rest)
     }
 
     var offGroups: [OffGroup] {
@@ -215,18 +294,12 @@ extension Model {
 
 private struct GroupTitle: View {
     let name: String
-    var device: PairedDevice?
-    var working = 0
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(name).lineLimit(1).accessibilityAddTraits(.isHeader)
-            if let device { DeviceLabel(device: device).type(14).lineLimit(1) }
-            Spacer(minLength: 0)
-            if working > 0 { Text("\(working) working").contentTransition(.numericText()).fixedSize() }
-        }
-        .type(14, .semibold)
-        .foregroundStyle(Color(hex: 0x9a9a9a))
-        .padding(.init(top: 24, leading: 24, bottom: 8, trailing: 24))
+        Text(name)
+            .accessibilityAddTraits(.isHeader)
+            .type(14, .semibold)
+            .foregroundStyle(Color(hex: 0x9a9a9a))
+            .padding(.init(top: 24, leading: 24, bottom: 8, trailing: 24))
     }
 }

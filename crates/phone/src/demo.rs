@@ -42,14 +42,14 @@ pub struct Demo {
     pub pages: PagesView,
 }
 
-/// `needs_you`, `working`, `quiet`, `away`, `laptop_off`, `chat`, `question`, `plan`, `unsent`,
+/// `needs_you`, `calm` (some work, nothing else is new), `working`, `quiet`, `away`, `laptop_off`, `chat`, `question`, `plan`, `unsent`,
 /// `cards`, `turns`, `thinking`, `compacting`, `rewound`, `no_notify`, `full_screen` (a program that fills the
 /// terminal) or `taken` (the owner has the web page); anything else is as `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
     let now = state::ms(SystemTime::now());
     let waiting = match scene.as_str() {
-        "working" | "quiet" | "unsent" | "cards" | "turns" | "thinking" | "compacting"
+        "calm" | "working" | "quiet" | "unsent" | "cards" | "turns" | "thinking" | "compacting"
         | "rewound" | "full_screen" | "taken" => None,
         "question" => Some(question(now)),
         "plan" => Some(plan(now)),
@@ -62,6 +62,10 @@ pub fn demo(scene: String) -> Demo {
         }
         _ => [also_waiting(now), at_work(now), at_rest(now)].concat(),
     };
+    if scene == "calm" {
+        sessions = [at_work(now), at_rest(now)].concat();
+        sessions.retain(|session| session.group != Group::Unread);
+    }
     if let Some(ask) = &waiting {
         sessions.push(HomeSession {
             asks: vec![ask.clone()],
@@ -141,6 +145,7 @@ pub fn demo(scene: String) -> Demo {
             "When that is done, also write a line for the changelog.",
             now - 12 * MINUTE,
         )],
+        "unsent" => unsent(now),
         _ => Vec::new(),
     };
     let mut about = about(now, chat.mark);
@@ -418,7 +423,7 @@ fn at_work(now: i64) -> Vec<HomeSession> {
                 "search",
                 ("Faster search", "Lighthouse"),
                 Group::Working,
-                Some("Editing index.rs"),
+                Some("Write the tests"),
                 now - MINUTE / 4,
             )
         },

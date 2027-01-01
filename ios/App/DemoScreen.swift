@@ -4,7 +4,7 @@ import SwiftUI
 
 /// `-Screen <name>` opens a debug build on made-up data, for the simulator's pictures.
 enum DemoScreen: String {
-    case home, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, chats, new, issues
+    case home, calm, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, chats, new, issues
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
     case turns, thinking, compacting, rewound, rewind, videos
     case nonotify, nonotifydevices
@@ -19,7 +19,7 @@ enum DemoScreen: String {
         case .nonotify, .nonotifydevices: "no_notify"
         case .fullscreen: "full_screen"
         case .taken: "taken"
-        case .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
+        case .calm, .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .rewind: "turns"
         case .videos: "quiet"

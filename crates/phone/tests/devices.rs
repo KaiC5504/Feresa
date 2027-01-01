@@ -432,3 +432,26 @@ async fn goes_on(chat: &str) {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_session_that_moved_shows_only_until_its_new_device_has_told() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, pc, laptop) = with_both(dir.path(), &key).await;
+    pc.tell(Event::Home {
+        changed: vec![moved(Group::Quiet, Some("Laptop"), 1)],
+        removed: Vec::new(),
+    });
+    until("the laptop says it has no such session", || {
+        sessions(&phone) == ["two"]
+    })
+    .await;
+    assert!(!phone.home().on.contains_key("one"), "it is on none");
+    drop(phone);
+
+    let _off = laptop.off().await;
+    pc.said().home = vec![moved(Group::Quiet, Some("Laptop"), 1)];
+    let phone = TestPhone::new(dir.path(), &key);
+    soon(phone.connect()).await;
+    until("the PC told its Home", || phone.devices()[0].current).await;
+    assert_eq!(sessions(&phone), ["two", "one"], "where it went is unknown");
+}
