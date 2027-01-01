@@ -10,7 +10,7 @@ enum DemoScreen: String {
     case turns, thinking, compacting, rewound, rewind, videos, select
     case nonotify, nonotifydevices
     case bins, remove
-    case laptopoff, files, send, sendgone, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
+    case laptopoff, answeroff, files, send, sendgone, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
 
@@ -19,7 +19,7 @@ enum DemoScreen: String {
         if !UserDefaults.standard.bool(forKey: "KeepOrder") { model.quietOrder = QuietOrder() }
         let scene = switch self {
         case .filesaway: "away"
-        case .laptopoff, .filesoff: "laptop_off"
+        case .laptopoff, .answeroff, .filesoff: "laptop_off"
         case .nonotify, .nonotifydevices: "no_notify"
         case .fullscreen: "full_screen"
         case .taken: "taken"
@@ -52,7 +52,7 @@ enum DemoScreen: String {
             demo.home.devices.append(third)
         }
         if self == .select { demo.chat.rows = Self.longReply }
-        model.show(demo, cards: self == .card || self == .cardworking)
+        model.show(demo, cards: self == .card || self == .cardworking, answered: self == .answeroff)
         let thread = demo.chat.threadId
         switch self {
         case .waits, .heldwaits:

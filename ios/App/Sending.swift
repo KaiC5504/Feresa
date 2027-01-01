@@ -214,6 +214,7 @@ extension Model {
 
     func sendNow(_ item: String, in thread: String) async {
         guard sentNow[thread, default: []].insert(item).inserted else { return }
+        pressedNow.insert(item)
         let taken = await attempt(thread) {
             #if DEBUG
             if let lateChats { return try await lateChats.sendNow(thread) }
@@ -221,7 +222,17 @@ extension Model {
             guard let phone else { throw PhoneError.NotPaired }
             try await phone.sendNow(threadId: thread, itemId: item)
         }
-        if taken { feel() } else { sentNow[thread]?.remove(item) }
+        pressedNow.remove(item)
+        if taken { feel() }
+        if !taken || chats[thread] == nil { sentNow[thread]?.remove(item) }
+    }
+
+    /// While a chat is closed or its device gone, the agent that took them can end without a word here. The next page shows them
+    /// as they are.
+    func forgetTaken(_ thread: String) {
+        guard let sent = sentNow[thread] else { return }
+        let still = sent.intersection(pressedNow)
+        if still != sent { sentNow[thread] = still }
     }
 
     /// An agent that ended before it read them leaves them waiting like the others.

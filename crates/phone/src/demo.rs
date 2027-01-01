@@ -91,6 +91,7 @@ pub fn demo(scene: String) -> Demo {
         link,
         current: matches!(link, LinkState::Connected { .. }),
         seen_ms: Some(seen_ms),
+        off: link == LinkState::Away,
         notify_trouble: match (scene.as_str(), id) {
             ("no_notify", PC) => Some(NotifyTrouble::NoKey),
             ("no_notify", _) => Some(NotifyTrouble::AppleAway),

@@ -253,8 +253,6 @@ struct ThreadTask {
     look_at: Option<Instant>,
     /// The chat was saved with work running in the background.
     left_in_background: bool,
-    /// How many times in a row the agent was started again to be told of work that was cut off.
-    cut_offs: u32,
     told: Told,
     /// The agent's last context report, kept while the thread is loaded.
     context: Option<ContextReport>,
@@ -446,7 +444,6 @@ impl ThreadTask {
             listened: HashSet::new(),
             look_at: None,
             left_in_background: stored.in_background,
-            cut_offs: 0,
             told: Told::default(),
             context: None,
             context_waiting: Vec::new(),
@@ -879,7 +876,6 @@ impl ThreadTask {
                     return;
                 }
                 self.stays_for_the_owner().await;
-                self.cut_offs = 0;
                 let given = id.is_some();
                 let id = id.unwrap_or_else(|| ItemId(new_id()));
                 let sent = self.send(id, text, images, mentions, attachments).await;
@@ -1612,18 +1608,27 @@ impl ThreadTask {
             return;
         }
         tracing::info!(thread = %self.id.0, "background work was cut off: {why}");
-        if self.cut_offs >= MAX_RESUMES {
+        if self.cut_offs() >= MAX_RESUMES as usize {
             let text = notices::cut_off_again(why, &lost);
             self.notice(NoticeKind::Error, text.clone()).await;
             return self.alert(AlertKind::Failed, None, text).await;
         }
-        self.cut_offs += 1;
         let id = ItemId(format!("{CUT_OFF_ID}{}", new_id()));
         let text = notices::cut_off(why, &lost);
         let sent = self.send(id, text, Vec::new(), Vec::new(), Vec::new());
         if let Err(err) = sent.await {
             self.fail(err.message, false).await;
         }
+    }
+
+    /// How many times in a row the agent was told of work that was cut off. Counted in the chat
+    /// itself, so that it outlives a command that takes the whole PC down.
+    fn cut_offs(&self) -> usize {
+        let items = self.state.items.iter().rev();
+        items
+            .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
+            .take_while(|item| item.id.0.starts_with(CUT_OFF_ID))
+            .count()
     }
 
     async fn is_wanted(&self) -> bool {

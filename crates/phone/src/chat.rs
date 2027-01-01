@@ -221,15 +221,15 @@ fn said(rows: &[Row]) -> impl Iterator<Item = &str> {
     })
 }
 
-/// A card decided on the phone, as the PC will show it. One that the PC has closed already keeps
-/// the PC's words.
+/// A card decided on the phone, as the PC will show it. One that is closed has the PC's own words,
+/// which can come before its reply and are not sent again.
 fn close(card: &mut PcCard, state: AskState) {
-    let Some(proposal) = &mut card.proposal else {
-        return;
-    };
     if card.state != PcCardState::Open {
         return;
     }
+    let Some(proposal) = &mut card.proposal else {
+        return;
+    };
     proposal.id = None;
     let (now, note) = match state {
         AskState::Pending => return,
@@ -319,23 +319,23 @@ mod tests {
         assert!(chat.set_ask_state("two", AskState::Denied));
         assert_eq!(chat.ask_state("one"), Some(AskState::Allowed));
         assert_eq!(chat.ask_state("two"), Some(AskState::Denied));
-        for row in &chat.page.unwrap().rows {
+        for row in &chat.page.as_ref().unwrap().rows {
             let RowBody::Card { card } = &row.body else {
                 panic!("it is a card");
             };
             assert_eq!(card.proposal.as_ref().unwrap().id, None);
         }
 
-        // The PC's own card can come before its answer to the press.
-        let mut told = card("one");
-        let RowBody::Card { card } = &mut told.body else {
+        // The PC's own words, and then its reply to the answer.
+        let mut done = card("one");
+        let RowBody::Card { card } = &mut done.body else {
             panic!("it is a card");
         };
+        card.proposal.as_mut().unwrap().id = None;
         (card.state, card.note) = (PcCardState::Done, "Runs after every merge".into());
-        let mut chat = Chat::new(None);
-        chat.take_page(read_to(1, vec![told.clone()]));
+        assert!(chat.take_rows(None, vec![done.clone()], true));
         assert!(chat.set_ask_state("one", AskState::Allowed));
-        assert_eq!(chat.page.unwrap().rows, [told]);
+        assert_eq!(chat.page.unwrap().rows, [done]);
     }
 
     #[test]

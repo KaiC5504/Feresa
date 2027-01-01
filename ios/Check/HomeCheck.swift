@@ -223,6 +223,23 @@ final class HomeCheck: XCTestCase {
         line.tap()
         XCTAssert(working.waitForNonExistence(timeout: 5), "a second tap did not close it")
 
+        let asks = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Move the settings page'")).firstMatch
+        let waits = "Your answer waits to be sent"
+        for (screen, isAnswered) in [("laptopoff", false), ("answeroff", true)] {
+            app.terminate()
+            app.launchArguments = ["-Screen", screen]
+            app.launch()
+            XCTAssert(line.waitForExistence(timeout: 20), "nothing says that the laptop is off")
+            app.swipeUp()
+            line.tap()
+            XCTAssert(asks.waitForExistence(timeout: 5), "what it asked about is not among its sessions")
+            XCTAssertEqual(asks.label.contains(waits), isAnswered, "\(screen): \(asks.label)")
+            XCTAssertEqual(asks.label.contains("Needs you"), !isAnswered, "\(screen): \(asks.label)")
+            for _ in 0..<3 where !asks.isHittable { app.swipeUp() }
+            sleep(1)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "\(screen)-asks.png"))
+        }
+
         app.terminate()
         app.launchArguments = ["-Screen", "home"]
         app.launch()
