@@ -626,6 +626,7 @@ async fn tell_news(all: Arc<All>, mut stirred: watch::Receiver<()>, listener: Ar
             }
         }
         all.clear_ended();
+        all.pass_old_copies();
         all.place_messages();
         let mut link = home;
         let mut files = home;

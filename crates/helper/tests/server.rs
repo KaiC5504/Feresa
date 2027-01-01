@@ -20,6 +20,7 @@ use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, ServerOpti
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessW, INFINITE, OpenProcess, PROCESS_INFORMATION,
     PROCESS_SYNCHRONIZE, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
@@ -589,6 +590,40 @@ async fn detach_then_reattach_carries_on_by_seq() {
         _ => None,
     });
     assert_eq!(offset, Some(4), "stdout carries on where it was");
+}
+
+/// How many bytes the helper sent that the core has not read.
+fn unread(core: &Core) -> u32 {
+    let mut bytes = 0;
+    // SAFETY: the pipe is open for as long as `core` lives; only the count is asked for.
+    let ok = unsafe {
+        PeekNamedPipe(
+            core.pipe.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut bytes,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detach_counts_when_the_core_closes_while_records_are_sent_to_it() {
+    let dir = scratch();
+    let _helper = Running::start(config(dir.path())).await;
+    let (mut core, _) = connect(dir.path()).await;
+    core.spawn(&["flood", "200000"]).await;
+    // The pipe is full, so the helper waits in the middle of a record and reads nothing.
+    wait_for(|| unread(&core) >= 64 << 10).await;
+    core.send(ToHelper::Detach).await;
+    drop(core);
+
+    let log = || fs::read_to_string(dir.path().join("logs").join("helper.log")).unwrap();
+    wait_for(|| log().contains("the core ")).await;
+    assert!(log().contains("the core detached"), "{}", log());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -33,7 +33,12 @@ impl Family {
     pub(crate) fn of(agent: u32) -> Option<Family> {
         let agent = Process::open(agent)?;
         let job = job_around(&agent)
-            .inspect_err(|err| tracing::warn!("some commands of a chat will not be seen: {err}"))
+            .inspect_err(|err| {
+                // Windows refuses it for one that has just ended, which starts nothing more.
+                if agent.running() {
+                    tracing::warn!("some commands of a chat will not be seen: {err}");
+                }
+            })
             .ok();
         Some(Family { agent, job })
     }

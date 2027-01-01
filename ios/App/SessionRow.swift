@@ -21,8 +21,10 @@ struct SessionRow: View {
     /// Where its words begin in a well.
     static let inWell: CGFloat = 14
     private var hasBin: Bool { session.safeToRemove && !isArranging }
+    private var answerWaits: Bool { isOff && model.isAnswered(session) }
+    private var standing: Mark { answerWaits ? .idle : session.mark }
     /// A row in a well has one only for what the owner has to know of it.
-    private var hasMark: Bool { namesProject || session.movedTo != nil || session.mark != .idle }
+    private var hasMark: Bool { namesProject || session.movedTo != nil || standing != .idle }
 
     var body: some View {
         let project = namesProject && !session.project.isEmpty ? session.project : nil
@@ -53,6 +55,7 @@ struct SessionRow: View {
                         .type(15)
                         .foregroundStyle(isOff ? Color.text3 : Color(hex: 0x9a9a9a))
                     }
+                    if answerWaits { Text("Your answer waits to be sent").type(15).foregroundStyle(Color.text3) }
                 }
             }
             .padding(.vertical, namesProject ? 11 : 8)
@@ -64,7 +67,7 @@ struct SessionRow: View {
             }
         }
         .buttonStyle(SurfaceButton())
-        .accessibilityValue(hasMark ? "" : session.mark.kind.words)
+        .accessibilityValue(hasMark ? "" : standing.kind.words)
         .overlay(alignment: .trailing) { if hasBin { BinButton(session: session) } }
     }
 
@@ -74,9 +77,9 @@ struct SessionRow: View {
                 .accessibilityElement()
                 .accessibilityLabel("Moved to \(place)")
         } else if namesProject, !session.project.isEmpty {
-            SessionFace(session: session, isOff: isOff, icon: session.icon.flatMap { model.icons.here.contains($0) ? $0 : nil })
+            SessionFace(session: session, mark: standing, isOff: isOff, icon: session.icon.flatMap { model.icons.here.contains($0) ? $0 : nil })
         } else if isOff {
-            StatusMark(kind: session.mark == .running ? .idle : session.mark.kind).grayscale(1).compositingGroup().opacity(0.6)
+            StatusMark(kind: standing == .running ? .idle : standing.kind).grayscale(1).compositingGroup().opacity(0.6)
         } else {
             StatusMark(kind: session.mark.kind)
         }
@@ -87,6 +90,7 @@ struct SessionRow: View {
 /// anything else that is to be seen is a small mark at its corner.
 private struct SessionFace: View {
     let session: HomeSession
+    let mark: Mark
     let isOff: Bool
     let icon: String?
     @Environment(\.accessibilityReduceMotion) private var still
@@ -94,7 +98,7 @@ private struct SessionFace: View {
     private static let line: CGFloat = 2.5
     private static let around = size + 8
 
-    private var works: Bool { session.mark == .running && !isOff }
+    private var works: Bool { mark == .running && !isOff }
 
     var body: some View {
         ProjectFace(project: session.project, icon: icon, size: Self.size)
@@ -102,8 +106,8 @@ private struct SessionFace: View {
             .opacity(isOff ? 0.55 : 1)
             .overlay { if works { edge.frame(width: Self.around, height: Self.around) } }
             .overlay(alignment: .bottomTrailing) {
-                if session.mark != .running, session.mark != .idle {
-                    StatusMark(kind: session.mark.kind, size: 13)
+                if mark != .running, mark != .idle {
+                    StatusMark(kind: mark.kind, size: 13)
                         .grayscale(isOff ? 1 : 0)
                         .frame(width: 20, height: 20)
                         .background(Color.sheet, in: .circle)
@@ -111,7 +115,7 @@ private struct SessionFace: View {
                 }
             }
             .accessibilityElement()
-            .accessibilityLabel((isOff && session.mark == .running ? .idle : session.mark.kind).words)
+            .accessibilityLabel((isOff && mark == .running ? .idle : mark.kind).words)
             .accessibilityValue(works ? session.plan.map { Steps($0).words } ?? "" : "")
     }
 

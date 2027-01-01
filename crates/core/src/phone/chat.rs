@@ -173,6 +173,13 @@ impl Chat {
         true
     }
 
+    /// Whether that changes how the chat names this device.
+    pub fn name_device(&mut self, name: &Option<String>) -> bool {
+        let is_new = self.place.device != *name;
+        self.place.device.clone_from(name);
+        is_new
+    }
+
     /// Whether the chat shows this draft, or is about to.
     pub fn hear_of_draft(&mut self, draft: IssueDraft) -> bool {
         let known = self.place.drafts.iter_mut().find(|d| d.id == draft.id);

@@ -123,6 +123,10 @@ impl ThreadTask {
         change: Change,
     ) -> Result<Empty, RpcError> {
         if !self.queued().contains(&item_id) {
+            // It went out by itself just before.
+            if matches!(change, Change::SendNow) && self.went_out(&item_id) {
+                return Ok(Empty {});
+            }
             return Err(conflict("That message is not waiting any more."));
         }
         if self.unread.contains(&item_id) {
@@ -545,6 +549,18 @@ impl ThreadTask {
             .filter(|item| matches!(item.body, ItemBody::UserMessage { queued: true, .. }))
             .map(|item| item.id.clone())
             .collect()
+    }
+
+    fn went_out(&self, id: &ItemId) -> bool {
+        self.item(id).is_some_and(|item| {
+            let ItemBody::UserMessage {
+                queued, held_back, ..
+            } = item.body
+            else {
+                return false;
+            };
+            !queued && !held_back
+        })
     }
 
     /// Shows which of the queued messages the agent has.

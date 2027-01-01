@@ -253,8 +253,6 @@ struct ThreadTask {
     look_at: Option<Instant>,
     /// The chat was saved with work running in the background.
     left_in_background: bool,
-    /// How many times in a row the agent was started again to be told of work that was cut off.
-    cut_offs: u32,
     told: Told,
     /// The agent's last context report, kept while the thread is loaded.
     context: Option<ContextReport>,
@@ -285,6 +283,7 @@ struct ThreadTask {
     no_points: Arc<AtomicBool>,
     /// The agent's tools that wait for them.
     held_asks: Vec<HookAsk>,
+    left_running: trips::LeftRunning,
 }
 
 impl Drop for ThreadTask {
@@ -445,7 +444,6 @@ impl ThreadTask {
             listened: HashSet::new(),
             look_at: None,
             left_in_background: stored.in_background,
-            cut_offs: 0,
             told: Told::default(),
             context: None,
             context_waiting: Vec::new(),
@@ -462,6 +460,7 @@ impl ThreadTask {
             one_point: Arc::default(),
             no_points: Arc::default(),
             held_asks: Vec::new(),
+            left_running: trips::LeftRunning::default(),
         }
     }
 
@@ -877,7 +876,6 @@ impl ThreadTask {
                     return;
                 }
                 self.stays_for_the_owner().await;
-                self.cut_offs = 0;
                 let given = id.is_some();
                 let id = id.unwrap_or_else(|| ItemId(new_id()));
                 let sent = self.send(id, text, images, mentions, attachments).await;
@@ -1086,12 +1084,13 @@ impl ThreadTask {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
                 // One that failed at once can be over before its call is answered.
-                if let Some(call) = &ask.call
-                    && self.state.meta.background_tasks.iter().any(|task| {
+                let over = ask.call.as_ref().filter(|call| {
+                    self.state.meta.background_tasks.iter().any(|task| {
                         task.ended.is_some()
-                            && task.item_id.as_ref().is_some_and(|it| it.0 == *call)
+                            && task.item_id.as_ref().is_some_and(|it| it.0 == **call)
                     })
-                {
+                });
+                if let Some(call) = over {
                     let session = &self.session_id;
                     core.commands.ended(&core, session, &self.id, call).await;
                 }
@@ -1102,8 +1101,17 @@ impl ThreadTask {
                 }
                 core.programs.answered(&self.id, &ask);
                 outside::code::ended(&core, &self.session_id, &ask).await;
-                let (project, session) = (&self.project_id, &self.session_id);
-                let known = trips::count(&core, project, session, &self.id, workdir, &ask).await;
+                let chat = trips::Chat {
+                    project: &self.project_id,
+                    session: &self.session_id,
+                    thread: &self.id,
+                    workdir,
+                };
+                let left = &mut self.left_running;
+                let known = trips::count(&core, &chat, left, &ask).await;
+                if let Some(call) = over {
+                    trips::ended(&core, &chat, left, call).await;
+                }
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 let closed = core.browser.take_closed(&self.id);
                 let reminder = ask.agent_id.is_none().then(|| {
@@ -1600,18 +1608,27 @@ impl ThreadTask {
             return;
         }
         tracing::info!(thread = %self.id.0, "background work was cut off: {why}");
-        if self.cut_offs >= MAX_RESUMES {
+        if self.cut_offs() >= MAX_RESUMES as usize {
             let text = notices::cut_off_again(why, &lost);
             self.notice(NoticeKind::Error, text.clone()).await;
             return self.alert(AlertKind::Failed, None, text).await;
         }
-        self.cut_offs += 1;
         let id = ItemId(format!("{CUT_OFF_ID}{}", new_id()));
         let text = notices::cut_off(why, &lost);
         let sent = self.send(id, text, Vec::new(), Vec::new(), Vec::new());
         if let Err(err) = sent.await {
             self.fail(err.message, false).await;
         }
+    }
+
+    /// How many times in a row the agent was told of work that was cut off. Counted in the chat
+    /// itself, so that it outlives a command that takes the whole PC down.
+    fn cut_offs(&self) -> usize {
+        let items = self.state.items.iter().rev();
+        items
+            .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
+            .take_while(|item| item.id.0.starts_with(CUT_OFF_ID))
+            .count()
     }
 
     async fn is_wanted(&self) -> bool {
@@ -2348,6 +2365,7 @@ impl ThreadTask {
         if let ThreadEvent::Meta { meta } = &mut event {
             self.tell_servers(meta);
         }
+        let turn_ended = matches!(event, ThreadEvent::TurnEnded { .. });
         let seq = self.state.seq + 1;
         let before = self.state.status;
         let waits_before = self.waits();
@@ -2383,6 +2401,17 @@ impl ThreadTask {
                     .commands
                     .ended(core, &self.session_id, &self.id, &call.0);
                 ended.await;
+                self.count_ended(&call.0).await;
+            }
+        }
+        if turn_ended {
+            // One can be over so soon that it was never seen running.
+            for call in self.left_running.calls() {
+                let is_it =
+                    |task: &BackgroundTask| task.item_id.as_ref().is_some_and(|it| it.0 == call);
+                if !self.tasks_running().any(is_it) {
+                    self.count_ended(&call).await;
+                }
             }
         }
         if (running == 0) != (running_before == 0) {
@@ -2400,6 +2429,16 @@ impl ThreadTask {
             let point = self.agent_point();
             self.storage.schedule(self.state.seq, &point);
         }
+    }
+
+    async fn count_ended(&mut self, call: &str) {
+        let chat = trips::Chat {
+            project: &self.project_id,
+            session: &self.session_id,
+            thread: &self.id,
+            workdir: &self.workdir,
+        };
+        trips::ended(&self.core, &chat, &mut self.left_running, call).await;
     }
 
     /// Marks what runs in the background for good, and looks out for more of it.

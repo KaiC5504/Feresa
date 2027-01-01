@@ -254,6 +254,21 @@ async fn notes(link: &mut Link, thread: &ThreadId) -> [String; 2] {
     })
 }
 
+/// Waits until the chat that is open has a card with that note.
+async fn note_until(link: &mut Link, wanted: &str) {
+    loop {
+        if let Event::Rows { rows, .. } = link.event().await {
+            let mut cards = rows.iter().filter_map(|row| match &row.body {
+                RowBody::Card { card } => Some(&card.note),
+                _ => None,
+            });
+            if cards.any(|note| note == wanted) {
+                return;
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_card_names_its_device_once_the_phone_has_several() {
     let links = Network::new();
@@ -307,9 +322,18 @@ async fn a_card_names_its_device_once_the_phone_has_several() {
     let setup = |config: &mut feresa_core::CoreConfig| config.phone_net = PhoneNet::Local;
     let mut pc = Device::start_with(links, "PC", Arc::new(setup)).await;
     pair(&mut pc, &mut laptop).await;
-    others(&mut link, 1).await;
     let named = "Only Laptop deletes them";
+    // The chat was open all along.
+    note_until(&mut link, named).await;
+    others(&mut link, 1).await;
     assert_eq!(notes(&mut link, &thread).await, [named, named]);
+
+    laptop.client.rename(None, "Travel").await.unwrap();
+    note_until(&mut link, "Only Travel deletes them").await;
+    let device_id = laptop.paired_with().await.id;
+    let params = DeviceUnpairParams { device_id };
+    laptop.client.call::<DeviceUnpair>(params).await.unwrap();
+    note_until(&mut link, only).await;
     pc.stop(Stop::Quit).await;
     laptop.stop(Stop::Quit).await;
 }
