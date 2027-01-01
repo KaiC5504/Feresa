@@ -161,11 +161,20 @@ final class HomeCheck: XCTestCase {
             let words = command.staticTexts.firstMatch
             XCTAssertGreaterThan(words.frame.height, 500, "the command is cut in \(screen)")
             let (wordsAt, buttonAt) = (words.frame.minY, button.frame.minY)
-            command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.9)).press(
-                forDuration: 0.02, thenDragTo: command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.1)))
-            sleep(1)
+            XCTAssertGreaterThanOrEqual(wordsAt, command.frame.minY, "the risky part is not in sight in \(screen)")
+            @MainActor func drag(from: Double, to: Double) {
+                command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: from)).press(
+                    forDuration: 0.02, thenDragTo: command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: to)))
+                sleep(1)
+            }
+            drag(from: 0.9, to: 0.1)
             XCTAssertLessThan(words.frame.minY, wordsAt - 100, "the command did not scroll in \(screen)")
             XCTAssertEqual(button.frame.minY, buttonAt, accuracy: 1, "the page scrolled along in \(screen)")
+            drag(from: 0.1, to: 0.9)
+            // At its top a further pull moves the chat, as any list in a list does.
+            if screen != "held" { drag(from: 0.1, to: 0.9) }
+            XCTAssertEqual(words.frame.minY, wordsAt, accuracy: 1, "the command did not go back to its top in \(screen)")
+            XCTAssert(button.isHittable, "going back to the top of the command put it off in \(screen)")
             app.terminate()
         }
     }

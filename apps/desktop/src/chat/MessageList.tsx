@@ -98,6 +98,10 @@ export function MessageList(props: {
   const [measured, setMeasured] = createSignal(0);
   const [scrollTop, setScrollTop] = createSignal(AT_END);
   const [viewport, setViewport] = createSignal(0);
+  /** How much of the scroll area's foot the message box lies over. */
+  const [covered, setCovered] = createSignal(0);
+  const readCovered = () =>
+    setCovered(Math.max(0, (Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0) - DOCK_GAP));
   const [pinned, setPinned] = createSignal(true);
   /**
    * Whether the rows a screen above and below are drawn too. An opened chat first paints the rows in
@@ -289,6 +293,7 @@ export function MessageList(props: {
       else if (scroller.clientHeight > 0) {
         const { top } = scroller.getBoundingClientRect();
         setViewport(scroller.clientHeight);
+        readCovered();
         // Its content box also shrinks when the composer grows (a pasted image, another line), which
         // would push the end of a list the reader is following under the composer.
         if (follows()) stick();
@@ -309,6 +314,7 @@ export function MessageList(props: {
     spaceTop = space.offsetTop;
     scrollerTop = scroller.getBoundingClientRect().top;
     setViewport(scroller.clientHeight);
+    readCovered();
     observer.observe(scroller);
   });
 
@@ -382,9 +388,6 @@ export function MessageList(props: {
       clearTimeout(painted);
     });
   });
-
-  /** How much of the scroll area's foot the message box lies over. */
-  const covered = () => Math.max(0, (Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0) - DOCK_GAP);
 
   const waitingAtEnd = createMemo(() => asksAtEnd(store), [], { equals: sameIds });
   const asksBelow = createMemo(

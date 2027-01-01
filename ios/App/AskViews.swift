@@ -8,21 +8,16 @@ struct CommandText: View {
 
     var body: some View {
         AtMost(height: 240) {
-            ScrollView {
-                Text(text)
-                    .type(14, .regular, .monospaced)
-                    .foregroundStyle(Color(hex: 0xdddddd))
-                    .textSelection(.enabled)
-                    // With large text the room can come out a line short, and the end of what is allowed would be cut.
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+            // A short one in a scroll view would keep drags on it from the page.
+            ViewThatFits(in: .vertical) {
+                words
+                ScrollView { words }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.hidden)
+                    .onScrollGeometryChange(for: Thumb?.self) { Thumb($0) } action: { _, now in thumb = now }
+                    .onDisappear { thumb = nil }
+                    .accessibilityIdentifier("command")
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicators(.hidden)
-            .onScrollGeometryChange(for: Thumb?.self) { Thumb($0) } action: { _, now in thumb = now }
-            .accessibilityIdentifier("command")
         }
         // iOS's own goes after a moment, and nobody should allow a command without seeing that it goes on.
         .overlay(alignment: .topTrailing) {
@@ -38,6 +33,18 @@ struct CommandText: View {
         .background(Color.well)
         .clipShape(.rect(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hair).allowsHitTesting(false))
+    }
+
+    private var words: some View {
+        Text(text)
+            .type(14, .regular, .monospaced)
+            .foregroundStyle(Color(hex: 0xdddddd))
+            .textSelection(.enabled)
+            // With large text the room can come out a line short, and the end of what is allowed would be cut.
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
     }
 }
 

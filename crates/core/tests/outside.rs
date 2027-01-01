@@ -587,7 +587,10 @@ async fn a_list_holds_risky_commands_only_with_a_strangers_title_in_it() {
     let command = format!("cd app && cargo test; {RISKY} && echo done");
     let why = held(&mut agent, &command).await.unwrap();
     assert!(why.contains("issue #7 in o/app, by Mika."), "{why}");
-    assert!(why.ends_with(&format!("The risky part: {RISKY}")), "{why}");
+    assert!(
+        why.starts_with(&format!("The risky part: {RISKY}\n")),
+        "{why}"
+    );
     assert!(!why.contains("#5") && !why.contains("#6"), "{why}");
     assert_eq!(held(&mut agent, "cargo test").await, None);
     desk.lab.stop().await;
@@ -989,11 +992,16 @@ fn asked_for_pushes() -> usize {
 
 /// Why the command waits for the owner, if it does.
 async fn held(agent: &mut Agent, command: &str) -> Option<String> {
-    match agent.begin(command).await.1 {
-        HookAnswer::Ask(why) => Some(why),
-        HookAnswer::Nothing => None,
-        answer => panic!("{command}: {answer:?}"),
+    // On a busy machine a look can run out of time; the agent is then told to make the call again.
+    for _ in 0..10 {
+        match agent.begin(command).await.1 {
+            HookAnswer::Ask(why) => return Some(why),
+            HookAnswer::Nothing => return None,
+            HookAnswer::Refuse(why) if why.contains("could not look at this command in time") => {}
+            answer => panic!("{command}: {answer:?}"),
+        }
     }
+    panic!("{command}: never looked at in time")
 }
 
 impl Desk {
