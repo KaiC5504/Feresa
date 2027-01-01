@@ -35,10 +35,10 @@ final class HomeCheck: XCTestCase {
         let old = app.staticTexts["Old logs"].firstMatch
         XCTAssertFalse(old.exists, "old sessions are not folded away")
         drag(from: 0.7, to: 0.5)
-        XCTAssertLessThan(row.frame.minY, rowAt - 60, "nothing scrolled")
-        for _ in 0..<2 { drag(from: 0.7, to: 0.3) }
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Harbor, '")).firstMatch.tap()
         XCTAssert(old.waitForExistence(timeout: 5), "the old sessions did not come")
+        drag(from: 0.7, to: 0.5)
+        XCTAssertLessThan(row.frame.minY, rowAt - 60, "nothing scrolled")
         for _ in 0..<5 { drag(from: 0.7, to: 0.3) }
         let last = app.staticTexts["First sketch"].firstMatch
         XCTAssertLessThan(last.frame.maxY, app.descendants(matching: .any)["bar"].firstMatch.frame.minY, "the bar covers the last session")
@@ -105,6 +105,13 @@ final class HomeCheck: XCTestCase {
         app.launch()
         XCTAssert(app.staticTexts["Nothing needs you"].waitForExistence(timeout: 20), "the title does not say that nothing waits")
         XCTAssert(app.staticTexts["3 working"].exists)
+
+        app.terminate()
+        app.launchArguments = ["-Screen", "unsent"]
+        app.launch()
+        XCTAssert(app.buttons["Back"].firstMatch.waitForExistence(timeout: 20), "the chat did not open")
+        swipeBack(app)
+        XCTAssert(app.staticTexts["1 not sent"].waitForExistence(timeout: 5), "the title does not say that a message was refused")
 
         app.terminate()
         app.launchArguments = ["-Screen", "away"]

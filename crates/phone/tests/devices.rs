@@ -445,6 +445,7 @@ async fn a_session_that_moved_shows_only_until_its_new_device_has_told() {
         sessions(&phone) == ["two"]
     })
     .await;
+    assert!(!phone.home().on.contains_key("one"), "it is on none");
     drop(phone);
 
     let _off = laptop.off().await;

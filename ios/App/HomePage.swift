@@ -259,10 +259,13 @@ extension Model {
         let working = live.count { $0.group == .working }
         var parts: [String] = []
         if !waits.isEmpty { parts.append(waits.count == 1 ? "1 needs you" : "\(waits.count) need you") }
+        let refused = home.waiting.count { $0.refused != nil }
+        if refused > 0 { parts.append("\(refused) not sent") }
         if failed > 0 { parts.append("\(failed) failed") }
         if finished > 0 { parts.append("\(finished) finished") }
         // What was saved may be long past, so that nothing waits is only said once every device that is on has told.
-        let isKnown = !allOff && home.devices.allSatisfy { $0.current || off.contains($0.id) }
+        // An ask that just ran out is not counted above, while its session still says it waits.
+        let isKnown = !allOff && !live.contains { $0.mark == .needsYou } && home.devices.allSatisfy { $0.current || off.contains($0.id) }
         if parts.isEmpty { parts.append(isKnown ? "Nothing needs you" : "Feresa") }
         if working > 0 { parts.append("\(working) working") }
         let rest = parts.dropFirst().joined(separator: ", ")

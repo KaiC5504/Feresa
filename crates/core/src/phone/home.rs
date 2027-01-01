@@ -213,6 +213,14 @@ fn step(item: &Item) -> Option<Option<String>> {
     Some(at.and_then(|it| rows::step_line(&it.text)))
 }
 
+/// Whether it is a message of the owner's that the agent starts on.
+fn is_begun_on(item: &Item) -> bool {
+    let ItemBody::UserMessage { worked, .. } = &item.body else {
+        return false;
+    };
+    worked.is_some_and(|worked| worked.ms == 0 && worked.since_ms.is_some())
+}
+
 fn doing(item: &Item) -> Option<String> {
     match item.parent_id {
         None => rows::doing(&item.body),
@@ -499,6 +507,9 @@ impl Watched {
         for item in snapshot.items {
             self.take(item);
         }
+        if snapshot.old_steps {
+            (self.plan, self.step) = (None, None);
+        }
         self.seq = Some(snapshot.seq);
         for data in std::mem::take(&mut self.held) {
             self.hear(data);
@@ -516,6 +527,11 @@ impl Watched {
         }
         self.seq = Some(data.seq);
         match data.event {
+            // A list left at some step stays in the chat, but says nothing of a new message.
+            ThreadEvent::Upsert { item } if is_begun_on(&item) => {
+                let (plan, step) = (self.plan.take(), self.step.take());
+                plan.is_some() || step.is_some()
+            }
             ThreadEvent::Upsert { item } => self.take(item),
             _ => false,
         }

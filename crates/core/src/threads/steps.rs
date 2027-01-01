@@ -35,6 +35,9 @@ pub(super) struct Steps {
     counted: HashSet<ItemId>,
     /// The list is for the owner's last message.
     listed: bool,
+    /// One from before that message may still show; `listed` can't tell, as a core that just took
+    /// the chat over knows of no list.
+    old: bool,
     reminded: bool,
     refused: u32,
     refused_at: Option<Instant>,
@@ -51,11 +54,19 @@ impl Steps {
     pub fn message(&mut self) {
         self.set();
         self.listed = false;
+        self.old = true;
+    }
+
+    pub fn are_old(&self) -> bool {
+        self.old
     }
 
     pub fn saw(&mut self, item: &Item) {
         match &item.body {
-            ItemBody::Todo { .. } => self.set(),
+            ItemBody::Todo { .. } => {
+                self.set();
+                self.old = false;
+            }
             ItemBody::ToolStep(_) | ItemBody::Subagent { .. }
                 if item.parent_id.is_none() && self.counted.insert(item.id.clone()) =>
             {

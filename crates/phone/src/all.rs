@@ -239,7 +239,13 @@ impl All {
             all.waiting.sort_by_key(|message| message.at_ms);
             let ids = devices.iter().map(|device| device.id.as_str());
             (all.sessions, all.on) = as_one(ids.zip(homes));
-            all.sessions.retain(|session| !has_left(session, &devices));
+            all.sessions.retain(|session| {
+                let left = has_left(session, &devices);
+                if left {
+                    all.on.remove(&session.session_id);
+                }
+                !left
+            });
         }
         all.devices = devices;
         all
