@@ -120,15 +120,18 @@
   font-size: 13px;
 }
 
-/* The room under the message box ends before the third, and then before the second. */
+/* The room under the message box ends before the third, and then before the second. One that says why an install failed
+   takes the place of another. */
 @media (max-height: 720px) {
-  .trip:nth-child(n + 3) {
+  .trip:nth-child(n + 3):not(.trip-held),
+  .trip:nth-child(2):not(.trip-held):has(~ .trip-held) {
     display: none;
   }
 }
 
 @media (max-height: 620px) {
-  .trip:nth-child(n + 2) {
+  .trip:nth-child(n + 2):not(.trip-held),
+  .trips:has(.trip-held) .trip:not(.trip-held) {
     display: none;
   }
 }

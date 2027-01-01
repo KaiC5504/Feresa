@@ -393,6 +393,7 @@ impl Work {
             let cause = Cause {
                 kind: TripKind::Path,
                 name: "package.json".into(),
+                python: None,
                 in_project: true,
             };
             for chat in ["one", "two"] {

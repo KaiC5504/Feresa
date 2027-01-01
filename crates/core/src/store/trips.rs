@@ -23,8 +23,12 @@ pub struct Kept {
     pub id: TripId,
     pub kind: TripKind,
     pub name: String,
+    /// The Python that failed last, as in its `Cause`.
+    pub python: Option<String>,
     /// The one it is missing in.
     pub project: Option<Within>,
+    /// It was missing in a worktree, which can lack what the project's folder has.
+    pub in_worktree: bool,
     pub times: u32,
     pub chats: u32,
     pub since_ms: i64,
@@ -67,13 +71,21 @@ pub struct Known {
     pub counts: bool,
 }
 
-/// `reader` is the chat or the subagent in it that is told the answer.
+/// The chat, or the subagent in it, that the command failed in.
+pub struct Reader<'a> {
+    pub session: &'a SessionId,
+    pub name: &'a str,
+    /// Whether it is told the answer now.
+    pub hears: bool,
+    /// When the command was asked for, which for one in the background is long before its end.
+    pub asked_ms: i64,
+}
+
 pub fn known(
     db: &Connection,
     cause: &Cause,
     project: &ProjectId,
-    session: &SessionId,
-    reader: &str,
+    reader: &Reader,
     now_ms: i64,
 ) -> anyhow::Result<Known> {
     let project = if cause.in_project { &project.0 } else { "" };
@@ -81,7 +93,12 @@ pub fn known(
              f.fixed_ms > (SELECT created_ms FROM sessions WHERE id = ?4)
          FROM trips t LEFT JOIN trip_fixes f ON f.trip_id = t.id
          WHERE t.kind = ?1 AND t.name = ?2 AND t.project_id = ?3";
-    let given = params![sql_name(&cause.kind)?, cause.name, project, session.0];
+    let given = params![
+        sql_name(&cause.kind)?,
+        cause.name,
+        project,
+        reader.session.0
+    ];
     let found = row(db, sql, given, |row| {
         let by: Option<String> = row.get(2)?;
         let is_older: Option<bool> = row.get(3)?;
@@ -95,7 +112,7 @@ pub fn known(
         });
     };
     // It looks into the failure, and so has it again.
-    if by.as_deref() == Some(session.0.as_str()) {
+    if by.as_deref() == Some(reader.session.0.as_str()) {
         return Ok(Known::default());
     }
     if answer.is_none() {
@@ -105,13 +122,15 @@ pub fn known(
             counts: !is_older,
         });
     }
-    let sql = "INSERT OR IGNORE INTO trip_told (trip_id, reader, told_ms) VALUES (?1, ?2, ?3)";
-    exec(db, sql, params![id, reader, now_ms])?;
+    if reader.hears {
+        let sql = "INSERT OR IGNORE INTO trip_told (trip_id, reader, told_ms) VALUES (?1, ?2, ?3)";
+        exec(db, sql, params![id, reader.name, now_ms])?;
+    }
     let sql = "SELECT told_ms FROM trip_told WHERE trip_id = ?1 AND reader = ?2";
-    let told_ms: Option<i64> = row(db, sql, params![id, reader], |row| row.get(0))?;
+    let told_ms: Option<i64> = row(db, sql, params![id, reader.name], |row| row.get(0))?;
     Ok(Known {
         answer,
-        counts: told_ms.is_some_and(|told_ms| now_ms - told_ms > READ_AFTER_MS),
+        counts: told_ms.is_some_and(|told_ms| reader.asked_ms - told_ms > READ_AFTER_MS),
     })
 }
 
@@ -129,14 +148,25 @@ pub fn add(
     begin_anew(db, old)?;
     let project = if cause.in_project { &project.0 } else { "" };
     let id: i64 = db.query_row(
-        "INSERT INTO trips (kind, name, project_id, times, since_ms, last_ms)
-             VALUES (?1, ?2, ?3, 1, ?4, ?4)
+        "INSERT INTO trips (kind, name, project_id, times, since_ms, last_ms, python, in_worktree)
+             VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5, ?3 <> '' AND EXISTS (
+                 SELECT 1 FROM threads t JOIN sessions s ON s.id = t.session_id
+                 WHERE t.id = ?6 AND s.wt_branch IS NOT NULL))
          ON CONFLICT (kind, name, project_id) DO UPDATE SET
              times = times + 1,
              since_ms = CASE times WHEN 0 THEN excluded.since_ms ELSE since_ms END,
-             last_ms = excluded.last_ms
+             last_ms = excluded.last_ms,
+             python = excluded.python,
+             in_worktree = excluded.in_worktree OR (times > 0 AND in_worktree)
          RETURNING id",
-        params![sql_name(&cause.kind)?, cause.name, project, now_ms],
+        params![
+            sql_name(&cause.kind)?,
+            cause.name,
+            project,
+            now_ms,
+            cause.python,
+            thread.0
+        ],
         |row| row.get(0),
     )?;
     let sql = "INSERT OR IGNORE INTO trip_chats (trip_id, thread_id) VALUES (?1, ?2)";
@@ -158,7 +188,7 @@ fn begin_anew(db: &Connection, old: i64) -> anyhow::Result<()> {
 
 const LISTED: &str = "SELECT t.id, t.kind, t.name, p.name, p.path, t.times, t.chats, t.since_ms,
          p.id, t.tried, t.answer, s.id, f.done, t.is_open, f.trip_id IS NOT NULL,
-         f.fixed_ms IS NOT NULL
+         f.fixed_ms IS NOT NULL, t.python, t.in_worktree
      FROM (SELECT *, times > 0 AND last_ms >= ?2 AND (chats >= ?1 OR was_listed) AS is_open
            FROM (SELECT *, (SELECT count(*) FROM trip_chats WHERE trip_id = trips.id) AS chats
                  FROM trips)) t
@@ -184,6 +214,8 @@ fn read(row: &Row) -> rusqlite::Result<Kept> {
         id: TripId(row.get::<_, i64>(0)?.to_string()),
         kind: from_sql_name(1, &row.get::<_, String>(1)?)?,
         name: row.get(2)?,
+        python: row.get(16)?,
+        in_worktree: row.get(17)?,
         project: project
             .zip(folder)
             .zip(project_id)

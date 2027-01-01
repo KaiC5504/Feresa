@@ -446,7 +446,13 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (trip_id, reader)
     ) WITHOUT ROWID;
     ",
-    // 33: what the commands still at work print of others' texts, and the files that hold some
+    // 33: which Python a library is missing for, `NULL` being `python`, and whether a file was
+    // missing in a worktree, which has less than the project's folder
+    "
+    ALTER TABLE trips ADD COLUMN python TEXT;
+    ALTER TABLE trips ADD COLUMN in_worktree INTEGER NOT NULL DEFAULT 0;
+    ",
+    // 34: what the commands still at work print of others' texts, and the files that hold some
     "
     CREATE TABLE outside_printing (
         session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
