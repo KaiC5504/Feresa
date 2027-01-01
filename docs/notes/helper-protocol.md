@@ -62,7 +62,7 @@ before, so an ordinary update never waits for the helper.
 | 9 | Replay | child | `{"from_seq"}`: send what is kept from that seq, then go live |
 | 10 | Consumed | child | `{"seq"}`: flow control |
 | 11 | Saved | child | `{"seq"}`: records up to it are in the core's files and their effects in its database; forget them |
-| 12 | Detach | 0 | `{}`: leaving on purpose, keep every child |
+| 12 | Detach | 0 | `{}`: leaving on purpose, keep every child. It counts also when the core closes the pipe right after it |
 | 13 | Shutdown | 0 | `{}`: end every child, wait up to 5 s per tree, exit |
 | 18 | HandOver | 0 | `{}`, since 2: pass every child to the helper in the core's install folder |
 | 19 | TakeMainName | 0 | `{}`, since 2: the helper with the main name is gone, so take it |
