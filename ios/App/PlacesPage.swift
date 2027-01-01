@@ -120,6 +120,8 @@ struct PlaceTitle: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.init(top: 12, leading: 22, bottom: 8, trailing: 22))
+        // It stays put above the list, which a larger one leaves too little room.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }
 
