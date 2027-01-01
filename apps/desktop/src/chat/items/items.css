@@ -280,7 +280,7 @@ div.fold-line {
   gap: 8px;
   margin-bottom: 6px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: calc(var(--fs) - 1px);
   font-weight: 600;
 }
 

@@ -14,3 +14,13 @@ export function createPixelRatio() {
   onCleanup(() => query?.removeEventListener("change", watch));
   return ratio;
 }
+
+let zoom = 1;
+
+/** Told by whoever zooms the window. */
+export function zoomedTo(factor: number) {
+  zoom = factor;
+}
+
+/** Device pixels per CSS pixel without the window's own zoom: what the screen has, and a web page at 100 %. */
+export const screenRatio = () => window.devicePixelRatio / zoom;

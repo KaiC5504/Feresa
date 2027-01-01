@@ -180,6 +180,11 @@ Each instruction goes to the one place that fits it, so a new one never crowds o
 - **Shape**: the sidebar sits on the frame with no divider; the content is a rounded island (14 px, hairline) inset 8 px. Sidebar rows 38 px, 10 px corners; section headers 11.5 px, weight 650, uppercase, 0.08em, with a count pill; tabs 34 px pills; buttons and chips pills of 34 and 30 px; cards 16 px corners, hairline, soft shadow; the composer 20 px corners, white 10 % edge, deep shadow, with the chat fading out over 24 px above it.
 - **The chat column** is up to 1000 px wide (the owner's pick), centred in the room the right panel leaves; the panel gives way before the chat gets narrower than 320 px.
 - **Type**: Geist 14 px and Geist Mono 12.5 px ("I prefer Geist for both"), as hinted static copies made by `tools/fit-fonts.py`. Fraunces 600 for page titles. The Latin cuts of Geist and Fraunces load before the first paint (waiting at most 300 ms), so a title does not swap its font when it first shows. No `backdrop-filter` anywhere: one turns ClearType off for the whole window (`src/styles/sharpText.test.ts` keeps it out).
+- **Appearance** (#6), a page like Devices, opened by the button beside it: the owner's pick from three live samples, over a dialog and a panel beside the chat. Fonts are tiles, sizes go in steps of half a pixel, and a chat, code and a terminal beside them show each choice at once (`appearance/AppearancePage.tsx`, `state/appearance.ts`).
+  - **Fonts**: Geist, Inter, IBM Plex Sans, Mona Sans, DM Sans and Segoe UI for text; Geist Mono, JetBrains Mono, Cascadia Code, Commit Mono, IBM Plex Mono and Monaspace Neon for code and, by itself, the terminal. San Francisco may be used only on Apple devices. `tools/fit-fonts.py` makes them all, except that IBM Plex, Mona Sans, Cascadia Code and Monaspace Neon stay as they come: their licences reserve the name for the unchanged font. What a font lacks, such as Cyrillic, is drawn in Geist. Titles stay in Fraunces.
+  - **Sizes**: the chat's (12 to 20 px) changes what is read and written in a chat, not its menus, the sidebar or the panel; the chat's font is the whole window's. Code (10 to 20 px) is code everywhere, the file editor and the changes included.
+  - **Zoom**, 67 to 200 %: `Ctrl` with plus, minus and 0 zoom the whole window, in a terminal too. With a web page in front they zoom that page, whose own zoom the window's leaves alone.
+  - Each device keeps its own choices.
 - **Icons**: outline, a fixed 16 px box so they land on device pixels at 150 %. The Claude mark is the real logo from Simple Icons, `#D97757`, 14 px.
 - **Scrollbars**: "not nice, the scroll up and down", so a thin pill with no track or arrows, 4 px in a 10 px strip, shown when the pointer is over it; the strip stays reserved so nothing shifts.
 - **Hover hints**: Feresa's own small dark box with the grey border, after half a second, showing a button's shortcut (`aria-keyshortcuts`) beside its name in grey.
@@ -492,7 +497,7 @@ The owner: no alt-tabbing between a game and the agents, and "Not only games": a
 
 ## 17. Still open
 
-Open work is tracked as GitHub issues (`gh issue list`), not here. Still to be sampled: the look of the settings screen and the game tab's chrome.
+Open work is tracked as GitHub issues (`gh issue list`), not here. Still to be sampled: the game tab's chrome.
 
 ## 18. The file and folder picker
 
