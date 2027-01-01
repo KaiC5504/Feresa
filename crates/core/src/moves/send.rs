@@ -16,7 +16,9 @@ use super::plan::{Kept, Leaving, Outgoing};
 use super::recover::meet;
 use super::undo::blocking;
 use super::wire::{Announced, Answer, Ask, Found, Note, Part, Prepare, Reply};
-use super::{Stopped, broke, conversations, delete_folder, ignored, records, stopped, work};
+use super::{
+    Stopped, broke, conversations, delete_folder, ignored, records, stopped, videos, work,
+};
 use crate::Core;
 use crate::git;
 use crate::router::{bad_request, conflict, internal, not_found, refuse};
@@ -484,7 +486,11 @@ async fn pack(
         let ids: Vec<_> = chats.collect();
         conversations::pack(&projects_dir, &ids, &into)?;
         records::pack(&records, &data_dir, &into)?;
-        let parts = PARTS
+        let mut names = PARTS.to_vec();
+        if videos::pack(&records, &data_dir, &into)? {
+            names.extend(videos::PARTS);
+        }
+        let parts = names
             .iter()
             .map(|name| Part::of(move_id.clone(), name, &into.join(name)))
             .collect::<std::io::Result<Vec<_>>>()?;

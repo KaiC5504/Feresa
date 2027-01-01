@@ -121,6 +121,41 @@ final class HomeCheck: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working'")).firstMatch.exists)
     }
 
+    /// The real card and island, which only iOS draws, as pictures to look at.
+    @MainActor
+    func testTheCardIsOnTheLockScreenAndInTheIsland() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        @MainActor func shoot(_ name: String) throws {
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: name + ".png"))
+        }
+        for screen in ["cardworking", "card"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-Screen", screen]
+            app.launch()
+            XCTAssert(app.buttons["Home"].firstMatch.waitForExistence(timeout: 20), "Home did not show")
+            sleep(2)
+            XCUIDevice.shared.press(.home)
+            sleep(3)
+            try shoot("\(screen)-island")
+            system.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.033)).press(forDuration: 1.2)
+            sleep(2)
+            try shoot("\(screen)-open")
+            XCUIDevice.shared.press(.home)
+            sleep(2)
+            XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+            sleep(2)
+            XCUIDevice.shared.press(.home)
+            sleep(3)
+            try shoot("\(screen)-lock")
+            let words = screen == "card" ? "Allow once" : "Faster search"
+            let there = system.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+            XCTAssert(there.waitForExistence(timeout: 5), "\(screen): the lock screen has no card that says \(words)")
+            XCUIDevice.shared.press(.home)
+            sleep(2)
+        }
+    }
+
     @MainActor
     func testWhatWaitsComesUpOnce() throws {
         let app = XCUIApplication()

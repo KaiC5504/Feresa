@@ -143,7 +143,7 @@ describe("the Devices page", () => {
           page.evaluate((next) => (window as unknown as Win).feresaFake.emit("devices.changed", next), devices);
         const quiet = { ...MANY, devices: MANY.devices.map(({ update: _, files: __, ...device }) => device) };
         await tell(quiet);
-        await page.locator(".device-tile").nth(5).waitFor();
+        await page.locator(".device-tile").nth(6).waitFor();
         const before = await measured(page);
         await tell(MANY);
         await page.locator(".device-progress i").first().waitFor();
@@ -151,7 +151,7 @@ describe("the Devices page", () => {
         await shot("busy");
         expect(before.over).toEqual([]);
         expect(busy.over).toEqual([]);
-        expect(busy.tiles).toHaveLength(6);
+        expect(busy.tiles).toHaveLength(7);
         expect(busy.tiles).toEqual(before.tiles);
         expect(busy.drawings).toBeGreaterThan(60);
 

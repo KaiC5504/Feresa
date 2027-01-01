@@ -36,7 +36,11 @@ fn paths(given: &Input) -> Vec<PathBuf> {
 
 fn with(files: Vec<NewFile>) -> Option<NewVideos> {
     let send_id = SEND.into();
-    Some(NewVideos { send_id, files })
+    Some(NewVideos {
+        send_id,
+        again: Vec::new(),
+        files,
+    })
 }
 
 async fn delete(lab: &mut Lab, session_id: SessionId) {
@@ -219,8 +223,14 @@ async fn videos_in_place_outlast_the_core_and_stay_once_their_message_is_in() {
         pictures: Vec::new(),
         videos: vec![name.into()],
     };
-    for name in ["b.mov", "../0193a7f0-aaaa-7bbb-8ccc-0123456789ab/a.mov"] {
-        assert_eq!(link.fails(send(name)).await, Failure::Other, "{name}");
+    for name in [
+        "b.mov".to_owned(),
+        format!("../{SEND}/a.mov"),
+        format!("{id}/{SEND}/b.mov"),
+        format!("{id}/{SEND}/../{SEND}/a.mov"),
+        format!("{id}/../{SEND}/a.mov"),
+    ] {
+        assert_eq!(link.fails(send(&name)).await, Failure::Other, "{name}");
     }
     assert_eq!(link.ask(send("a.mov")).await, Reply::Sent {});
     let there = paths(&lab.agent().await.answer().await);

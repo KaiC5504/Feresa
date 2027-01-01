@@ -11,6 +11,9 @@ pub struct HomeSession {
     pub thread_id: String,
     pub title: String,
     pub project: String,
+    /// The project's own icon, for `ProjectIcon`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub group: Group,
     pub mark: Mark,
     /// What it does now ("Editing queue.rs"), or how it ended.

@@ -126,6 +126,8 @@ pub struct NewPicture {
 pub struct NewVideos {
     /// The message's, a UUID the app makes, so that it can keep something of them by it.
     pub send_id: String,
+    /// Those on the PC already, by what `SentVideos` calls them. They come before the files.
+    pub again: Vec<String>,
     pub files: Vec<NewFile>,
 }
 
@@ -172,6 +174,8 @@ pub struct SessionPicks {
 pub struct TakenBack {
     pub text: String,
     pub pictures: Vec<NewPicture>,
+    /// As in `NewVideos`.
+    pub again: Vec<String>,
     /// Now the app's own, in the system's folder for temporary files.
     pub videos: Vec<NewFile>,
     /// Of one that was to start a session.

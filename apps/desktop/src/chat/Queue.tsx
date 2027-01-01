@@ -14,8 +14,14 @@ const SHOWN = 3;
 const FOLDED = 2;
 
 const problemOf = (store: ThreadStore, id: string) => store.local<string | undefined>(id, "queueProblem", undefined);
+/** Send now was pressed and the core does not show it as given yet. */
+const askedOf = (store: ThreadStore, id: string) => store.local(id, "queueAsked", false);
+const hasIt = (store: ThreadStore, id: string) => {
+  const { body } = store.item(id)();
+  return body.type === "user_message" && body.given === true;
+};
 /** Claude has it and reads it after its next step, so nothing about it can change any more. */
-const givenOf = (store: ThreadStore, id: string) => store.local(id, "queueGiven", false);
+const isGiven = (store: ThreadStore, id: string) => hasIt(store, id) || askedOf(store, id)[0]();
 
 function attempt(store: ThreadStore, id: string, asked: Promise<void>) {
   const [, setProblem] = problemOf(store, id);
@@ -26,17 +32,17 @@ function attempt(store: ThreadStore, id: string, asked: Promise<void>) {
 }
 
 /** The first message still to be handed over, which the shortcut sends. */
-export const firstToSend = (store: ThreadStore) => store.queued().find((id) => !givenOf(store, id)[0]());
+export const firstToSend = (store: ThreadStore) => store.queued().find((id) => !isGiven(store, id));
 
 export function sendQueuedNow(store: ThreadStore, id: string) {
-  const [given, setGiven] = givenOf(store, id);
-  if (given()) return;
-  setGiven(true);
+  const [, setAsked] = askedOf(store, id);
+  if (isGiven(store, id)) return;
+  setAsked(true);
   void attempt(
     store,
     id,
     store.sendNow(id).catch((error: unknown) => {
-      setGiven(false);
+      setAsked(false);
       throw error;
     }),
   );
@@ -67,10 +73,11 @@ export function Queue(props: {
     }),
   );
 
-  // An agent that ended before it read them leaves them waiting like the others.
+  // From here on the core says whether Claude still has them; one of an older Feresa does not, so
+  // the end of the agent counts too.
   createEffect(() => {
-    if (["idle", "failed", "starting", "resuming"].includes(store.status()))
-      for (const id of store.queued()) givenOf(store, id)[1](false);
+    const ended = ["idle", "failed", "starting", "resuming"].includes(store.status());
+    for (const id of store.queued()) if (ended || hasIt(store, id)) askedOf(store, id)[1](false);
   });
 
   let root!: HTMLDivElement;
@@ -143,7 +150,7 @@ export function Queue(props: {
     <div class="queue in-stack" ref={root}>
       <For each={shown()}>
         {(id, i) => {
-          const [given] = givenOf(store, id);
+          const given = () => isGiven(store, id);
           const [problem] = problemOf(store, id);
           const editing = () => edit()?.itemId === id;
           const tool = (label: string, icon: ChatIconName, onClick: () => void, disabled = false, move = false) => (

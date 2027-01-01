@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use super::chat::place_of;
+use super::icons;
 use super::pulls::{self, Checks};
 use super::rows;
 use super::{Client, GATHER, Heard};
@@ -70,6 +71,8 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
         .await?;
     let mut checks = core.phones.pulls.checks();
     model.checks.clone_from(&checks.borrow_and_update());
+    let mut icons = core.phones.icons.known();
+    model.icons.clone_from(&icons.borrow_and_update());
     let mut asked = FuturesUnordered::<BoxFuture<Answer>>::new();
     let mut again = FuturesUnordered::<BoxFuture<(ThreadId, u64)>>::new();
     let mut watches = 0;
@@ -104,6 +107,9 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
                 if model.is_new_pull(&heard) {
                     core.phones.pulls.look_again();
                 }
+                if model.is_new_project(&heard) {
+                    core.phones.icons.look_again();
+                }
                 let Some(changed) = model.hear(heard) else { continue };
                 for id in changed {
                     let at_work = model.threads.get(&id).is_some_and(|thread| model.works(thread));
@@ -118,6 +124,7 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
                 }
             }
             Ok(()) = checks.changed() => model.checks.clone_from(&checks.borrow_and_update()),
+            Ok(()) = icons.changed() => model.icons.clone_from(&icons.borrow_and_update()),
             Some((id, watch, snapshot)) = asked.next(), if !asked.is_empty() => {
                 let watched = model.watched.get_mut(&id).filter(|watched| watched.watch == watch);
                 match (watched, snapshot) {
@@ -168,6 +175,7 @@ struct Model {
     /// How chats that stopped ended, as far as it is known.
     endings: HashMap<ThreadId, String>,
     checks: Checks,
+    icons: icons::Known,
 }
 
 /// What a chat at work asks and does, from its own events.
@@ -263,6 +271,7 @@ impl Model {
             watched: HashMap::new(),
             endings,
             checks: Checks::new(),
+            icons: icons::Known::new(),
         })
     }
 
@@ -286,6 +295,10 @@ impl Model {
         let number = |session: &Session| session.pull.as_ref().map(|pull| pull.number);
         let known = self.sessions.get(&session.id).and_then(number);
         number(session).is_some_and(|number| known != Some(number))
+    }
+
+    fn is_new_project(&self, heard: &Heard) -> bool {
+        matches!(heard, Heard::Project(project) if !self.projects.contains_key(&project.id))
     }
 
     /// `None` when nothing on Home can have changed; else the chats that may have begun or
@@ -401,6 +414,7 @@ impl Model {
             project: project
                 .map(|project| project.name.clone())
                 .unwrap_or_default(),
+            icon: self.icons.get(&session.project_id).cloned(),
             at_ms: session.updated_ms,
             branch: session.branch.clone(),
             issues: issues(session),

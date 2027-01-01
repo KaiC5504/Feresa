@@ -62,7 +62,9 @@ private extension About {
 private enum LacksAgent { case starting, atRest }
 
 private extension Row {
-    var isQueued: Bool { if case .you(_, _, _, _, true, _) = body { true } else { false } }
+    var isQueued: Bool { if case .you(_, _, _, _, true, _, _) = body { true } else { false } }
+    /// Its device says that the agent has it, which one with an older Feresa never does.
+    var isGiven: Bool { if case .you(_, _, _, _, _, true, _) = body { true } else { false } }
 }
 
 extension Model {
@@ -70,8 +72,9 @@ extension Model {
     func videos(of written: Written) -> NewVideos? {
         guard !written.videos.isEmpty else { return nil }
         let id = UUID().uuidString.lowercased()
-        Stills.keep(written.videos, for: id)
-        return NewVideos(sendId: id, files: written.videos.map(\.file))
+        // In the order the message has them.
+        Stills.keep(written.videos.filter { $0.again != nil } + written.videos.filter { $0.file != nil }, for: id)
+        return NewVideos(sendId: id, again: written.videos.compactMap(\.again), files: written.videos.compactMap(\.file))
     }
 
     /// Out of the box and into the chat at once; the library brings it to the PC, once, however long that takes.
@@ -143,11 +146,12 @@ extension Model {
     /// written there by now.
     func takeBack(_ message: WaitingMessage, in thread: String) {
         guard let back = phone?.takeBack(sendId: message.sendId) else { return readWaiting(thread) }
-        guard !back.videos.isEmpty else { return putBack(back, of: message, videos: [], in: thread) }
+        let again = back.again.enumerated().map { Video(again: $1, still: Stills.of(message.sendId, $0).still) }
+        guard !back.videos.isEmpty else { return putBack(back, of: message, videos: again, in: thread) }
         Task {
-            var videos: [Video] = []
+            var videos = again
             for (at, file) in back.videos.enumerated() {
-                videos.append(await Video(file, still: Stills.of(message.sendId, at).still))
+                videos.append(await Video(file, still: Stills.of(message.sendId, again.count + at).still))
             }
             putBack(back, of: message, videos: videos, in: thread)
         }
@@ -227,7 +231,7 @@ extension Model {
         if let lacks = page.about?.lacksAgent, lacks != before?.about?.lacksAgent {
             return sentNow[page.threadId] = nil
         }
-        let still = sent.filter { id in page.rows.contains { $0.id == id && $0.isQueued } }
+        let still = sent.filter { id in page.rows.contains { $0.id == id && $0.isQueued && !$0.isGiven } }
         if still != sent { sentNow[page.threadId] = still }
     }
 

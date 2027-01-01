@@ -146,6 +146,7 @@ export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
     coreEndpoint: () => bridge.invoke("core_endpoint"),
     broughtByUpdate: () => command("update_brought"),
     openExternal: (url) => bridge.invoke("open_external", { url }),
+    zoom: (factor) => bridge.invoke("window_zoom", { factor }),
     hidesPointerWhileTyping: () => bridge.invoke("hides_pointer_while_typing"),
     notify: (n) => bridge.invoke("notify", { n }),
     exit: () => bridge.invoke("exit_app"),

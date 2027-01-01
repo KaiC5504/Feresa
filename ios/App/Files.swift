@@ -187,7 +187,14 @@ struct Gathering: Identifiable {
         let time = MoreTime()
         defer { time.end() }
         guard let taken = try? await item.loadTransferable(type: Original.self)?.item else { return nil }
-        return await Video(NewFile(path: outgoing.appending(path: taken.file).path, name: taken.name, modifiedMs: taken.modifiedMs))
+        let file = outgoing.appending(path: taken.file)
+        do {
+            try await FilmedPlace.remove(from: file, named: taken.name)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        return await Video(NewFile(path: file.path, name: taken.name, modifiedMs: taken.modifiedMs))
     }
 
     func send(_ photos: [PhotosPickerItem], to device: String) {

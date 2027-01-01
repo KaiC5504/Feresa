@@ -307,6 +307,7 @@ fn session(
         thread_id: format!("demo-{id}-chat"),
         title: title.into(),
         project: project.into(),
+        icon: (project == "Lighthouse").then(|| "de30".into()),
         group,
         mark: match group {
             Group::NeedsYou => Mark::NeedsYou,
@@ -719,6 +720,7 @@ fn rewind() -> RewindCheck {
     RewindCheck {
         messages: 2,
         text: "Why is the first start so slow?".into(),
+        videos: None,
         files: vec![
             file("uploads/queue.rs", false, false),
             file("uploads/store.rs", false, true),
@@ -1077,6 +1079,7 @@ fn you(id: &str, at_ms: i64, text: &str, worked: Worked) -> Row {
         picture_ids: Vec::new(),
         files: Vec::new(),
         queued: false,
+        given: false,
         worked: Some(worked),
     };
     row(id, at_ms, text, body)
@@ -1205,6 +1208,7 @@ fn before_the_ask(now: i64) -> Vec<Row> {
                 picture_ids: vec!["demo-picture".into()],
                 files: vec!["uploads/queue.rs".into()],
                 queued: false,
+                given: false,
                 worked: Some(under_way(now - 6 * MINUTE)),
             },
         ),

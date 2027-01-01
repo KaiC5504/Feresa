@@ -1428,7 +1428,7 @@
   margin-bottom: 6px;
   resize: vertical;
   color: var(--text-2);
-  font: 13px / 1.6 var(--font-code);
+  font: calc(var(--fs-code) + 0.5px) / 1.6 var(--font-code);
 }
 
 .gh-preview {
@@ -1849,7 +1849,7 @@
   padding: 6px 8px;
   border-radius: 8px;
   color: var(--text-2);
-  font: 12.5px var(--font-code);
+  font: var(--fs-code) var(--font-code);
   text-align: left;
 }
 
