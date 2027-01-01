@@ -516,6 +516,11 @@ pub fn runs_here(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
     Ok(place(db, id)?.is_some_and(|(place, _)| place.is_here()))
 }
 
+/// The session runs here, and the owner is not done with it.
+pub fn is_wanted(session: &Session) -> bool {
+    session.place.is_here() && !session.archived && !session.safe_to_remove
+}
+
 /// Changes the fields that are `Some`. `None` when there is no such session.
 pub fn update(
     db: &Connection,

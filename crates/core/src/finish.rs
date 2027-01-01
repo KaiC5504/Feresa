@@ -496,7 +496,7 @@ fn told(path: &Path, kind: Kind, why: &Why) -> Vec<String> {
         )],
         Why::Unsaved(check) => unsaved(check),
         Why::InUse => vec![format!("{path} is locked, or a program still works in it.")],
-        Why::Unreadable => vec![format!("Git cannot tell what {path} holds.")],
+        Why::Unreadable(err) => vec![format!("Git cannot tell what {path} holds: {err}")],
         Why::Around | Why::Shared | Why::NotOurs => Vec::new(),
     }
 }

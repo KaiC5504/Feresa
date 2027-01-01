@@ -172,6 +172,14 @@ impl Agent {
         .await
     }
 
+    /// Its tool that starts a subagent in the background has answered.
+    pub async fn launched_agent(&mut self, agent: &str) {
+        let output = json!({ "isAsync": true, "status": "async_launched", "agentId": agent });
+        let after = HookPoint::AfterTool;
+        self.ask_for("Agent", None, after, agent, json!({}), output)
+            .await;
+    }
+
     /// Asks for a page as Claude Code's own `WebFetch` does.
     pub async fn fetches(&mut self, url: &str) -> HookAnswer {
         self.calls += 1;

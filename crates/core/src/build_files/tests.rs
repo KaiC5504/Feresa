@@ -353,3 +353,129 @@ async fn a_sessions_worktree_loses_its_build_files_and_nothing_else() {
     assert!(worktree.join("target").exists(), "cleared twice in a day");
     running.stop(Stop::Quit).await;
 }
+
+/// A project with a build in each of these folders under `target`, known to a core.
+async fn with_builds(dir: &Path, builds: &[&str]) -> (crate::RunningCore, PathBuf) {
+    let repo = dir.join("app");
+    write_app(&repo, 1);
+    let manifest = repo.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let keep = "[workspace.metadata.feresa]\nkeep-builds = [\"Next\"]\n";
+    write(manifest, &format!("{text}{keep}"));
+    write(repo.join(".gitignore"), "/target\n");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    let target = repo.join("target");
+    write(
+        target.join(TAG),
+        &format!("# This file is a {TAGGED_BY_CARGO}.\n"),
+    );
+    for build in builds {
+        write(target.join(build).join(LOCKS[0]), "");
+        write(target.join(build).join("deps").join("app.rlib"), "built");
+    }
+    let config = CoreConfig::new(dir.join("data"), true);
+    let running = crate::start(config, base_router()).await.unwrap();
+    let project = NewProject {
+        name: "app".into(),
+        path: repo.to_string_lossy().into_owned(),
+        path_key: path_key(&repo),
+        is_git: true,
+        github: None,
+    };
+    let inserted = running.core.store.call(|db| projects::insert(db, project));
+    inserted.await.unwrap().unwrap();
+    (running, target)
+}
+
+fn names(target: &Path) -> Vec<String> {
+    let mut names: Vec<String> = folders(target)
+        .iter()
+        .filter(|folder| !worktrees::is_set_aside(folder))
+        .map(|folder| folder.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_projects_old_builds_go_and_what_is_used_or_kept_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let all = ["debug", "next/release", "side/x86_64-pc-windows-msvc/debug"];
+    let (running, target) = with_builds(dir.path(), &all).await;
+    write(target.join("notes").join("mine.txt"), "no build");
+    let made = std::time::SystemTime::now();
+    let clear = async |since| crate::unused::clear(&running.core, since).await.unwrap();
+    clear(made - Duration::from_secs(3600)).await;
+    assert_eq!(names(&target), ["debug", "next", "notes", "side"]);
+
+    // Deep in the folder, whose own time stays as it was.
+    let used = target.join("debug").join("deps").join("app.rlib");
+    let file = File::options().write(true).open(&used).unwrap();
+    file.set_modified(made + Duration::from_secs(60)).unwrap();
+    drop(file);
+    let since = made + Duration::from_secs(30);
+    clear(since).await;
+    assert_eq!(names(&target), ["debug", "next", "notes"]);
+    clear(made + Duration::from_secs(90)).await;
+    assert_eq!(names(&target), ["next", "notes"]);
+    until_blocking("the files are deleted", || {
+        worktrees::set_aside_in(&target).is_empty()
+    });
+    assert!(target.join("next/release/deps/app.rlib").exists());
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_projects_old_build_stays_while_something_uses_it_or_others_work_is_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (running, target) = with_builds(dir.path(), &["debug", "release", "side/debug"]).await;
+    let repo = target.parent().unwrap().to_path_buf();
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    let clear = async || crate::unused::clear(&running.core, later).await.unwrap();
+    let debug = target.join("debug");
+
+    git(&repo, &["add", "-f", "target/release/deps/app.rlib"]);
+    clear().await;
+    assert_eq!(names(&target), ["debug", "release", "side"]);
+    git(
+        &repo,
+        &["rm", "-q", "--cached", "target/release/deps/app.rlib"],
+    );
+
+    let building = lock(std::slice::from_ref(&debug)).unwrap().unwrap();
+    write(
+        target.join("side").join("compare").join(".git"),
+        "gitdir: x",
+    );
+    clear().await;
+    assert_eq!(names(&target), ["debug", "side"]);
+    drop(building);
+    clear().await;
+    assert_eq!(names(&target), ["side"]);
+
+    // What to keep cannot be told.
+    fs::remove_dir_all(target.join("side").join("compare")).unwrap();
+    let manifest = repo.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    write(manifest.clone(), &format!("{text}keep-builds = 1\n"));
+    clear().await;
+    assert_eq!(names(&target), ["side"]);
+    write(manifest, &text);
+    clear().await;
+    assert_eq!(names(&target), [] as [&str; 0]);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_was_set_aside_when_the_core_ended_is_deleted_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let (running, target) = with_builds(dir.path(), &["debug"]).await;
+    fs::rename(target.join("debug"), target.join(".deleting-debug")).unwrap();
+    let long_ago = std::time::SystemTime::UNIX_EPOCH;
+    crate::unused::clear(&running.core, long_ago).await.unwrap();
+    until_blocking("the files are deleted", || {
+        worktrees::set_aside_in(&target).is_empty()
+    });
+    running.stop(Stop::Quit).await;
+}

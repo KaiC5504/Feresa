@@ -1881,6 +1881,32 @@ async fn a_background_command_keeps_its_agent_until_it_has_ended() {
 }
 
 #[tokio::test]
+async fn an_archived_sessions_background_command_ends_with_its_agent_and_wakes_nobody() {
+    let mut h =
+        Harness::with(|config| config.policy.idle_timeout = Duration::from_millis(50)).await;
+    let mut a = h.client().await;
+    let mut agent = waits_for_a_command(&mut h, &mut a).await;
+    feresa_testing::pause(
+        Duration::from_millis(400),
+        "the agent may not be let go in this time",
+    )
+    .await;
+    assert!(agent.alive(), "let go before the session was archived");
+    a.call::<SessionUpdate>(SessionUpdateParams {
+        session_id: h.thread.session_id.clone(),
+        title: None,
+        pinned: None,
+        archived: Some(true),
+    })
+    .await
+    .unwrap();
+    agent.dropped().await;
+    a.sync().await;
+    h.no_new_agent();
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn a_chat_is_told_at_once_of_a_command_that_ended_with_its_agent() {
     let mut h = harness().await;
     let mut a = h.client().await;

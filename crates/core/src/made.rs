@@ -2,6 +2,7 @@
 //! temporary files, and the folder of a chat without a project. A folder counts only when it is certain that the session made it, as
 //! these are what goes with the session.
 
+pub(crate) mod agents;
 pub(crate) mod asked;
 mod remove;
 
@@ -83,6 +84,7 @@ pub async fn of(core: &Core, id: &SessionId) -> anyhow::Result<Vec<OwnFolder>> {
 }
 
 pub(crate) async fn present(core: &Core, id: &SessionId) -> anyhow::Result<Vec<store::Row>> {
+    core.commands.look_again(core, id).await;
     let own = id.clone();
     let mut rows = core.store.call(move |db| store::of(db, &own)).await?;
     rows.retain(|row| match row.kind {
@@ -162,6 +164,9 @@ struct Running {
     session: SessionId,
     chat: ThreadId,
     call: String,
+    workdir: PathBuf,
+    /// The call has been answered while its command goes on.
+    in_background: bool,
     adds: Vec<Added>,
     /// The worktrees that are not this command's.
     others: HashSet<String>,
@@ -223,6 +228,8 @@ impl Commands {
             session: session.clone(),
             chat: chat.clone(),
             call,
+            workdir: workdir.into(),
+            in_background: false,
             adds,
             others: listed.into_iter().map(|worktree| worktree.key).collect(),
         });
@@ -234,15 +241,14 @@ impl Commands {
         if !self.running().iter().any(is_it) {
             return;
         }
-        if ask.input["run_in_background"] == true {
-            // It may add its worktree any time from now, so it still stands in others' way.
-            return;
-        }
+        // The owner, or the time it took, can have put it there too.
+        let goes_on =
+            ask.input["run_in_background"] == true || ask.output["backgroundTaskId"].is_string();
         let listed = list(Path::new(workdir)).await;
         let (session, added) = {
             let mut running = self.running();
             let at = running.iter().position(is_it);
-            let Some(ended) = at.map(|at| running.swap_remove(at)) else {
+            let Some(mut ended) = at.map(|at| running.swap_remove(at)) else {
                 return;
             };
             let mut new = listed.unwrap_or_default();
@@ -268,39 +274,56 @@ impl Commands {
                     is_its && ask.point == HookPoint::AfterTool && !said_fatal(&ask.output)
                 }));
             }
-            added.retain(|worktree| {
-                let shared = running.iter().any(|other| {
-                    other.session != ended.session
-                        && !other.others.contains(&worktree.key)
-                        && worktree.named_by(&other.adds)
-                });
-                if shared {
-                    tracing::info!(path = %worktree.path.display(), "two sessions may have added this worktree");
-                }
-                // Nobody else can have added it, or it is not to be told who did.
-                for other in running.iter_mut() {
-                    other.others.insert(worktree.key.clone());
-                }
-                !shared
-            });
-            (ended.session, added)
-        };
-        for Listed { path, entry, .. } in added {
-            let (id, folder) = (session.clone(), path.clone());
-            let recorded = core
-                .store
-                .call(move |db| {
-                    std::fs::write(entry.join(MARK), &id.0)?;
-                    store::add_worktree(db, &id, &folder)
-                })
-                .await;
-            match recorded {
-                Ok(true) => {
-                    tracing::info!(session = %session.0, path = %path.display(), "the session added a worktree")
-                }
-                Ok(false) => {}
-                Err(err) => tracing::error!("recording {} failed: {err:#}", path.display()),
+            let keys: Vec<String> = added.iter().map(|one| one.key.clone()).collect();
+            keep_unshared(&mut added, &ended.session, &mut running);
+            let session = ended.session.clone();
+            if goes_on {
+                ended.others.extend(keys);
+                ended.in_background = true;
+                running.push(ended);
             }
+            (session, added)
+        };
+        for worktree in added {
+            record(core, &session, worktree).await;
+        }
+    }
+
+    /// Records the worktrees that the session's commands in the background have added by now.
+    pub async fn look_again(&self, core: &Core, session: &SessionId) {
+        let is_it = |one: &Running| one.in_background && one.session == *session;
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for one in self.running().iter().filter(|one| is_it(one)) {
+            if !folders.contains(&one.workdir) {
+                folders.push(one.workdir.clone());
+            }
+        }
+        for folder in folders {
+            let Some(mut added) = list(&folder).await else {
+                continue;
+            };
+            {
+                let mut running = self.running();
+                added.retain(|worktree| {
+                    let mut its = running.iter().filter(|one| is_it(one));
+                    its.any(|one| {
+                        !one.others.contains(&worktree.key) && worktree.named_by(&one.adds)
+                    })
+                });
+                keep_unshared(&mut added, session, &mut running);
+            }
+            for worktree in added {
+                record(core, session, worktree).await;
+            }
+        }
+    }
+
+    /// A command in the background has ended, so that a worktree added later is not its.
+    pub async fn ended(&self, core: &Core, session: &SessionId, chat: &ThreadId, call: &str) {
+        let is_it = |one: &Running| one.in_background && one.chat == *chat && one.call == call;
+        if self.running().iter().any(is_it) {
+            self.look_again(core, session).await;
+            self.running().retain(|one| !is_it(one));
         }
     }
 
@@ -312,6 +335,43 @@ impl Commands {
     fn running(&self) -> MutexGuard<'_, Vec<Running>> {
         lock(&self.0)
     }
+}
+
+async fn record(core: &Core, session: &SessionId, Listed { path, entry, .. }: Listed) {
+    let (id, folder) = (session.clone(), path.clone());
+    let recorded = core
+        .store
+        .call(move |db| {
+            std::fs::write(entry.join(MARK), &id.0)?;
+            store::add_worktree(db, &id, &folder)
+        })
+        .await;
+    match recorded {
+        Ok(true) => {
+            tracing::info!(session = %session.0, path = %path.display(), "the session added a worktree")
+        }
+        Ok(false) => {}
+        Err(err) => tracing::error!("recording {} failed: {err:#}", path.display()),
+    }
+}
+
+/// Leaves out the worktrees that a command of another session may have added as well.
+fn keep_unshared(added: &mut Vec<Listed>, session: &SessionId, running: &mut [Running]) {
+    added.retain(|worktree| {
+        let shared = running.iter().any(|other| {
+            other.session != *session
+                && !other.others.contains(&worktree.key)
+                && worktree.named_by(&other.adds)
+        });
+        if shared {
+            tracing::info!(path = %worktree.path.display(), "two sessions may have added this worktree");
+        }
+        // Nobody else can have added it, or it is not to be told who did.
+        for other in running.iter_mut() {
+            other.others.insert(worktree.key.clone());
+        }
+        !shared
+    });
 }
 
 /// The worktree of a command that does not tell its name: the only new one that no other session's
