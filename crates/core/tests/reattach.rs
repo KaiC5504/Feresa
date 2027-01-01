@@ -835,11 +835,14 @@ async fn a_crash_after_the_last_save_replays_the_rest_live_once() {
     let crashable = lab.start_crashable().await;
     let mut a = Client::connect(&crashable.running).await;
     let mut chat = a.open(&lab.thread).await;
-    a.send(&lab.thread, "count to 9 slowly").await;
+    let crashed = lab.folders.path().join("crashed");
+    let count = format!("count to 9 until {}", crashed.display());
+    a.send(&lab.thread, &count).await;
     a.follow(&mut chat, counts_once, |s| counted(s).len() >= 3)
         .await;
     crashable.crash().await;
     let (_, saved, _) = lab.saved();
+    std::fs::write(crashed, "").unwrap();
     until("records after the last save", || {
         lab.chat_child().unwrap().last_seq > saved.seq
     })

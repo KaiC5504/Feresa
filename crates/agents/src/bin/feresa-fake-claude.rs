@@ -5,7 +5,8 @@
 //! `count to N slowly` streams `1` to `N`, one line every `FAKE_CLAUDE_INTERVAL_MS` (100). After
 //! 10 it asks to run `echo hi` and counts on while the answer is out; once answered it runs the
 //! command and starts a background agent that ends `FAKE_CLAUDE_TASK_MS` (20,000) after it
-//! started. The turn ends at `N` once the answer has come. The command goes through the hooks the
+//! started. The turn ends at `N` once the answer has come; with `count to N until <file>` the last
+//! number waits for the file. The command goes through the hooks the
 //! host registered in `initialize`: a refusal is its failed result, and text a hook adds shows in
 //! the answer as `told: <text>`. `compact slowly` compacts the conversation, which takes 40
 //! intervals, or N with `compact slowly N`; `compact until <file>` takes until the file is there.
@@ -521,11 +522,21 @@ fn compaction(text: &str) -> Option<u32> {
     }
 }
 
-/// `count to 30 slowly` gives 30.
-fn count_to(text: &str) -> Option<u64> {
-    let text = text.trim().to_lowercase();
-    let n = text.strip_prefix("count to ")?.strip_suffix(" slowly")?;
-    n.trim().parse().ok().filter(|&n| n > 0)
+/// `count to 30 slowly` gives 30, and `count to 30 until <file>` the file as well.
+fn count_to(text: &str) -> Option<(u64, Option<PathBuf>)> {
+    let (asked, rest) = text.trim().split_at_checked("count to ".len())?;
+    if !asked.eq_ignore_ascii_case("count to ") {
+        return None;
+    }
+    let (n, until) = match rest.split_once(" until ") {
+        Some((n, file)) => (n, Some(file.trim().into())),
+        None => {
+            let (n, slowly) = rest.rsplit_once(' ')?;
+            (slowly.eq_ignore_ascii_case("slowly").then_some(n)?, None)
+        }
+    };
+    let n = n.trim().parse().ok().filter(|&n| n > 0)?;
+    Some((n, until))
 }
 
 /// What `move to Mac mini stop` calls `move_session` with.
@@ -689,6 +700,8 @@ struct Count {
     turn: Turn,
     text: String,
     to: u64,
+    /// The last number waits for this file.
+    until: Option<PathBuf>,
     next: u64,
     next_at: Instant,
     ask: Ask,
@@ -1039,11 +1052,12 @@ impl Fake {
             return;
         }
         match count_to(&message.text) {
-            Some(to) => {
+            Some((to, until)) => {
                 self.count = Some(Count {
                     turn,
                     text: String::new(),
                     to,
+                    until,
                     next: 1,
                     next_at: Instant::now() + self.interval,
                     ask: Ask::NotYet,
@@ -1313,6 +1327,10 @@ impl Fake {
                 break;
             }
             let n = count.next;
+            if n == count.to && count.until.as_ref().is_some_and(|file| !file.exists()) {
+                count.next_at = now + LOOK_AGAIN;
+                break;
+            }
             count.next += 1;
             count.next_at += self.interval;
             let piece = format!("{n}\n");
