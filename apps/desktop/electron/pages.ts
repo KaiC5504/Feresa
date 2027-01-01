@@ -322,7 +322,8 @@ export class Pages {
       }
       const { button, modifiers = [] } = input as Electron.MouseInputEvent;
       page.press = { button: button ?? "left", ctrl: modifiers.includes("control"), shift: modifiers.includes("shift"), at: Date.now() };
-      if (!page.pressedAfar) shell.emit("feresa://browser/pressed", null);
+      if (page.pressedAfar) page.afarAt = Date.now();
+      else shell.emit("feresa://browser/pressed", null);
       page.pressedAfar = false;
     });
     if (this.popups.has(page) || !isInDocument)

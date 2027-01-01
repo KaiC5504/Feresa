@@ -18,22 +18,25 @@ const KNOWN_WITHIN = 2_000;
 export type FilesAsk = { id: string } & (
   | { what: "dropped" }
   | { what: "picks"; kind: "open" | "save" | "folder"; several: boolean; name: string; types: { name: string; endings: string[] }[]; onlyThese: boolean }
-  | { what: "wants"; writes: boolean }
+  | { what: "wants"; name: string; writes: boolean }
 );
 
 /** Whether a question is a page's word of its files. */
 export const isOfFiles = (question: string) => question === FILES;
 
 /**
- * Only what a real drop or press brought gets out of here, so that a page cannot name files itself. A question is the way
- * out that no site can notice.
+ * Files get out of here only by a real drop, and a dialog opens only after a real press, whatever the page sends itself.
+ * A question is the way out that no site can notice.
  */
 export const HEARS_FILES = `(() => {
   if (globalThis.feresaFiles) return;
   const files = globalThis.feresaFiles = new Map();
   const say = (told, of) => {
     files.set(told.id, of);
-    if (prompt("${FILES}", JSON.stringify(told)) === null) dispatchEvent(new CustomEvent("${TOLD}", { detail: JSON.stringify([told.id, false]) }));
+    if (prompt("${FILES}", JSON.stringify(told)) !== null) return;
+    // A frame that may ask nothing.
+    const id = told.what === "dropped" ? "${DROPPED}" : told.id;
+    setTimeout(() => dispatchEvent(new CustomEvent("${TOLD}", { detail: JSON.stringify([id, false]) })));
   };
   addEventListener("drop", ({ isTrusted, dataTransfer }) => {
     const dropped = isTrusted ? [...dataTransfer.files] : [];
@@ -186,14 +189,18 @@ export const PICKERS = `(() => {
 
   const query = globalThis.FileSystemHandle?.prototype.queryPermission;
   let turn = Promise.resolve();
-  // One at a time, as Feresa asks for the file that Chromium asked about last.
-  const wins = (handle, mode) =>
-    (turn = turn.catch(() => {}).then(async () => {
-      if ((await query.call(handle, { mode })) === "granted") return true;
+  const has = async (handle, mode) => (await query.call(handle, { mode })) === "granted";
+  // One question at a time: the answer to one can be for the next as well. Feresa knows which file it is by what
+  // Chromium was asked just before.
+  const wins = async (handle, mode) => {
+    if (await has(handle, mode)) return true;
+    return (turn = turn.catch(() => {}).then(async () => {
+      if (await has(handle, mode)) return true;
       return new Promise((resolve) => {
-        const ends = ask({ what: "wants", writes: mode === "readwrite" }, (allow) => (ends(), resolve(allow)));
+        const ends = ask({ what: "wants", name: handle.name, writes: mode === "readwrite" }, (allow) => (ends(), resolve(allow)));
       });
     }));
+  };
   over(globalThis.FileSystemHandle?.prototype, "queryPermission", (_, asks) => asks().then((state) => (state === "denied" ? "prompt" : state)));
   over(globalThis.FileSystemHandle?.prototype, "requestPermission", (handle, asks, options) => {
     const pressed = isPressed();

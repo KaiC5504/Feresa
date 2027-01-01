@@ -191,8 +191,8 @@ export type BoxFrom =
 /** A file or folder a page wants to read, or to change. */
 export type AskedFile = { path: string; folder: boolean; writes: boolean };
 export type Ticket = { site: string; permission?: SitePermission; file?: AskedFile; done(allow: boolean): void };
-/** What a site may read and change, by its path in small letters. */
-export type GivenFiles = Map<string, Map<string, { folder: boolean; writes: boolean }>>;
+/** What each site may read, and change where it `writes`, by its path in small letters. */
+export type GivenFiles = Map<string, Map<string, AskedFile>>;
 
 export type KeptPages = {
   started: boolean;

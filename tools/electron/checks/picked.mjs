@@ -7,14 +7,17 @@ import { join } from "node:path";
 import { freePort, sleep, until } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
-import { begin, same } from "../pages.mjs";
+import { begin, same, WebPage } from "../pages.mjs";
 
 const PAGE = `<!doctype html><title>Editor</title><style>button{display:block;margin:6px;font:16px sans-serif}#zone{width:300px;height:100px;background:#ccc}</style>
 <button id=open onclick="ends(showOpenFilePicker({ multiple: true, types: [{ description: 'Text', accept: { 'text/plain': ['.txt'] } }] }).then(async (all) => { [file] = all; return Promise.all(all.map(text)); }))">Open</button>
-<button id=saves onclick="ends(showSaveFilePicker({ suggestedName: 'a/new.txt' }).then(async (one) => { file = one; await put(one, 'saved as'); return text(one); }))">Save as</button>
+<button id=saves onclick="ends(showSaveFilePicker({ suggestedName: 'a/%PATH%.txt' }).then(async (one) => { file = one; await put(one, 'saved as'); return text(one); }))">Save as</button>
 <button id=folder onclick="ends(showDirectoryPicker().then(async (one) => { folder = one; const names = []; for await (const [name, at] of one) names.push(at.kind === 'file' ? name + '=' + (await text(at)) : name); return names.sort(); }))">Folder</button>
 <button id=changes onclick="ends(showDirectoryPicker({ mode: 'readwrite' }).then(async (one) => put(await one.getFileHandle('made.txt', { create: true }), 'made')))">Folder to change</button>
 <button id=save onclick="ends(put(file, 'changed'))">Save</button>
+<button id=existing onclick="ends(folder.getFileHandle('a.txt').then(async (one) => { await put(one, 'again'); return text(one); }))">Save inside</button>
+<button id=busy onclick="ends(showOpenFilePicker().then(([one]) => text(one))); for (const end = Date.now() + 1200; Date.now() < end; );">Busy</button>
+<button id=both onclick="ends((async () => { const [a, b] = await showOpenFilePicker({ multiple: true }); put(a, 'not asked yet').catch(() => {}); return put(b, 'beside it').then(() => text(b)); })())">Both</button>
 <button id=inside onclick="ends(folder.getFileHandle('inside.txt', { create: true }).then((one) => put(one, 'inside')))">Inside</button>
 <button id=kept onclick="ends(recall().then(async (one) => { file = one; const before = await one.queryPermission(); return [before, await one.requestPermission(), await text(one).catch(({ name }) => name)]; }))">Again</button>
 <div id=zone ondragover="event.preventDefault()" ondrop="event.preventDefault(); ends(Promise.all([...event.dataTransfer.items].map((item) => item.getAsFileSystemHandle())).then(async (all) => { [file] = all; return Promise.all(all.map((one) => one.kind === 'file' ? text(one) : one.getFileHandle('a.txt').then(text))); }))"></div>
@@ -51,7 +54,7 @@ async function check(says, part) {
       for (const [name, words] of [["one.txt", "first"], ["two.txt", "second"], ["old.txt", "old"], ["dropped.txt", "dropped"]]) writeFileSync(at(name), words);
       writeFileSync(at("whole", "a.txt"), "in a folder");
       const site = `http://127.0.0.1:${port}/`;
-      await app.visit(site, "Editor");
+      const web = await WebPage.open(app, site, "Editor");
       const here = (script, gesture) => inPage(main, site, script, gesture);
       await until("the page", 10_000, () => here("document.readyState === 'complete' && performance.getEntriesByType('paint').length > 0").catch(() => false));
       // No dialog may come up on the owner's screen.
@@ -90,7 +93,7 @@ async function check(says, part) {
         );
       };
 
-      await part({ app, main, port, site, at, here, picks, said, card, answers, quiet, does, drops, says });
+      await part({ app, web, main, port, site, at, here, picks, said, card, answers, quiet, does, drops, says });
     });
   } finally {
     if (files !== undefined) rmSync(files, { recursive: true, force: true });
@@ -99,7 +102,7 @@ async function check(says, part) {
   }
 }
 
-async function opens({ main, here, at, picks, said, answers, quiet, does, says }) {
+async function opens({ web, card, main, here, at, picks, said, answers, quiet, does, says }) {
   await picks(at("one.txt"), at("two.txt"));
   await does("open");
   same("two picked files", await said("two picked files"), ["first", "second"]);
@@ -128,12 +131,31 @@ async function opens({ main, here, at, picks, said, answers, quiet, does, says }
   await picks(at("new.txt"));
   await does("saves");
   same("save as", [await said("save as"), readFileSync(at("new.txt"), "utf8")], ["saved as", "saved as"]);
-  same("the name", (await main(() => globalThis.asked.pop())).defaultPath, "a new.txt");
+  same("the name", (await main(() => globalThis.asked.pop())).defaultPath, "a PATH .txt");
   await quiet();
   await picks(at("bad.lnk"));
   await does("saves");
   same("a shortcut", [await said("a shortcut"), existsSync(at("bad.lnk"))], ["AbortError", false]);
   says("a file named in Save as needs no question, and is no shortcut");
+
+  await picks(at("two.txt"));
+  await does("busy");
+  same("a page that is busy", await said("a page that is busy"), "second");
+  await picks(at("old.txt"), at("new.txt"));
+  await does("both");
+  await card.filter({ hasText: "old.txt" }).waitFor({ timeout: 8_000 });
+  same("a save beside an open question", await said("a save beside an open question"), "beside it");
+  await answers("wants to save changes to old.txt", "Block");
+  same("the file nobody allowed", readFileSync(at("old.txt"), "utf8"), "old");
+  says("a busy page gets its file, and one question holds up no other file");
+
+  const dialogs = await main(() => globalThis.asked.length);
+  await here("said = undefined");
+  await web.does({ tool: "read" });
+  await web.act("click", await web.find('button "Open"'));
+  same("what Claude's click gets", await said("what Claude's click gets"), "AbortError");
+  same("the dialogs of Claude's click", await main(() => globalThis.asked.length), dialogs);
+  says("Claude's click opens no dialog on the owner's screen");
 
   // All of this a page can do by itself.
   await until("the last press to count no more", 8_000, () => here("!navigator.userActivation.isActive"));
@@ -153,6 +175,10 @@ async function folders({ app, at, picks, said, answers, quiet, does, drops, says
   await does("inside");
   await answers("wants to save changes in the folder whole", "Allow");
   same("a file made inside", [await said("a file made inside"), readFileSync(at("whole", "inside.txt"), "utf8")], ["done", "inside"]);
+  await does("existing");
+  same("a file that was there", [await said("a file that was there"), readFileSync(at("whole", "a.txt"), "utf8")], ["again", "again"]);
+  await quiet();
+  writeFileSync(at("whole", "a.txt"), "in a folder");
   mkdirSync(at("other"));
   await picks(at("other"));
   await does("changes");

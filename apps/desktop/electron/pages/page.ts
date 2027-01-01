@@ -102,6 +102,8 @@ export class OpenPage implements PagePlain {
   press: { button: string; ctrl: boolean; shift: boolean; at: number } | undefined;
   keyAt = 0;
   claudeAt = 0;
+  /** When the phone pressed it. */
+  afarAt = 0;
   private answers: (() => void) | undefined;
   failed = false;
   /** It stands still until the print dialog is closed. */
@@ -294,9 +296,10 @@ export class OpenPage implements PagePlain {
     return Date.now() - Math.max(this.press?.at ?? 0, this.keyAt) < CLICK_COUNTS_FOR;
   }
 
-  /** Whether the last one was Claude's. */
-  wasClaudesPress() {
-    return this.claude && this.claudeAt > Math.max(this.press?.at ?? 0, this.keyAt);
+  /** Whether the last one was Claude's, or made on the phone. */
+  wasPressedFromElsewhere() {
+    const last = Math.max(this.press?.at ?? 0, this.keyAt);
+    return (this.claude && this.claudeAt > last) || (this.afarAt > 0 && this.afarAt >= last);
   }
 
   /** The same, or Claude's: a pop-up may come of either. */
