@@ -1875,7 +1875,9 @@ async fn freeze_waits_for_a_pull_request_in_flight() {
 #[tokio::test]
 async fn freeze_waits_for_a_finish_that_may_remove_folders() {
     let (mut lab, _script, running, mut client) = Lab::scripted().await;
-    git(&lab.folder, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    std::fs::write(lab.folder.join("a.txt"), "a").unwrap();
+    git(&lab.folder, &["add", "a.txt"]);
+    git(&lab.folder, &["commit", "-q", "-m", "a"]);
     let made = client.call::<SessionCreate>(SessionCreateParams {
         project_id: lab.project.clone(),
         title: None,
@@ -1883,22 +1885,31 @@ async fn freeze_waits_for_a_finish_that_may_remove_folders() {
         from: None,
         more_issues: Vec::new(),
     });
-    lab.session = made.await.unwrap().id;
+    let made = made.await.unwrap();
+    lab.session = made.id;
     let chat = lab.new_thread(&mut client).await;
-    // Git asks this before it looks for changes, so the check lasts until it answers.
-    let hook = lab.dir.path().join("hook");
+    // Git passes a file through this to see whether it changed, so the check lasts until it ends.
+    let filter = lab.dir.path().join("filter");
     let (asked, answer) = (lab.dir.path().join("asked"), lab.dir.path().join("answer"));
     let plain = |path: &Path| path.to_str().unwrap().replace('\\', "/");
     std::fs::write(
-        &hook,
+        &filter,
         format!(
-            "#!/bin/sh\n: > '{}'\nwhile [ ! -f '{}' ]; do sleep 0.1; done\nexit 1\n",
+            "#!/bin/sh\n: > '{}'\nwhile [ ! -f '{}' ]; do sleep 0.1; done\ncat\n",
             plain(&asked),
             plain(&answer)
         ),
     )
     .unwrap();
-    git(&lab.folder, &["config", "core.fsmonitor", &plain(&hook)]);
+    let filter = format!("sh '{}'", plain(&filter));
+    git(&lab.folder, &["config", "filter.slow.clean", &filter]);
+    std::fs::create_dir_all(lab.folder.join(".git/info")).unwrap();
+    std::fs::write(lab.folder.join(".git/info/attributes"), "*.txt filter=slow").unwrap();
+    let file = Path::new(&made.workdir).join("a.txt");
+    let file = std::fs::File::options().write(true).open(file).unwrap();
+    let earlier = std::time::SystemTime::now() - Duration::from_secs(3600);
+    file.set_modified(earlier).unwrap();
+    drop(file);
     let finishing = tokio::spawn(async move {
         let params = SessionFinishParams {
             thread_id: chat,

@@ -17,6 +17,7 @@ use tokio::time::Instant;
 
 use super::after::{End, Runs};
 use super::{show_now, shown_after};
+use crate::outside::code::project_hooks;
 use crate::store::landings::{Job, Kept};
 use crate::store::{prefs as stored, projects};
 use crate::worktrees::Made;
@@ -498,6 +499,7 @@ async fn checkout(core: &Core, project: &Project, commit: &str) -> anyhow::Resul
     let folder = Path::new(&project.path);
     let name = format!("{}'s iPhone app", project.name);
     let start = core.starts.begin(folder, name, Box::new(|_| {}));
+    let start = start.with_hooks(project_hooks(core, folder, false).await);
     let temps = &core.config.session_temps;
     let made = worktrees::create_detached(project, CHECKOUT, commit, temps, &start).await?;
     let id = project.id.clone();

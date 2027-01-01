@@ -1173,6 +1173,26 @@ impl Desk {
         self.client.call::<ThreadFork>(params).await.unwrap()
     }
 
+    async fn discards(&mut self, session: &Session, path: &str) {
+        let params = ChangesDiscardParams {
+            session_id: session.id.clone(),
+            path: path.into(),
+        };
+        self.client.call::<ChangesDiscard>(params).await.unwrap();
+    }
+
+    /// The owner makes a pull request of the session's branch, which Feresa pushes first.
+    async fn creates_pull(&mut self, session: &Session) {
+        let params = GithubCreatePrParams {
+            session_id: session.id.clone(),
+            base: "main".into(),
+            title: "Faster".into(),
+            body: String::new(),
+            draft: false,
+        };
+        self.client.call::<GithubCreatePr>(params).await.unwrap();
+    }
+
     async fn start_from_pull(&mut self) -> Session {
         let from = GithubLink {
             kind: GithubKind::Pull,
@@ -1221,6 +1241,15 @@ async fn a_strangers_code_runs_only_once_the_owner_allows_it_as_it_is() {
     std::fs::write(hooks.join("pre-commit"), "npm test").unwrap();
     assert!(held(&mut agent, "git commit -m x").await.is_some());
     std::fs::remove_file(hooks.join("pre-commit")).unwrap();
+    assert_eq!(held(&mut agent, "git commit -m x").await, None);
+    let own = desk.lab.repo().join("own-hooks");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(own.join("pre-commit"), "npm test").unwrap();
+    desk.lab.git(&["config", "core.hooksPath", "own-hooks"]);
+    let commit = held(&mut agent, "git commit -m x").await;
+    assert!(commit.is_some(), "the project's hooks can run the code");
+    desk.lab.git(&["config", "--unset", "core.hooksPath"]);
+    std::fs::remove_dir_all(own).unwrap();
     assert!(held(&mut agent, RISKY).await.unwrap().contains("downloads"));
 
     let why = held(&mut agent, "npm ci").await.unwrap();
@@ -2555,7 +2584,7 @@ fn write_hooks(repo: &Path, whose: &str, ran: &Path) {
     let folder = repo.join(".githooks");
     std::fs::create_dir_all(&folder).unwrap();
     let ran = ran.to_str().unwrap().replace('\\', "/");
-    for name in ["post-checkout", "post-index-change"] {
+    for name in ["post-checkout", "post-index-change", "pre-push"] {
         let hook = format!("#!/bin/sh\necho '{name} {whose}' >> '{ran}'\n");
         std::fs::write(folder.join(name), hook).unwrap();
         // Elsewhere than on Windows Git skips a hook that is not executable.
@@ -2571,6 +2600,9 @@ async fn a_strangers_git_hooks_stay_off_as_feresa_handles_their_code() {
     desk.lab.git(&["commit", "-q", "-m", "hooks"]);
     desk.github();
     desk.lab.git(&["config", "core.hooksPath", ".githooks"]);
+    let url = "https://github.com/o/app/pull/8";
+    let created = json!({"number": 8, "title": "Faster", "html_url": url});
+    gh().reply("repos/o/app/pulls --input", created.to_string());
     // Those that ran since the last time.
     let hooks = || {
         let lines = std::fs::read_to_string(&ran).unwrap_or_default();
@@ -2592,9 +2624,39 @@ async fn a_strangers_git_hooks_stay_off_as_feresa_handles_their_code() {
         std::fs::write(Path::new(&session.workdir).join("a.js"), "x\n").unwrap();
         assert_eq!(hooks(), [""; 0], "{by}: copied before an edit");
 
-        let fork = desk.forks(chat, &mut agent).await;
+        let fork = desk.forks(chat.clone(), &mut agent).await;
         assert_ne!(fork.session_id, session.id);
         assert_eq!(hooks(), run, "{by}: forked");
+
+        let folder = Path::new(&session.workdir);
+        let hook = ".githooks/post-checkout";
+        std::fs::write(folder.join(hook), "changed\n").unwrap();
+        lab::git(folder, &["add", hook]);
+        assert_eq!(hooks(), [format!("post-index-change {by}")]);
+        desk.discards(&session, hook).await;
+        assert_eq!(hooks(), [""; 0], "{by}: put back");
+        let back = std::fs::read_to_string(folder.join(hook)).unwrap();
+        assert!(back.starts_with("#!/bin/sh"), "{back}");
+
+        desk.creates_pull(&session).await;
+        if by == "Mika" {
+            assert_eq!(hooks(), [""; 0], "pushed before the owner allowed it");
+            let why = held(&mut agent, "npm ci").await.unwrap();
+            desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+            desk.creates_pull(&session).await;
+        }
+        assert_eq!(hooks(), [format!("pre-push {by}")]);
     }
+
+    // Git takes the first from the project's folder, which gets Mika's here.
+    desk.client.session(&desk.project, true).await;
+    let own = ["post-checkout project", "post-index-change project"];
+    assert_eq!(hooks(), own, "a new session");
+    desk.lab.git(&["fetch", "-q", "origin", PULL]);
+    let mikas = ["checkout", "-q", "-f", "--detach", "FETCH_HEAD"];
+    desk.lab.git(&mikas);
+    assert!(hooks().contains(&"post-checkout Mika".to_owned()));
+    desk.client.session(&desk.project, true).await;
+    assert_eq!(hooks(), [""; 0], "with Mika's code in the project's folder");
     desk.lab.stop().await;
 }

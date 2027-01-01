@@ -280,6 +280,63 @@ async fn every_state_arrives_as_it_was() {
 }
 
 #[tokio::test]
+async fn no_hook_runs_on_the_way_there_and_back() {
+    let devices = Devices::with(starting_files, "false", "false");
+    let session = devices.worktree("topic");
+    let log = devices.dir.path().join("ran");
+    let to = log.to_str().unwrap().replace('\\', "/");
+    let hooks_there = ["post-index-change", "reference-transaction"];
+    for repo in [&devices.pc, &devices.laptop] {
+        for name in hooks_there {
+            let hook = format!("#!/bin/sh\necho {name} >> '{to}'\n");
+            write(repo, &format!(".git/hooks/{name}"), hook);
+            #[cfg(unix)]
+            std::fs::set_permissions(
+                repo.join(".git/hooks").join(name),
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+        }
+    }
+    // Those that ran since the last time.
+    let hooks = || {
+        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        lines
+    };
+    let they_work = |folder: &Path| {
+        let ran = hooks();
+        for name in hooks_there {
+            assert!(ran.contains(name), "{name} in {}", folder.display());
+        }
+    };
+    every_state(&session);
+    they_work(&session);
+
+    let (last, landed) = devices.move_new(&session, "topic").await;
+    assert_eq!(hooks(), "", "there");
+    write(&landed.folder, "there.txt", "there\n");
+    commit_all(&landed.folder, "there");
+    they_work(&landed.folder);
+
+    let work = devices.send(&landed.folder, &devices.pc).await;
+    let mut record = None;
+    let to = Landing {
+        repo: devices.pc.clone(),
+        place: back(&session, &last),
+    };
+    let keep = |undo: &WorkUndo| {
+        record = Some(undo.clone());
+        Ok(())
+    };
+    let home = install_recording(&devices.bundle(), &work, to, keep).await;
+    assert_eq!(home.unwrap().folder, session);
+    assert_eq!(hooks(), "", "back");
+    undo(&record.unwrap()).await.unwrap();
+    assert_eq!(hooks(), "", "undone");
+}
+
+#[tokio::test]
 async fn the_source_is_untouched() {
     let devices = Devices::with(starting_files, "false", "false");
     every_state(&devices.pc);
