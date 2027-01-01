@@ -351,7 +351,7 @@ struct LineButton: ButtonStyle {
 
 struct Bubble<More: View>: View {
     let text: String
-    /// What a press and hold offers below Copy.
+    /// What a press and hold offers below Select text.
     @ViewBuilder var more: More
 
     var body: some View {

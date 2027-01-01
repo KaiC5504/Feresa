@@ -153,7 +153,7 @@ struct CommandCard: View, Equatable {
                 CommandTime(command: command)
             }
             .padding(.vertical, 14)
-            .copies(command.text, radius: 14)
+            .copies(command.text, radius: 14, selects: .output(command, line: nil))
             .accessibilityElement(children: .combine)
             if hidden {
                 Button { showAll(command.number) } label: {
@@ -176,7 +176,7 @@ struct CommandCard: View, Equatable {
                     .foregroundStyle(Color.text2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 14)
-                    .copies(command.lines.plain, radius: 14)
+                    .copies(command.lines.plain, radius: 14, selects: .output(command, line: shown.endIndex - 1))
             }
             if command.runs, live {
                 HStack(spacing: 10) {
@@ -200,6 +200,16 @@ struct CommandOutput: View {
     let command: Command
     @Environment(\.dismiss) private var dismiss
 
+    private struct Part {
+        /// The line it is from.
+        let line: Int
+        let words: TermLine
+    }
+
+    private var parts: [Part] {
+        command.lines.enumerated().flatMap { at, line in line.parts.map { Part(line: at, words: $0) } }
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 3) {
@@ -207,11 +217,12 @@ struct CommandOutput: View {
                     Text("The first \(command.cut) lines are no longer kept.")
                         .type(14).foregroundStyle(Color.text3).padding(.bottom, 8)
                 }
-                ForEach(Array(command.lines.flatMap(\.parts).enumerated()), id: \.offset) { _, line in
-                    Text(line.runs.isEmpty ? AttributedString(" ") : [line].words)
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    Text(part.words.runs.isEmpty ? AttributedString(" ") : [part.words].words)
                         .type(14, .regular, .monospaced)
                         .foregroundStyle(Color.text2)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .copies([command.lines[part.line]].plain, radius: 8, selects: .output(command, line: part.line))
                 }
             }
             .padding(.horizontal, 20)
@@ -233,6 +244,7 @@ struct CommandOutput: View {
             .padding(.bottom, 10)
             .background(Color.sheet)
         }
+        .selectsText()
         .presentationBackground(Color.sheet)
         .presentationDragIndicator(.visible)
     }
