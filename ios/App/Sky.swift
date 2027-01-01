@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Gives the same stars every time.
-struct Dice {
+nonisolated struct Dice {
     var seed: Int
     mutating func roll() -> CGFloat {
         seed = seed * 16807 % 2_147_483_647

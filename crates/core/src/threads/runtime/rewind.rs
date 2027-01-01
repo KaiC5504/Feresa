@@ -265,7 +265,7 @@ impl ThreadTask {
         }
         for (thread, points) in &others {
             let resting = matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed);
-            if !resting || thread.background_agents > 0 {
+            if !resting || thread.agents_at_work() > 0 {
                 return Ok(Err(
                     "Another chat of this session is at work on the files, so they stay as they are.",
                 ));

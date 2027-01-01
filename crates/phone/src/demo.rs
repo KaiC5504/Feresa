@@ -477,6 +477,7 @@ fn at_rest(now: i64) -> Vec<HomeSession> {
             branch: Some("issue-4".into()),
             issues: vec![4],
             pull: pull(38, PullState::Merged),
+            safe_to_remove: true,
             ..session(
                 "crash",
                 ("Crash when a folder is empty", "Lighthouse"),
@@ -533,6 +534,7 @@ fn at_rest(now: i64) -> Vec<HomeSession> {
     ];
     sessions.extend(more.iter().zip(2..).map(|(title, days)| HomeSession {
         branch: Some("main".into()),
+        safe_to_remove: ["Offline maps", "Old logs"].contains(title),
         ..session(
             title,
             (
@@ -598,7 +600,7 @@ fn cards(now: i64) -> Vec<Row> {
                 "All work is committed and merged into main",
                 "2 extra worktrees removed, 9.1 GB freed",
             ],
-            "Delete the session on Studio",
+            "Delete it with the bin on Home, or on Studio",
         ),
         card(
             "folders",
@@ -736,6 +738,8 @@ fn about(now: i64, mark: Mark) -> About {
         choice("low", "Low"),
         choice("medium", "Medium"),
         choice("high", "High"),
+        choice("xhigh", "Extra high"),
+        choice("max", "Max"),
     ];
     let model = |id: &str, label: &str, efforts: Vec<Choice>| ModelChoice {
         id: id.into(),
@@ -933,6 +937,17 @@ fn start(now: i64) -> StartOptions {
             project("lighthouse", "Lighthouse", true),
             project("harbor", "Harbor", true),
             project("notes", "Notes", false),
+            project("tides", "Tide tables", false),
+            project("charts", "Sea charts", false),
+            project("buoys", "Buoys", false),
+            project("ferry", "Ferry times", false),
+            project("weather", "Weather", false),
+            project("photos", "Photo sorter", false),
+            project("recipes", "Recipes", false),
+            project("garden", "Garden", false),
+            project("budget", "Budget", false),
+            project("library", "Library", false),
+            project("radio", "Ship's radio and its channels", false),
         ],
         model: about.model,
         effort: about.effort,

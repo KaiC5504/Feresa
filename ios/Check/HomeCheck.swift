@@ -2,6 +2,24 @@ import XCTest
 
 /// Home and its places, a session and its bar, a chat written in and left with a swipe. Run by `scripts/mac.py sim --home`.
 final class HomeCheck: XCTestCase {
+    /// The app still grows out of its icon when Home's words are there already.
+    @MainActor
+    private func waitForSize(of app: XCUIApplication) {
+        let home = app.buttons["Home"].firstMatch
+        for _ in 0..<60 where !home.isHittable || home.frame.width < 44 { usleep(250_000) }
+        var before = CGRect.null
+        for _ in 0..<20 where home.frame != before {
+            before = home.frame
+            usleep(250_000)
+        }
+    }
+
+    /// By the button: in a row with one text only, that text is no element of its own.
+    @MainActor
+    private func sessionRow(_ session: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", session)).firstMatch
+    }
+
     @MainActor
     func testThePlacesStayAsTheyWereLeft() throws {
         let app = XCUIApplication()
@@ -9,6 +27,7 @@ final class HomeCheck: XCTestCase {
         app.launch()
         let title = app.staticTexts["2 need you"].firstMatch
         XCTAssert(title.waitForExistence(timeout: 20), "the title does not say that two wait")
+        waitForSize(of: app)
         XCTAssert(app.staticTexts["1 failed, 1 finished, 3 working"].exists, "nothing says what else goes on")
         for name in ["Home", "Files", "Devices", "New session"] {
             let button = app.buttons[name].firstMatch
@@ -32,7 +51,7 @@ final class HomeCheck: XCTestCase {
                 withVelocity: 260, thenHoldForDuration: 0.4)
             XCTAssertEqual(title.frame, place, "the title moved")
         }
-        let old = app.staticTexts["Old logs"].firstMatch
+        let old = sessionRow("Old logs", in: app)
         XCTAssertFalse(old.exists, "old sessions are not folded away")
         drag(from: 0.7, to: 0.5)
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Harbor, '")).firstMatch.tap()
@@ -74,6 +93,7 @@ final class HomeCheck: XCTestCase {
         }
         let light = project("Lighthouse"), harbor = project("Harbor")
         XCTAssert(light.waitForExistence(timeout: 20), "Quiet did not show")
+        waitForSize(of: app)
         XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "the newest is not first at first")
         let above = light.frame.minY
         drag(light, by: 500)
@@ -629,6 +649,183 @@ final class HomeCheck: XCTestCase {
         box.descendants(matching: .any)["Model and effort"].firstMatch.tap()
         sleep(1)
         XCTAssert(app.keyboards.firstMatch.exists, "a button in the box closed the keyboard")
+    }
+
+    @MainActor
+    func testASafeSessionIsDeletedAfterAQuestion() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "bins"]
+        app.launch()
+        @MainActor func picture(_ name: String) throws {
+            sleep(1)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "bin-\(name).png"))
+        }
+        @MainActor func bin(_ session: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label == 'Safe to remove' AND value == %@", session)).firstMatch
+        }
+        @MainActor func reach(_ row: XCUIElement) {
+            let low = app.frame.height - 120
+            for _ in 0..<4 where !row.exists || row.frame.maxY > low { app.swipeUp(velocity: .slow) }
+            sleep(1)
+        }
+        let maps = sessionRow("Offline maps", in: app), logs = sessionRow("Old logs", in: app)
+        let remove = app.buttons["Delete session"].firstMatch
+        XCTAssert(bin("Offline maps").waitForExistence(timeout: 20), "a session that is safe to remove has no bin")
+        waitForSize(of: app)
+        XCTAssertFalse(bin("Shorter readme").exists, "one that is not safe has a bin")
+        let size = bin("Offline maps").frame.size
+        XCTAssert(size.width >= 44 && size.height >= 44, "the bin is too small to tap: \(size)")
+
+        reach(maps)
+        XCTAssert(maps.exists, "the row is not there to delete")
+        bin("Offline maps").tap()
+        XCTAssert(remove.waitForExistence(timeout: 5), "the bin asks nothing")
+        XCTAssertFalse(app.buttons["Back"].exists, "the bin opened the chat")
+        try picture("ask")
+        app.buttons["Keep"].firstMatch.tap()
+        XCTAssert(remove.waitForNonExistence(timeout: 5))
+        XCTAssert(maps.exists, "Keep deleted it")
+
+        bin("Offline maps").tap()
+        XCTAssert(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssert(maps.waitForNonExistence(timeout: 5), "a deleted session still shows")
+        sleep(2)
+        XCTAssertFalse(maps.exists, "a deleted session came back")
+        try picture("gone")
+
+        reach(logs)
+        bin("Old logs").tap()
+        XCTAssert(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        let why = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Something is still running in it.'")).firstMatch
+        XCTAssert(why.waitForExistence(timeout: 10), "nothing says why it was kept")
+        try picture("kept")
+        app.buttons["OK"].firstMatch.tap()
+        XCTAssert(bin("Old logs").waitForExistence(timeout: 5), "a session that was kept did not come back")
+        reach(logs)
+        logs.tap()
+        XCTAssert(app.buttons["Back"].firstMatch.waitForExistence(timeout: 5), "a row with a bin does not open its chat")
+    }
+
+    @MainActor
+    func testADropdownKeepsTheKeyboard() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        let keyboard = app.keyboards.firstMatch
+        let field = app.descendants(matching: .any)["Message"].firstMatch
+        let chip = app.buttons["Model and effort"].firstMatch
+        let effort = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Effort' AND value != ''")).firstMatch
+        @MainActor func picture(_ name: String) throws {
+            sleep(1)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "pick-\(name).png"))
+        }
+        @MainActor func start(_ screen: String) {
+            app.launchArguments = ["-Screen", screen, "-name", "Robin"]
+            app.launch()
+            XCTAssert(field.waitForExistence(timeout: 20), "\(screen) did not open")
+            field.tap()
+            XCTAssert(keyboard.waitForExistence(timeout: 5), "no keyboard")
+        }
+        @MainActor func closes(_ what: String) {
+            app.coordinate(withNormalizedOffset: .init(dx: 0.98, dy: 0.12)).tap()
+            XCTAssert(app.buttons["Small"].firstMatch.waitForNonExistence(timeout: 5), "a tap outside did not close \(what)")
+            XCTAssert(keyboard.exists, "\(what) closed the keyboard")
+        }
+
+        start("chat")
+        chip.tap()
+        XCTAssert(app.buttons["Small"].firstMatch.waitForExistence(timeout: 5), "the models did not open")
+        try picture("chat")
+        XCTAssert(keyboard.exists, "opening the models closed the keyboard")
+        XCTAssert(app.buttons["Large"].firstMatch.isSelected, "the chosen model has no mark")
+        XCTAssertEqual(effort.value as? String, "High")
+        closes("the models in a chat")
+        app.typeText("Still here")
+        XCTAssertEqual(field.value as? String, "Still here", "the field lost the cursor")
+
+        start("new")
+        chip.tap()
+        XCTAssert(app.buttons["Small"].firstMatch.waitForExistence(timeout: 5), "the models did not open")
+        XCTAssertLessThan(effort.frame.maxY, keyboard.frame.minY, "the keyboard covers the effort")
+        let place = effort.frame
+        effort.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.5)).press(
+            forDuration: 0.1, thenDragTo: effort.coordinate(withNormalizedOffset: .init(dx: 0.75, dy: 0.5)))
+        XCTAssertEqual(effort.value as? String, "Extra high", "a drag did not set the effort")
+        sleep(2)
+        try picture("night")
+        effort.coordinate(withNormalizedOffset: .init(dx: 0.97, dy: 0.5)).tap()
+        XCTAssertEqual(effort.value as? String, "Max", "a tap did not set the effort")
+        sleep(2)
+        try picture("max")
+        effort.coordinate(withNormalizedOffset: .init(dx: 0.97, dy: 0.5)).press(
+            forDuration: 0.1, thenDragTo: effort.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)))
+        XCTAssertEqual(effort.value as? String, "High")
+        try picture("new")
+        let tiny = app.buttons["Tiny"].firstMatch
+        if !tiny.isHittable { app.buttons["Large"].firstMatch.swipeUp() }
+        tiny.tap()
+        try picture("none")
+        XCTAssertEqual(effort.value as? String, "Not with Tiny")
+        XCTAssertEqual(effort.frame, place, "the effort moved")
+        app.buttons["Large"].firstMatch.tap()
+        XCTAssertEqual(effort.value as? String, "High", "the effort was lost on the way back")
+        tiny.tap()
+        closes("the models on the new session page")
+        XCTAssertEqual(chip.value as? String, "Tiny")
+
+        for (name, other) in [("Mode", "Plan first"), ("Device", "Travel laptop"), ("Project", "Notes")] {
+            let button = app.buttons[name].firstMatch
+            guard button.exists else { continue }
+            button.tap()
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", other)).firstMatch
+            XCTAssert(row.waitForExistence(timeout: 5), "\(name) did not open")
+            try picture(name.lowercased())
+            row.tap()
+            XCTAssert(row.waitForNonExistence(timeout: 5), "\(name) stayed open after a pick")
+            XCTAssert(keyboard.exists, "\(name) closed the keyboard")
+            XCTAssert((button.value as? String)?.hasPrefix(other) == true, "\(other) was not picked")
+        }
+        app.buttons["Project"].firstMatch.tap()
+        let last = app.buttons["Ship's radio and its channels"].firstMatch
+        XCTAssert(last.waitForExistence(timeout: 5), "the projects did not open")
+        XCTAssertFalse(last.isHittable, "there is nothing to scroll")
+        for _ in 0..<5 where !last.isHittable {
+            app.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: 0.4)).press(
+                forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: 0.15)))
+            sleep(1)
+        }
+        last.tap()
+        XCTAssertEqual(app.buttons["Project"].firstMatch.value as? String, "Ship's radio and its channels", "the list does not scroll to its end")
+        app.buttons["Project"].firstMatch.tap()
+        try picture("project-last")
+        let shown = app.frame.divided(atDistance: keyboard.frame.minY, from: .minYEdge).slice
+        XCTAssert(shown.contains(last.frame), "the chosen project is not in view: \(last.frame)")
+        last.tap()
+        XCTAssert(last.waitForNonExistence(timeout: 5), "a tap on the chosen project did not close the list")
+    }
+
+    @MainActor
+    func testTheChatSheetHasTheSameDropdowns() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "sheet"]
+        app.launch()
+        for (name, other) in [("Model", "Small"), ("Effort", "Small"), ("Mode", "Plan first")] {
+            let row = app.buttons[name].firstMatch
+            XCTAssert(row.waitForExistence(timeout: 20), "no \(name) in the sheet")
+            for _ in 0..<5 where !row.isHittable { app.swipeUp() }
+            row.tap()
+            let choice = app.buttons[other].firstMatch
+            XCTAssert(choice.waitForExistence(timeout: 5), "\(name) did not open")
+            sleep(1)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "pick-sheet-\(name.lowercased()).png"))
+            XCTAssert(app.frame.contains(choice.frame), "\(name) goes off the screen")
+            app.coordinate(withNormalizedOffset: .init(dx: 0.02, dy: 0.1)).tap()
+            XCTAssert(choice.waitForNonExistence(timeout: 5), "a tap outside did not close \(name)")
+            XCTAssert(row.exists, "the tap closed the sheet too")
+        }
     }
 
     @MainActor

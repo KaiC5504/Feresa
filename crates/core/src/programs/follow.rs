@@ -542,6 +542,15 @@ impl Follower {
         named.collect()
     }
 
+    /// The calls whose commands have one of these processes.
+    pub fn listening(&self, processes: &HashSet<u32>) -> HashSet<ItemId> {
+        let state = self.state();
+        let of = state
+            .running()
+            .filter(|it| processes.contains(&it.process.id));
+        of.filter_map(|it| it.of.as_ref()?.item.clone()).collect()
+    }
+
     /// The apps with a tab that commands run: the process of each, its exe, and what the command is
     /// for.
     pub fn apps(&self) -> Vec<(u32, AppKind, String, String)> {

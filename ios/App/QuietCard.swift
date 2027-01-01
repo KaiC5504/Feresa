@@ -14,6 +14,8 @@ struct QuietCard: View {
     @State private var frames = Frames()
 
     private nonisolated static let space = "quiet"
+    /// Between the card's edge and the well of an open project.
+    private static let gap: CGFloat = 8
 
     private enum Item: Hashable {
         case project(String)
@@ -97,20 +99,29 @@ struct QuietCard: View {
         return Button {
             if held == nil { withAnimation(.glide) { if isOpen { open.remove(group.id) } else { open.insert(group.id) } } }
         } label: {
-            ProjectLine(group: group, isOpen: isOpen, isFirst: group.id == groups.first?.id, isArranging: arranging)
+            ProjectLine(group: group, isOpen: isOpen, hasLine: !isOpen && isAfterClosed(group), isArranging: arranging)
         }
         .buttonStyle(SurfaceButton())
         .accessibilityValue(isOpen ? "Open" : "Closed")
         .modifier(row(.project(group.id)))
     }
 
+    /// The well of an open project is line enough.
+    private func isAfterClosed(_ group: ProjectGroup) -> Bool {
+        guard let at = groups.firstIndex(where: { $0.id == group.id }), at > 0 else { return false }
+        return !open.contains(groups[at - 1].id)
+    }
+
     private func list(_ group: ProjectGroup) -> some View {
         let all = Binding { opened.contains(group.id) } set: { if $0 { opened.insert(group.id) } else { opened.remove(group.id) } }
-        return SessionList(sessions: group.sessions, of: group.name, isOpen: all) { session in
+        return SessionList(sessions: group.sessions, of: group.name, inset: SessionRow.inWell, isOpen: all) { session, isFirst in
             SessionRow(
-                session: session, device: model.unusualDevice(of: session), isFirst: false, namesProject: false, isArranging: arranging)
+                session: session, device: model.unusualDevice(of: session), isFirst: isFirst, namesProject: false, isArranging: arranging)
                 .modifier(row(.session(session.sessionId, of: group.id)))
         }
+        .background(Color(hex: 0x161616))
+        .clipShape(.rect(cornerRadius: 17, style: .continuous))
+        .padding(.init(top: 0, leading: Self.gap, bottom: Self.gap, trailing: Self.gap))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frames.lists[group.id] = $0 }
         .onDisappear { frames.lists[group.id] = nil }
     }
@@ -125,11 +136,12 @@ struct QuietCard: View {
     /// The held row itself, over the gap it left. The card's edge would cut off what goes past it.
     @ViewBuilder private var lifted: some View {
         if let held {
+            let isSession = if case .session = held.item { true } else { false }
             Group {
                 switch held.item {
                 case .project(let id):
                     if let group = groups.first(where: { $0.id == id }) {
-                        ProjectLine(group: group, isOpen: false, isFirst: true, isArranging: true)
+                        ProjectLine(group: group, isOpen: false, hasLine: false, isArranging: true)
                     }
                 case .session(let id, let project):
                     if let session = groups.first(where: { $0.id == project })?.sessions.first(where: { $0.sessionId == id }) {
@@ -141,10 +153,11 @@ struct QuietCard: View {
             .overlay(alignment: .trailing) { Grip() }
             .background {
                 RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.button)
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, isSession ? 0 : 5)
                     .padding(.vertical, 2)
                     .shadow(color: .black.opacity(held.isDown ? 0 : 0.45), radius: 10, y: 4)
             }
+            .padding(.horizontal, isSession ? Self.gap : 0)
             .offset(y: held.top)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -255,7 +268,7 @@ struct QuietCard: View {
 private struct ProjectLine: View {
     let group: ProjectGroup
     let isOpen: Bool
-    let isFirst: Bool
+    let hasLine: Bool
     var isArranging = false
     @Environment(Model.self) private var model
 
@@ -265,12 +278,12 @@ private struct ProjectLine: View {
                 if group.id.isEmpty {
                     Icon(.folder, size: 20)
                 } else {
-                    ProjectFace(project: group.name, icon: group.icon.flatMap { model.icons.here.contains($0) ? $0 : nil }, size: 26)
+                    ProjectFace(project: group.name, icon: group.icon.flatMap { model.icons.here.contains($0) ? $0 : nil }, size: 30)
                 }
             }
             .frame(width: 34)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(group.name).type(17, .medium).lineLimit(1)
+                Text(group.name).type(17, .semibold).foregroundStyle(Color.text1).lineLimit(1)
                 Text("\(group.sessions.count)").type(14).foregroundStyle(Color.text3).contentTransition(.numericText())
             }
             Spacer(minLength: 0)
@@ -282,7 +295,7 @@ private struct ProjectLine: View {
         .padding(.trailing, isArranging ? Grip.width : 16)
         .frame(minHeight: 54)
         .overlay(alignment: .top) {
-            if !isFirst { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, SessionRow.text) }
+            if hasLine { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, SessionRow.text) }
         }
     }
 }

@@ -107,9 +107,10 @@ describe("Claude's pages", () => {
     expect(preview.querySelector("img")?.src).toBe("data:image/jpeg;base64,/9j/");
 
     // Its background agents still count as at work.
-    await app.ends({ background_agents: 1 });
+    await app.ends({ background_agents: 2, background_commands: 1 });
     expect(app.preview()).not.toBeNull();
-    await app.ends();
+    // A command it waits for does not use the page.
+    await app.ends({ background_agents: 1, background_commands: 1 });
     expect(app.preview()).toBeNull();
     expect(app.calls("rest")).toEqual([["rest", page]]);
     expect(app.calls("picture").at(-1)).toEqual(["picture", null]);

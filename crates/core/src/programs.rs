@@ -12,14 +12,14 @@ mod port;
 mod quick;
 mod words;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_agents::driver::HookAsk;
 use feresa_protocol::{
-    AppProgram, ChatPrograms, OnPrograms, ProgramId, ProgramStopped, Programs as Listed, RpcError,
-    SessionId, Thread, ThreadId,
+    AppProgram, ChatPrograms, ItemId, OnPrograms, ProgramId, ProgramStopped, Programs as Listed,
+    RpcError, SessionId, Thread, ThreadId,
 };
 use serde_json::Value;
 
@@ -108,6 +108,15 @@ impl Programs {
             let bash = Shell::of(&ask.tool) == Shell::Bash;
             follower.asked(call, command, text("description"), bash);
         }
+    }
+
+    /// The calls of the chat's commands that keep a port open.
+    pub async fn listening(&self, chat: &ThreadId) -> HashSet<ItemId> {
+        let Some(follower) = self.follower(chat) else {
+            return HashSet::new();
+        };
+        let read = move || follower.listening(&mac::listening());
+        blocking(read).await.unwrap_or_default()
     }
 
     pub fn answered(&self, chat: &ThreadId, ask: &HookAsk) {

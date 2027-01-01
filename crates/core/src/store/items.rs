@@ -3,7 +3,7 @@ use std::thread;
 
 use anyhow::Context;
 use feresa_agents::claude::Position;
-use feresa_protocol::{Item, ItemId, SessionId, ThreadId, ThreadMeta};
+use feresa_protocol::{Item, ItemBody, ItemId, SessionId, ThreadId, ThreadMeta};
 use rusqlite::{Connection, Params, params};
 
 use super::{row, rows};
@@ -102,6 +102,14 @@ pub fn holding(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<Th
     let sql = r#"SELECT DISTINCT t.id FROM threads t JOIN items i ON i.thread_id = t.id
          WHERE t.session_id = ?1 AND i.json LIKE '%"held_back":true%'"#;
     rows(db, sql, [&session_id.0], |row| row.get(0).map(ThreadId))
+}
+
+/// Whether one of the chat's messages waits for its agent.
+pub fn has_queued(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<bool> {
+    let is_queued = |item: &Item| matches!(item.body, ItemBody::UserMessage { queued: true, .. });
+    Ok(with(db, thread_id, r#""queued":true"#)?
+        .iter()
+        .any(is_queued))
 }
 
 pub fn has(db: &Connection, thread_id: &ThreadId, item_id: &ItemId) -> anyhow::Result<bool> {

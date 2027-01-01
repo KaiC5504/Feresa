@@ -392,7 +392,7 @@ async fn a_failed_chat_is_retried_from_the_phone() {
     let retrying = desk.phone.retry(desk.id());
     within("retrying", retrying).await.unwrap();
     until("it is answered", || desk.is_told("ok")).await;
-    assert!(!desk.about().can_retry);
+    until("it has not failed", || !desk.about().can_retry).await;
     let retrying = desk.phone.retry(desk.id());
     let again = within("retrying what has not failed", retrying).await;
     assert!(matches!(again, Err(PhoneError::Failed { .. })), "{again:?}");

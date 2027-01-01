@@ -332,6 +332,7 @@ async fn work_still_running_is_told() {
         name: "npm run dev".into(),
         detail: None,
         by_subagent: false,
+        for_good: false,
         item_id: None,
         started_ms: 1,
         ended,

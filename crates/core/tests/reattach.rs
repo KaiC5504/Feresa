@@ -297,6 +297,14 @@ impl Client {
             .remove(0)
     }
 
+    /// A chat tells of what happened in it before its session is listed so.
+    async fn session_until(&mut self, status: SessionStatus) {
+        let listed = async { while self.session().await.status != status {} };
+        tokio::time::timeout(TIMEOUT, listed)
+            .await
+            .expect("timed out waiting for the session's status");
+    }
+
     async fn read_frame(&mut self) -> ServerFrame {
         loop {
             let message = tokio::time::timeout(TIMEOUT, self.ws.next())
@@ -703,6 +711,48 @@ async fn reattach_turns_remote_control_off_and_keeps_the_background_task() {
         ended.position < before.position,
         "it goes first once it ends"
     );
+    lab.finish(second).await;
+}
+
+#[tokio::test]
+async fn a_command_that_keeps_a_port_open_is_a_server_also_after_an_update() {
+    let policy = Policy {
+        servers_every: Duration::from_millis(300),
+        ..Policy::default()
+    };
+    let (lab, first, mut a) = Lab::with(policy).await;
+    let open = lab.folders.path().join("open");
+    let script = lab.folders.path().join("app.ps1");
+    let lines = "param($open)
+        while (-not (Test-Path $open)) { Start-Sleep -Milliseconds 50 }
+        $it = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $it.Start()
+        Start-Sleep 600";
+    std::fs::write(&script, lines).unwrap();
+    let mut chat = a.open(&lab.thread).await;
+    let command = format!(
+        "start powershell -NoProfile -ExecutionPolicy Bypass -File {} {}",
+        script.display(),
+        open.display()
+    );
+    a.send(&lab.thread, &command).await;
+    a.until(&mut chat, |s| {
+        idle(s) && !s.meta.background_tasks.is_empty()
+    })
+    .await;
+    assert_eq!(a.session().await.status, SessionStatus::Running);
+
+    std::fs::write(&open, "").unwrap();
+    let serves = |s: &ThreadState| s.meta.background_tasks.iter().any(|task| task.for_good);
+    a.until(&mut chat, serves).await;
+    a.session_until(SessionStatus::Idle).await;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    let chat = b.open(&lab.thread).await;
+    assert!(serves(&chat), "{:?}", chat.meta.background_tasks);
+    assert_eq!(b.session().await.status, SessionStatus::Idle);
     lab.finish(second).await;
 }
 

@@ -125,6 +125,7 @@ impl Tasks {
                         name: String::new(),
                         detail: None,
                         by_subagent: false,
+                        for_good: false,
                         item_id: None,
                         started_ms: at_ms,
                         ended: None,

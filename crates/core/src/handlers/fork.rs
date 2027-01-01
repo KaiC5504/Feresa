@@ -20,7 +20,6 @@ use crate::router::{
     Ctx, Router, blocking, conflict, internal, no_such_chat, no_such_project, not_found, refuse,
     unavailable,
 };
-use crate::session_work::not_here;
 use crate::starts::Start;
 use crate::store::items::{self, Row};
 use crate::store::sessions::{self, Place};
@@ -189,6 +188,7 @@ async fn make(
     let (from, agent) = (source.thread.id.clone(), source.thread.agent);
     let (beside, project) = (source.session.id.clone(), source.project.id.clone());
     let place = place.map(|(place, _)| place);
+    let work = core.session_work.clone();
     core.change(move |db, out| {
         let session = match place {
             Some(place) => {
@@ -209,7 +209,7 @@ async fn make(
             None => beside,
         };
         let there = sessions::get(db, &session)?;
-        if let Some(refused) = there.and_then(|session| not_here(&session.place)) {
+        if let Some(refused) = there.and_then(|session| work.refuses(&session)) {
             return Err(refuse(refused));
         }
         if threads::create_as(db, id.clone(), &session, agent)?.is_none() {

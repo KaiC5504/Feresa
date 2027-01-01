@@ -525,6 +525,7 @@ async fn a_chat_goes_back_right_after_a_command_in_the_background_has_ended() {
             name: "Build it".into(),
             detail: None,
             by_subagent: false,
+            for_good: false,
             item_id: None,
             started_ms: 1,
             ended,

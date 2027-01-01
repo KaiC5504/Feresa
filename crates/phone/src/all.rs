@@ -159,6 +159,23 @@ impl All {
         best
     }
 
+    /// The device the session is on now; `None` when no Home lists it any more.
+    pub fn with_session(&self, session_id: &str) -> Option<Arc<Device>> {
+        newest_copy(&self.shown(), session_id).map(|(device, ..)| device)
+    }
+
+    /// The other devices that still have the files of a session that left them.
+    pub fn leftovers(&self, session_id: &str, but: &Arc<Device>) -> Vec<String> {
+        let is_left = |it: &HomeSession| it.session_id == session_id && it.moved_to.is_some();
+        let others = self.shown().into_iter();
+        let others = others.filter(|device| !Arc::ptr_eq(device, but));
+        others
+            .filter(|device| device.shared.lock().home().iter().any(is_left))
+            .filter_map(|device| device.view())
+            .map(|device| device.name)
+            .collect()
+    }
+
     /// Has each message that no device can have yet go to the one its chat's session is on now,
     /// which may have moved since it was written.
     pub fn place_messages(&self) {

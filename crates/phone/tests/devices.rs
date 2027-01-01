@@ -611,3 +611,62 @@ async fn a_message_kept_at_both_as_the_app_ended_goes_once() {
     until("none waits", || waiting(&phone).is_empty()).await;
     assert_eq!((sent_to(&laptop), sends(&laptop)), (vec!["once".into()], 1));
 }
+
+#[tokio::test]
+async fn a_session_is_deleted_on_the_device_it_is_on() {
+    let dir = tempdir().unwrap();
+    let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
+    let asked = |device: &Pc| {
+        let said = device.said();
+        let deletes = said
+            .requests
+            .iter()
+            .filter_map(|(_, request)| match request {
+                Request::DeleteSession { session_id } => Some(session_id.clone()),
+                _ => None,
+            });
+        deletes.collect::<Vec<_>>()
+    };
+    let refusal = "Something is still running in it.";
+    laptop.said().keeps_session = Some(refusal.into());
+    let refused = soon(phone.delete_session("two".into())).await;
+    assert_eq!(refused.unwrap_err().to_string(), refusal);
+    assert_eq!(sessions(&phone), ["one", "two"]);
+
+    laptop.said().keeps_session = None;
+    let note = soon(phone.delete_session("two".into())).await.unwrap();
+    assert_eq!(note.as_deref(), Some("Its branch stays."));
+    assert_eq!((asked(&pc), asked(&laptop).len()), (Vec::new(), 2));
+    laptop.tell(Event::Home {
+        changed: Vec::new(),
+        removed: vec!["two".into()],
+    });
+    until("it leaves Home", || sessions(&phone) == ["one"]).await;
+    // Nobody is asked of one that is gone.
+    assert_eq!(soon(phone.delete_session("two".into())).await, Ok(None));
+    assert_eq!(asked(&laptop).len(), 2);
+}
+
+#[tokio::test]
+async fn a_deleted_session_that_moved_names_the_device_with_its_old_files() {
+    let dir = tempdir().unwrap();
+    let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
+    let left = HomeSession {
+        moved_to: Some("Laptop".into()),
+        ..on_the_laptop(1)
+    };
+    pc.tell(Event::Home {
+        changed: vec![moved(Group::Working, None, 7), left],
+        removed: Vec::new(),
+    });
+    until("the phone heard the PC", || {
+        let home = phone.home();
+        home.sessions.iter().any(|it| it.epoch == Some(7))
+    })
+    .await;
+    let note = soon(phone.delete_session("two".into())).await.unwrap();
+    let name = pc.said().name.clone();
+    let stays = format!("Its files from before it moved are still on {name}. Delete them there.");
+    assert_eq!(note, Some(format!("Its branch stays.\n{stays}")));
+    assert!(laptop.said().home.iter().all(|it| it.session_id != "two"));
+}

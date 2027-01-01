@@ -29,10 +29,10 @@ fn seconds(line: &str, shell: Shell) -> f64 {
     Line::new(line, shell, HashMap::new()).seconds()
 }
 
-struct Line<'a> {
-    text: &'a str,
-    shell: Shell,
-    commands: Vec<Command>,
+pub(super) struct Line {
+    pub(super) text: String,
+    pub(super) shell: Shell,
+    pub(super) commands: Vec<Command>,
     /// What each variable is first set to.
     variables: HashMap<String, String>,
 }
@@ -56,7 +56,7 @@ struct Step<'a> {
     sums: Vec<&'a str>,
 }
 
-const KEYS: [&str; 14] = [
+pub(super) const KEYS: [&str; 14] = [
     "while", "until", "for", "do", "done", "if", "then", "elif", "else", "fi", "{", "}", "!",
     "time",
 ];
@@ -74,6 +74,23 @@ fn ends_after(once: f64, limit: Option<Limit>) -> f64 {
         Some(Limit::Rounds(rounds)) => once * rounds.max(1.0),
         Some(Limit::Seconds(seconds)) => seconds.max(once),
     }
+}
+
+/// The flags in one option of `ssh`, without one that takes a value.
+pub(super) fn ssh_flags(option: &str) -> &str {
+    let flags = option.strip_prefix('-').unwrap_or_default();
+    let end = flags.find(|flag| !SSH_FLAGS.contains(flag));
+    &flags[..end.unwrap_or(flags.len())]
+}
+
+/// The host and what follows it.
+pub(super) fn after_ssh_options<'a, 'b>(texts: &'b [&'a str]) -> &'b [&'a str] {
+    let mut rest = texts;
+    while let Some(option) = rest.first().filter(|it| it.starts_with('-')) {
+        let valued = ssh_flags(option).len() + 2 == option.len();
+        rest = rest.get(if valued { 2 } else { 1 }..).unwrap_or_default();
+    }
+    rest
 }
 
 /// `5`, `0.5s`, `10m`.
@@ -151,9 +168,14 @@ fn asked(steps: &[Step]) -> Vec<Vec<String>> {
     steps.iter().flat_map(of).collect()
 }
 
-impl<'a> Line<'a> {
-    fn new(text: &'a str, shell: Shell, mut variables: HashMap<String, String>) -> Line<'a> {
-        let commands = split(text, shell);
+impl Line {
+    pub(super) fn new(
+        text: impl Into<String>,
+        shell: Shell,
+        mut variables: HashMap<String, String>,
+    ) -> Line {
+        let text = text.into();
+        let commands = split(&text, shell);
         for command in &commands {
             let words = &command.words;
             if shell == Shell::PowerShell {
@@ -444,7 +466,13 @@ impl<'a> Line<'a> {
     }
 
     /// How long one program waits.
-    fn run(&self, mut words: &[Word], input: &str) -> f64 {
+    fn run(&self, words: &[Word], input: &str) -> f64 {
+        let (words, most) = self.unwrapped(words);
+        self.waits(words, input).min(most)
+    }
+
+    /// The program that `nohup`, `timeout` and the like run, and how long it may take.
+    pub(super) fn unwrapped<'w>(&self, mut words: &'w [Word]) -> (&'w [Word], f64) {
         let mut most = f64::INFINITY;
         let mut wrapped = false;
         while let Some(first) = words.first() {
@@ -475,7 +503,37 @@ impl<'a> Line<'a> {
             };
             wrapped |= !sets;
         }
-        self.waits(words, input).min(most)
+        (words, most)
+    }
+
+    /// The lines that a shell, `ssh` or another device is given to run.
+    pub(super) fn handed(&self, words: &[Word], input: &str) -> Vec<Line> {
+        let Some(first) = words.first() else {
+            return Vec::new();
+        };
+        let texts: Vec<&str> = words[1..].iter().map(|it| it.text.as_str()).collect();
+        let lines = match program(first).as_str() {
+            "ssh" => {
+                let rest = after_ssh_options(&texts);
+                let line = rest.get(1..).unwrap_or_default().join(" ");
+                let given = line.is_empty() || line.split(' ').next().is_some_and(is_shell);
+                let given = given.then(|| input.to_owned());
+                let lines = [Some(line), given].into_iter().flatten();
+                lines.map(|line| (line, Shell::Bash)).collect()
+            }
+            // `feresa-core on <device> -- <line>`
+            "feresa-core" => {
+                let at = texts.iter().position(|it| *it == "--");
+                at.map(|at| (texts[at + 1..].join(" "), Shell::Bash))
+                    .into_iter()
+                    .collect()
+            }
+            _ => given_to_shell(words).into_iter().collect::<Vec<_>>(),
+        };
+        let lines = lines.into_iter();
+        lines
+            .map(|(line, shell)| Line::new(line, shell, self.variables.clone()))
+            .collect()
     }
 
     fn waits(&self, words: &[Word], input: &str) -> f64 {
@@ -484,7 +542,6 @@ impl<'a> Line<'a> {
         };
         let name = program(first);
         let texts: Vec<&str> = rest.iter().map(|it| it.text.as_str()).collect();
-        let inner = |line: &str, shell| Line::new(line, shell, self.variables.clone()).seconds();
         match name.as_str() {
             "start-sleep" | "sleep" if self.shell == Shell::PowerShell => {
                 let in_ms = texts.iter().any(|it| it.to_lowercase().starts_with("-m"));
@@ -502,31 +559,10 @@ impl<'a> Line<'a> {
                         && texts.contains(&"--watch");
                 if watches { f64::INFINITY } else { 0.0 }
             }
-            "ssh" => {
-                let mut rest = &texts[..];
-                while let Some(option) = rest.first().filter(|it| it.starts_with('-')) {
-                    let alone = option[1..].chars().all(|flag| SSH_FLAGS.contains(flag))
-                        || option.len() > 2;
-                    rest = rest.get(if alone { 1 } else { 2 }..).unwrap_or_default();
-                }
-                let line = rest.get(1..).unwrap_or_default().join(" ");
-                let given = line.is_empty() || line.split(' ').next().is_some_and(is_shell);
-                inner(&line, Shell::Bash)
-                    + if given {
-                        inner(input, Shell::Bash)
-                    } else {
-                        0.0
-                    }
+            _ => {
+                let lines = self.handed(words, input);
+                lines.iter().map(Line::seconds).sum()
             }
-            // `feresa-core on <device> -- <line>`
-            "feresa-core" => {
-                let line = texts.iter().position(|it| *it == "--");
-                line.map_or(0.0, |at| inner(&texts[at + 1..].join(" "), Shell::Bash))
-            }
-            name if is_shell(name) => {
-                given_to_shell(words).map_or(0.0, |(line, shell)| inner(&line, shell))
-            }
-            _ => 0.0,
         }
     }
 }
@@ -555,7 +591,7 @@ fn sent_off(steps: &[Step], group: usize) -> std::ops::Range<usize> {
 type Parts = (std::ops::Range<usize>, std::ops::Range<usize>);
 
 /// What a loop of PowerShell asks and does, or `None` for the `while` at the end of a `do`.
-fn parts_of(commands: &[Command], at: usize) -> Option<Parts> {
+pub(super) fn parts_of(commands: &[Command], at: usize) -> Option<Parts> {
     let (depth, within) = (commands[at].blocks.len(), commands[at].within.len());
     let same = |from: usize, id: fn(&Command) -> &Vec<usize>, level: usize| {
         let from = from.min(commands.len());

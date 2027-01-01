@@ -2,6 +2,7 @@
 //! talks to it through commands.
 
 mod agents;
+mod for_good;
 mod freeze;
 mod notices;
 pub mod policy;
@@ -266,6 +267,8 @@ pub(crate) struct Doing {
     /// `Chat` or `Question` while a turn runs or the owner's answer is waited for.
     pub turn: Option<RunningKind>,
     pub background: Vec<BackgroundTask>,
+    /// A message waits in the chat's queue.
+    pub unsent: bool,
 }
 
 /// Which of a chat's items a watcher needs, wherever they are in it.
@@ -276,6 +279,8 @@ pub(crate) struct Watched {
     pub items: Vec<Item>,
     /// Its list of steps is left from before the owner's last message.
     pub old_steps: bool,
+    /// The commands it waits for in the background, by name.
+    pub waits_for: Vec<String>,
 }
 
 pub(crate) enum Answer {

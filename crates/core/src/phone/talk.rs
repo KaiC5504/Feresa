@@ -11,8 +11,8 @@ use feresa_phone_protocol::{
     NotifyTrouble, OfferedFiles, OtherDevice, PcFrame, Reply, Request, VERSION, decode_request,
 };
 use feresa_protocol::{
-    ItemId, PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
-    ThreadMarkRead, ThreadMarkReadParams,
+    ItemId, PhoneLink, RpcError, SessionId, Thread, ThreadClose, ThreadCloseParams,
+    ThreadEventData, ThreadId, ThreadMarkRead, ThreadMarkReadParams,
 };
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -446,6 +446,19 @@ impl Talk {
                     }
                 });
             }
+            Request::DeleteSession { session_id } => {
+                let core = self.core.clone();
+                self.see_through(id, async move {
+                    let deleted = core.delete_finished(SessionId(session_id)).await;
+                    deleted.map_or_else(refused, |it| {
+                        let stays = [it.branch_stays, it.folders_stay].into_iter().flatten();
+                        let note = stays.collect::<Vec<_>>().join("\n");
+                        Reply::Deleted {
+                            note: Some(note).filter(|note| !note.is_empty()),
+                        }
+                    })
+                });
+            }
             Request::PictureSeen { number, .. } => {
                 if let Some(looking) = &self.looking {
                     looking.seen(number);
@@ -872,6 +885,7 @@ fn is_brief(request: &Request) -> bool {
         } => videos.len() <= MOST_VIDEOS && are_short([thread_id].into_iter().chain(videos)),
         Request::PicturePart { picture_id, .. } => are_short([picture_id]),
         Request::ProjectIcon { icon } => are_short([icon]),
+        Request::DeleteSession { session_id } => are_short([session_id]),
         Request::SendNow { thread_id, item_id }
         | Request::RewindCheck { thread_id, item_id }
         | Request::ForkCheck { thread_id, item_id }

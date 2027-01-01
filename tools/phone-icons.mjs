@@ -14,6 +14,7 @@ const ICONS = {
   agents: "chat.agents",
   attach: "chat.clip",
   back: "ui.back",
+  bin: "ui.bin",
   branch: "chat.branch",
   bulb: "chat.bulb",
   chat: "ui.chat",

@@ -109,7 +109,10 @@ impl ThreadTask {
             .call(move |db| sessions::place(db, &id))
             .await
         {
-            Ok(Some((place, _))) => Ok(not_here(&place)),
+            Ok(Some((place, _))) => {
+                let going = || self.core.session_work.is_going(&self.session_id);
+                Ok(not_here(&place).or_else(going))
+            }
             Ok(None) => Ok(Some(not_found("That session does not exist."))),
             Err(err) => Err(internal(err.context("reading where a session runs"))),
         }
@@ -236,8 +239,12 @@ impl ThreadTask {
     }
 
     pub(super) fn doing(&self) -> Doing {
+        let unsent = !self.queued().is_empty();
         if self.asleep {
-            return Doing::default();
+            return Doing {
+                unsent,
+                ..Doing::default()
+            };
         }
         let meta = &self.state.meta;
         let turn = if self.state.items.iter().any(|item| is_waiting(&item.body)) {
@@ -254,6 +261,7 @@ impl ThreadTask {
         Doing {
             turn,
             background: self.tasks_running().cloned().collect(),
+            unsent,
         }
     }
 }

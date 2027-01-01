@@ -533,6 +533,39 @@ async fn an_ask_is_found_however_much_came_after_it() {
     lab.stop().await;
 }
 
+#[tokio::test]
+async fn a_session_that_waits_for_a_command_stays_among_the_working_ones_and_names_it() {
+    let mut lab = Lab::new().await;
+    let (_, agent) = lab.chat("Ships").await;
+    let task = BackgroundTask {
+        id: "c1".into(),
+        kind: TaskKind::Command,
+        name: "Wait for the checks".into(),
+        detail: Some("gh pr checks 5 --watch".into()),
+        by_subagent: false,
+        for_good: false,
+        item_id: None,
+        started_ms: 1_000,
+        ended: None,
+    };
+    let meta = ThreadMeta {
+        background_tasks: vec![task],
+        ..ThreadMeta::default()
+    };
+    agent.begins("t1").await;
+    agent.emit(ThreadEvent::Meta { meta }).await;
+    agent.ends("t1").await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    link.home_until(&mut home, |home| {
+        home.iter().any(|it| {
+            it.group == Group::Working && it.line.as_deref() == Some("Wait for the checks")
+        })
+    })
+    .await;
+    lab.stop().await;
+}
+
 fn is_not_taken(reply: &Reply) -> bool {
     let code = Failure::Unavailable;
     matches!(reply, Reply::Failed { code: got, .. } if *got == code)

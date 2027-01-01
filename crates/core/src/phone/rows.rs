@@ -261,7 +261,7 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
                 StepStatus::Done => (
                     PcCardKind::SafeToRemove,
                     "Safe to remove",
-                    format!("Delete the session on {pc}"),
+                    format!("Delete it with the bin on Home, or on {pc}"),
                 ),
                 status if is_open(status) => (
                     PcCardKind::Other,

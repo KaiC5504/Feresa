@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use feresa_protocol::{
-    DeleteCheck, Empty, GithubKind, GithubLink, MadeCheck, MadeSize, OnSessionChanged,
+    DeleteCheck, Empty, ErrorCode, GithubKind, GithubLink, MadeCheck, MadeSize, OnSessionChanged,
     OnSessionMaking, OnSessionRemoved, OnThreadChanged, Project, ProjectId, RpcError, Session,
     SessionCreate, SessionCreateParams, SessionDelete, SessionDeleteCheck,
     SessionDeleteCheckParams, SessionDeleteParams, SessionDeleted, SessionFinish, SessionFromOwn,
@@ -505,63 +505,128 @@ async fn made_besides(
 }
 
 async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted, RpcError> {
-    let (session, _working) = ctx
-        .core
-        .work_unless(&params.session_id, on_the_move)
-        .await?;
-    let session = with_its_branch(&ctx.core, session).await;
+    delete_as(&ctx.core, params, false).await
+}
+
+impl Core {
+    /// Deletes a session that is safe to remove, and nothing else: for who sees no more of it than
+    /// that, and can agree to no loss. One that is gone already is deleted too.
+    pub async fn delete_finished(
+        self: &Arc<Self>,
+        session_id: SessionId,
+    ) -> Result<SessionDeleted, RpcError> {
+        let id = session_id.clone();
+        let params = SessionDeleteParams {
+            session_id,
+            delete_branch: true,
+            force: false,
+            agreed: None,
+        };
+        let deleted = async {
+            let _going = self.hold_to_delete(&id).await?;
+            // Asked first too, so what works in the session is held no longer than this takes.
+            ensure_finished(self, &id).await?;
+            delete_as(self, params, true).await
+        };
+        let deleted = deleted.await;
+        if deleted.is_err() {
+            let is_gone = |it: RpcError| it.code == ErrorCode::NotFound;
+            if self.session(&id).await.is_err_and(is_gone) {
+                return Ok(SessionDeleted::default());
+            }
+            // A chat that was about to start its agent was kept from it.
+            self.threads.wake(self, &id).await;
+        }
+        deleted
+    }
+}
+
+/// Refuses unless the session is still marked safe to remove and nothing of it is left to do.
+/// That stays so only while the session is held for its delete.
+async fn ensure_finished(core: &Arc<Core>, id: &SessionId) -> Result<(), RpcError> {
+    if !core.session(id).await?.safe_to_remove {
+        return Err(conflict("It is not marked as safe to remove any more."));
+    }
+    if let Some(stage) = stage(core, id).await? {
+        return Err(conflict(stage.left()));
+    }
+    let running = core.threads.running(core, id, None).await;
+    if !running.map_err(internal)?.is_empty() {
+        return Err(conflict("Something is still running in it."));
+    }
+    let unsent = core.threads.has_unsent(core, id).await;
+    if unsent.map_err(internal)? {
+        return Err(conflict("A message in it was not sent yet."));
+    }
+    if !core.terminals.busy_at_rest(core, id).await?.is_empty() {
+        return Err(conflict("A program is still running in its terminal."));
+    }
+    Ok(())
+}
+
+async fn delete_as(
+    core: &Arc<Core>,
+    params: SessionDeleteParams,
+    only_finished: bool,
+) -> Result<SessionDeleted, RpcError> {
+    let (session, _working) = core.work_to_delete(&params.session_id).await?;
+    let session = with_its_branch(core, session).await;
     let id = params.session_id.clone();
-    let reused = ctx.core.db(move |db| store::reuses_branch(db, &id)).await?;
+    let reused = core.db(move |db| store::reuses_branch(db, &id)).await?;
     let delete_branch = params.delete_branch && !reused;
-    let told = agreed_to(&ctx.core, params.agreed)?;
+    let told = agreed_to(core, params.agreed)?;
     let agreed = if params.force {
         &Agreed::Anything
     } else {
         &told
     };
-    let shared = shares_worktree(&ctx.core, &session).await?;
-    let sent = sent_of(&ctx.core, &session).await;
+    let shared = shares_worktree(core, &session).await?;
+    let sent = sent_of(core, &session).await;
+    let see_all = if only_finished {
+        ""
+    } else {
+        " Delete the session again to see all it would lose."
+    };
     let ensure_nothing_lost = async |shared: bool| {
-        let stage = stage(&ctx.core, &session.id).await?;
+        let stage = stage(core, &session.id).await?;
         if let Some(number) = stage.and_then(Stage::merging)
             && !agreed.covers_merge(number)
         {
             return Err(conflict(format!(
-                "Feresa still waits to merge #{number}, and would not merge it any more. Delete the session again to see all it would lose."
+                "Feresa still waits to merge #{number}, and would not merge it any more.{see_all}"
             )));
         }
         if !shared {
             worktrees::ensure_nothing_lost(&session, &sent, delete_branch, agreed).await?;
         }
-        for folder in made_besides(&ctx.core, &session, shared).await? {
+        for folder in made_besides(core, &session, shared).await? {
             if let Ok(survey) = &folder.holds
                 && !told.covers(&survey.losses)
             {
                 return Err(conflict(format!(
-                    "{} has work that is not saved. Delete the session again to see all it would lose.",
+                    "{} has work that is not saved.{see_all}",
                     folder.path.display()
                 )));
             }
+        }
+        if only_finished {
+            ensure_finished(core, &session.id).await?;
         }
         Ok(())
     };
     // Refused before anything stops, so a refusal leaves running chats running.
     ensure_nothing_lost(shared).await?;
     // The agents and terminals working in the folder end before the folder goes.
-    ctx.core
-        .threads
+    core.threads
         .forget(Scope::Session(params.session_id.clone()))
         .await;
-    ctx.core
-        .terminals
-        .close_session(&ctx.core, &session.id)
-        .await?;
+    core.terminals.close_session(core, &session.id).await?;
     // One at a time, and asked again: of two sessions deleted from one folder, the last takes it.
-    let removing = ctx.core.worktree_removals.lock().await;
-    let shared = shares_worktree(&ctx.core, &session).await?;
+    let removing = core.worktree_removals.lock().await;
+    let shared = shares_worktree(core, &session).await?;
     ensure_nothing_lost(shared).await?;
     let besides = made::Scope::Delete(told.clone());
-    let folders = made::remove_alone(&ctx.core, &session.id, &besides, &removing).await;
+    let folders = made::remove_alone(core, &session.id, &besides, &removing).await;
     let folders_stay = match folders {
         Ok(folders) => folders_stay(&folders),
         // The session can still go; its folders could keep it here for good.
@@ -575,13 +640,12 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
     } else {
         worktrees::remove(&session, &sent, delete_branch, agreed).await?
     };
-    moves::forget_work(&ctx.core, &session).await;
+    moves::forget_work(core, &session).await;
     let id = params.session_id.clone();
     let has_leftover = left.is_some();
     // One being merged right now is merged, and what follows it still runs.
-    let held = landing::hold(&ctx.core).await;
-    let deleted = ctx
-        .core
+    let held = landing::hold(core).await;
+    let deleted = core
         .change(move |db, out| {
             let threads = threads::list(db, &id)?;
             let deleted = store::delete(db, &id)?;
@@ -598,18 +662,15 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
         .await?;
     drop((removing, held));
     if has_leftover {
-        ctx.core.leftover_added.notify_one();
+        core.leftover_added.notify_one();
     }
     let Some(threads) = deleted else {
         return Err(not_found("That session does not exist."));
     };
-    ctx.core
-        .threads
-        .forget(Scope::Session(params.session_id))
-        .await;
-    images::delete(&ctx.core.config.data_dir, threads.clone()).await;
-    videos::delete(&ctx.core, threads).await;
-    crate::rewind::forget(&ctx.core.config.data_dir, &session.id).await;
+    core.threads.forget(Scope::Session(params.session_id)).await;
+    images::delete(&core.config.data_dir, threads.clone()).await;
+    videos::delete(core, threads).await;
+    crate::rewind::forget(&core.config.data_dir, &session.id).await;
     Ok(SessionDeleted {
         branch_stays,
         folders_stay,

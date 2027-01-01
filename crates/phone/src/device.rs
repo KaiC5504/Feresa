@@ -28,7 +28,7 @@ use crate::{LinkState, PairedDevice, PhoneError, broken, files, for_ever, lock};
 pub const PATIENCE: Duration = Duration::from_secs(10);
 /// A changed file can take git a while to compare.
 const LONG_PATIENCE: Duration = Duration::from_secs(30);
-/// A session of its own gets a copy of the whole repository.
+/// A session of its own gets a copy of the whole repository, which goes again with it.
 const FORK_PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// How long the connection may outlast the app's leaving the front, for the rest of its log.
 const LAST_LOG: Duration = Duration::from_secs(2);
@@ -416,7 +416,7 @@ impl Device {
 /// Asks the PC once, on the connection there is or the next one.
 pub async fn call(shared: &Arc<Shared>, request: Request) -> Result<Reply, PhoneError> {
     let patience = match &request {
-        Request::Fork { .. } => FORK_PATIENCE,
+        Request::Fork { .. } | Request::DeleteSession { .. } => FORK_PATIENCE,
         _ => LONG_PATIENCE,
     };
     if shared.lock().pairing.is_none() {
