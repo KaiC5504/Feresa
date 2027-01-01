@@ -40,8 +40,8 @@ Judge it (`docs/decisions.md` §2). Push once either way, so CI runs once.
 1. Commit on the branch without pushing.
 2. Have one fresh Opus agent review it, once, while §2's tests run: give it the worktree path, `git diff origin/main...HEAD`, the issue, and the `docs/decisions.md` sections that apply, not your own conclusions, and ask for bugs, broken owner decisions, and missing tests in normal use, verified against the code. Fix what holds up in normal use, and anything that could lose data, open a security hole or not be undone. List other rare cases in the report. Rerun only the tests the fixes touch.
 3. Push the branch and `gh pr create` with `Fixes #n` and a short body, no attribution lines.
-4. Call `merge_when_passed` with the subject `Merge: <what it does> (#n)` and a body of one or two lines, write the report (§5) and end your turn. Feresa merges once CI has passed; never wait for it or merge yourself.
-5. When Feresa writes that a check failed, read its log. A failed `repeat` job has found a test that fails at random (`CLAUDE.md`, "Passing CI"): fix it, never run that job again. So is a job that passes when run again with nothing changed. Otherwise fix the cause, run only the failed tests locally, push all the fixes together, and call `merge_when_passed` again.
+4. Call `merge_when_passed` with the subject `Merge: <what it does> (#n)` and a body of one or two lines, then `finish_session`, write the report (§5) and end your turn. Feresa merges once CI has passed, and shows that the session is safe to remove once the staging is done too; never wait for it or merge yourself, and never write that the session can be deleted before `finish_session` has said so.
+5. When Feresa writes that a check failed, read its log. A failed `repeat` job has found a test that fails at random (`CLAUDE.md`, "Passing CI"): fix it, never run that job again. So is a job that passes when run again with nothing changed. Otherwise fix the cause, run only the failed tests locally, push all the fixes together, and call `merge_when_passed` and `finish_session` again.
 
 ## 4. Stage it for the owner
 

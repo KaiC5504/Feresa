@@ -9,6 +9,8 @@
 
 Then call finish_session in the same turn as you say the work is done. Tell it, in plain words, what was completed (for each issue, or without one) and how to test it: the steps, and what the owner should see, or one line saying that there is nothing to try. The owner reads both on the card. It checks with git, removes this session's extra worktrees and temp files, and shows the owner that the session is safe to remove. If it names something left, deal with that and call it again.
 
+After merge_when_passed, call it in the same turn. When nothing but the merge is left, it says so and Feresa keeps what you wrote: once the merge and what the project runs after it are done, Feresa checks again by itself and shows the card, or tells you what is left. Until it has said that the session is safe to remove, never write that it is, or that the owner can delete it: they delete it at once.
+
 It can count scratch repositories in this session's temp folder, such as ones a test run left. Look at what they are. When your own commands made all of them and nothing in them is wanted, call it again with the code it gave, and Feresa deletes them.
 
 ## What is not yours

@@ -22,9 +22,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AfterMergePropose, AgentCall, AppUse, BrowserUse, Device, DeviceList, DraftCreate,
+    AfterMergePropose, AgentCall, AppUse, BrowserUse, Completed, Device, DeviceList, DraftCreate,
     DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate,
-    DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, GithubChangeIssue,
+    DraftUpdateParams, Empty, FileAsk, FileAskParams, FinishCard, FolderAsk, GithubChangeIssue,
     GithubChangeIssueParams, GithubRead, IssueDraft, LandingAsk, LandingAskParams,
     LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, MAYBE_DONE, MCP_SERVER, MoveCheck,
     MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
@@ -350,7 +350,8 @@ impl Server {
         Ok(done.text)
     }
 
-    /// The words go to the card from the call itself, so the core is not sent them.
+    /// The words go to the card from the call itself. The core needs them only for a card it shows
+    /// later.
     fn finish(&self, arguments: Value) -> Result<String, String> {
         let args: FinishArgs = parse("finish_session", arguments)?;
         if args.summary.trim().is_empty() {
@@ -363,9 +364,23 @@ impl Server {
         if !says(&args.how_to_test) {
             return Err("Say in how_to_test how the owner can try it and what they should see. When nothing changed that they could try, say that in one line.".into());
         }
+        let trimmed = |lines: Vec<String>| {
+            let lines = lines.into_iter().map(|line| line.trim().to_owned());
+            lines.filter(|line| !line.is_empty()).collect::<Vec<_>>()
+        };
+        let completed = args.completed.into_iter().map(|one| Completed {
+            issue: one.issue.as_u64(),
+            done: trimmed(one.done),
+        });
+        let card = FinishCard {
+            summary: args.summary.trim().to_owned(),
+            completed: completed.filter(|one| !one.done.is_empty()).collect(),
+            how_to_test: trimmed(args.how_to_test),
+        };
         let params = SessionFinishParams {
             thread_id: self.thread_id.clone(),
             scratch_repositories: args.scratch_repositories,
+            card: Some(card),
         };
         let report = self.call_within::<SessionFinish>(params, FINISH_TIMEOUT)?;
         Ok(report.text())
@@ -688,6 +703,8 @@ struct FinishArgs {
 
 #[derive(Deserialize)]
 struct CompletedArgs {
+    #[serde(default)]
+    issue: Value,
     #[serde(default)]
     done: Vec<String>,
 }
@@ -1060,7 +1077,7 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
     tools.extend([
         tool(
             "finish_session",
-            "When the work this session was started for is finished, or the owner asks whether the session can be removed: check that everything is saved, then call this. Feresa checks it with git, removes the extra worktrees and temp files this session made, and shows the owner that the session is safe to remove, or tells you what is left. Never delete other sessions' worktrees, branches or files; ask the owner about anything you are not sure is yours.",
+            "When the work this session was started for is finished, or the owner asks whether the session can be removed: check that everything is saved, then call this. Feresa checks it with git, removes the extra worktrees and temp files this session made, and shows the owner that the session is safe to remove, or tells you what is left. After merge_when_passed, call it in the same turn: Feresa then checks again by itself once the merge is done, and shows it then. Never say that a session is safe to remove, or can be deleted, before this has said so. Never delete other sessions' worktrees, branches or files; ask the owner about anything you are not sure is yours.",
             json!({
                 "summary": text("One line on what the session did."),
                 "completed": {

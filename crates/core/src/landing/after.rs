@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use feresa_protocol::{
     AfterMerge, AfterMergeDecideParams, AfterMergeProposeParams, AfterMergeState, NoticeKind,
-    OnAfterMergeChanged, Project, ProjectId, RpcError,
+    OnAfterMergeChanged, Project, ProjectId, RpcError, SessionId,
 };
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -149,7 +149,8 @@ pub(super) fn start_due(core: &Arc<Core>, all: &[Kept], commands: &mut JoinSet<(
         if !lock(&core.landings.running).insert(project.clone()) {
             continue;
         }
-        let its = |it: &&Kept| !it.waits() && it.project == project;
+        let is_due = |it: &Kept| matches!(it.step, Step::Merged { .. });
+        let its = |it: &&Kept| is_due(it) && it.project == project;
         let ids: Vec<i64> = all.iter().filter(its).map(|it| it.id).collect();
         let runs = Runs {
             core: core.clone(),
@@ -199,13 +200,7 @@ impl Runs {
             Some((project, command)) => Some(self.run(project, command).await),
             None => None,
         };
-        ids = merged.iter().map(|kept| kept.id).collect();
-        let forget = core.store.call(move |db| {
-            for id in ids {
-                store::remove(db, id)?;
-            }
-            Ok(())
-        });
+        let mut told = None;
         match ended {
             None => {}
             Some(Ok(took)) => {
@@ -215,17 +210,33 @@ impl Runs {
                     say.await;
                 }
             }
-            Some(Err(why)) => self.tell_one(&merged, &why).await,
+            Some(Err(why)) => told = self.tell_one(&merged, &why).await,
         }
-        forget.await
+        ids = merged.iter().map(|kept| kept.id).collect();
+        let next = core.store.call(move |db| {
+            let mut ended = store::list(db)?;
+            ended.retain(|kept| ids.contains(&kept.id));
+            for mut kept in ended {
+                // The one that looks into the failure finishes again after that.
+                if told.as_ref() == Some(&kept.session) {
+                    store::remove(db, kept.id)?;
+                } else {
+                    kept.step = Step::Ended;
+                    store::set(db, &kept)?;
+                }
+            }
+            Ok(())
+        });
+        next.await
     }
 
     /// The chat merged last that can still be told. When all of them are gone, the project's
     /// newest chat shows it and its Claude is left alone.
-    async fn tell_one(&self, merged: &[Kept], why: &str) {
+    /// Answers the session that was told.
+    async fn tell_one(&self, merged: &[Kept], why: &str) -> Option<SessionId> {
         for kept in merged.iter().rev() {
             match tell(&self.core, kept, why).await {
-                Ok(()) => return,
+                Ok(()) => return Some(kept.session.clone()),
                 Err(err) => tracing::warn!("a chat could not be told: {}", err.message),
             }
         }
@@ -240,6 +251,7 @@ impl Runs {
                 .say(&self.core, &chat, NoticeKind::Error, text);
             say.await;
         }
+        None
     }
 
     /// How long it took, or what the chat is told of its failure.
@@ -275,7 +287,7 @@ impl Runs {
             });
         };
         Err(format!(
-            "the command that runs after a merge in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner.",
+            "the command that runs after a merge in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner. The session is not shown as safe to remove before you call finish_session again.",
             project.name,
             log.display(),
             tail(&text)

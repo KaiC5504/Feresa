@@ -245,6 +245,7 @@ fn mcp() {
             {
                 let report = feresa_protocol::FinishReport {
                     safe: true,
+                    later: false,
                     left: Vec::new(),
                     facts: vec!["Nothing is still running".into()],
                     still_here: Vec::new(),

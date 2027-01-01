@@ -6,14 +6,14 @@ use crate::{
     AppAsked, AppPrograms, AppUseParams, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked,
     BrowserForgetParams, BrowserHistoryParams, BrowserLookedParams, BrowserPictureParams,
     BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams, BrowserVisitParams, Changes,
-    ChatPrograms, ContextReport, Decision, DefaultBranches, DeleteCheck, DeviceCheckProjectParams,
-    DeviceCheckUp, DeviceCheckUpParams, DeviceDefaultBranchParams, DeviceFolders,
-    DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams, DevicePairConfirmParams,
-    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
-    DeviceSendFilesParams, DeviceSendProjectParams, DeviceSetRunsFolderParams,
-    DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
-    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
-    DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
+    ChatPrograms, Completed, ContextReport, Decision, DefaultBranches, DeleteCheck,
+    DeviceCheckProjectParams, DeviceCheckUp, DeviceCheckUpParams, DeviceDefaultBranchParams,
+    DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams,
+    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
+    DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams, DeviceSendProjectParams,
+    DeviceSetRunsFolderParams, DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks,
+    DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams,
+    DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
     FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
     FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangeParams, GithubChangedIssue,
     GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
@@ -406,11 +406,27 @@ pub struct SessionFinishParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub scratch_repositories: Option<String>,
+    /// What Claude wrote for the card, which Feresa shows by itself when a merge has to end first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub card: Option<FinishCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FinishCard {
+    pub summary: String,
+    pub completed: Vec<Completed>,
+    pub how_to_test: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct FinishReport {
     pub safe: bool,
+    /// Nothing is left but the merge Feresa waits for, or what runs after it. It checks again by
+    /// itself after that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub later: bool,
     /// What keeps the session from being safe to remove.
     pub left: Vec<String>,
     /// What Feresa found and removed.
@@ -455,6 +471,10 @@ impl FinishReport {
             return text;
         }
         let mut text = format!("Not safe to remove yet:{}", dashed(&self.left));
+        if self.later {
+            return text
+                + "\nNothing else is left. Feresa checks again by itself after that and then shows the owner the card with what you wrote, so do not wait and do not call this again, unless you work on in this session before that: then call it again when that is done, or no card is shown. Until then never say that the session is safe to remove, done with or can be deleted: say that Feresa shows it here once it is. End your turn.";
+        }
         if !self.facts.is_empty() {
             text += &format!("\nDone:{}", dashed(&self.facts));
         }
@@ -907,8 +927,8 @@ methods! {
     /// The repositories in its sessions' temp folders that hold unsaved work, or have to stay, in
     /// the answer's `made`.
     ProjectRemoveCheck = "project.remove_check": ProjectRemoveCheckParams => DeleteCheck;
-    /// Its sessions' temp folders go with it; unsaved work in them that `agreed` does not tell of
-    /// answers `conflict`. Worktrees and the project's own folder stay.
+    /// Its sessions' temp folders go with it; unsaved work in them, or a pull request that waits to
+    /// be merged, that `agreed` does not tell of answers `conflict`. Worktrees and the project's own folder stay.
     ProjectRemove = "project.remove": ProjectRemoveParams => Empty;
     /// Changes the fields that are given.
     ProjectUpdate = "project.update": ProjectUpdateParams => Project;
