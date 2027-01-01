@@ -8,13 +8,17 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use feresa_agents::driver::HookAnswer;
+use feresa_core::claude_home::{ClaudeHome, HomeStatus};
 use feresa_core::load::{LoadSource, Sample, Space, Use, Working};
 use feresa_core::made::{self, Agreed, Kind, Outcome, Scope, Why};
 use feresa_core::store::made as store;
+use feresa_core::store::sessions;
+use feresa_core::unused;
 use feresa_protocol::*;
+use futures_util::future::BoxFuture;
 use lab::{Agent, Client, Lab, git};
 
 async fn worktrees(lab: &Lab, session: &Session) -> Vec<String> {
@@ -432,7 +436,10 @@ async fn a_worktree_with_unsaved_work_stays() {
         };
         assert_eq!(counts("dirty"), (1, 0));
         assert_eq!(counts("loose"), (0, 1));
-        assert_eq!(kept("broken"), Why::Unreadable);
+        let Why::Unreadable(err) = kept("broken") else {
+            panic!("{outcomes:?}");
+        };
+        assert!(err.contains("index file smaller than expected"), "{err}");
         assert!(dirty.join("new.txt").is_file() && loose.is_dir() && broken.is_dir());
     }
     lab.stop().await;
@@ -1108,5 +1115,347 @@ async fn a_temp_folder_that_tmp_leads_to_stays_while_it_does() {
     drop(runs);
     let lab = lab.restart().await;
     is_gone(&temp(&first)).await;
+    lab.stop().await;
+}
+
+/// Keeps Claude Code's conversations in the core's data folder.
+struct Home(PathBuf);
+
+impl ClaudeHome for Home {
+    fn status(&self) -> BoxFuture<'static, anyhow::Result<HomeStatus>> {
+        let status = HomeStatus {
+            signed_in: true,
+            projects_dir: self.0.clone(),
+            version: "2.1.0".into(),
+        };
+        Box::pin(std::future::ready(Ok(status)))
+    }
+}
+
+/// A project whose git ignores what a build makes and `.env`.
+async fn with_agents() -> (Lab, Client, Project) {
+    let lab = Lab::with(|config| {
+        let conversations = config.data_dir.join("conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        config.claude_home = Arc::new(Home(conversations));
+    })
+    .await;
+    let ignored = "/.claude/worktrees/\ntarget/\nnode_modules/\n.env\n*.local\n";
+    std::fs::write(lab.repo().join(".gitignore"), ignored).unwrap();
+    std::fs::write(lab.repo().join("package.json"), "{}").unwrap();
+    lab.git(&["add", "."]);
+    lab.git(&["commit", "-q", "-m", "files"]);
+    let mut client = lab.client().await;
+    let project = client.project(&lab.repo()).await;
+    (lab, client, project)
+}
+
+/// What Claude Code does before it starts a subagent in a worktree of its own.
+fn worktree_for(lab: &Lab, id: &str) -> PathBuf {
+    let path = format!(".claude/worktrees/agent-{id}");
+    let branch = format!("worktree-agent-{id}");
+    lab.git(&["worktree", "add", "-q", "-b", &branch, &path]);
+    lab.repo().join(path)
+}
+
+fn branches(lab: &Lab) -> Vec<String> {
+    let said = lab.git_says(&["branch", "--format=%(refname:short)"]);
+    said.lines().map(str::to_owned).collect()
+}
+
+/// What Cargo leaves in a worktree; returns its `debug`.
+fn build_in(worktree: &Path) -> PathBuf {
+    let debug = worktree.join("target").join("debug");
+    std::fs::create_dir_all(&debug).unwrap();
+    std::fs::write(debug.join(".cargo-lock"), "").unwrap();
+    let tag = "# This file is a cache directory tag created by cargo.";
+    std::fs::write(worktree.join("target").join("CACHEDIR.TAG"), tag).unwrap();
+    debug
+}
+
+/// Everything there counts as unused.
+async fn clear_unused(lab: &Lab) {
+    let later = SystemTime::now() + Duration::from_secs(60);
+    unused::clear(lab.core(), later).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_subagents_worktree_is_its_sessions_and_goes_as_it_finishes() {
+    let (mut lab, mut client, project) = with_agents().await;
+    let session = client.session(&project, false).await;
+    let mut agent = lab.chat(&mut client, &session).await.1;
+    let waited_for = worktree_for(&lab, "a1111111111111111");
+    agent.starts_agent("a1111111111111111").await;
+    let left_running = worktree_for(&lab, "a2222222222222222");
+    agent.launched_agent("a2222222222222222").await;
+    worktree_for(&lab, "a3333333333333333");
+    agent.starts_agent("a4444444444444444").await;
+    let its = ["agent-a1111111111111111", "agent-a2222222222222222"];
+    assert_eq!(worktrees(&lab, &session).await, its);
+
+    // The chat does not work there, even when it looks into it.
+    agent.edits_file(None, &waited_for.join("a.txt")).await;
+    agent.begin("true").await;
+    let sessions = lab.core().store.call(|db| sessions::list(db, None)).await;
+    assert_eq!(sessions.unwrap()[0].works_in, None);
+
+    let in_worktree = client.session(&project, true).await;
+    let (_, mut other) = lab.chat(&mut client, &in_worktree).await;
+    worktree_for(&lab, "a6666666666666666");
+    other.starts_agent("a6666666666666666").await;
+    assert_eq!(
+        worktrees(&lab, &in_worktree).await,
+        ["agent-a6666666666666666"]
+    );
+
+    clear_unused(&lab).await;
+    assert!(waited_for.exists() && left_running.exists());
+    finish(&lab, &session).await;
+    assert!(!waited_for.exists() && !left_running.exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_a_subagent_left_goes_with_its_branch() {
+    let (lab, _, _) = with_agents().await;
+    std::fs::write(lab.repo().join("same.local"), "the project's").unwrap();
+    let left = worktree_for(&lab, "a1111111111111111");
+    std::fs::write(left.join("done.txt"), "done").unwrap();
+    git(&left, &["add", "."]);
+    git(&left, &["commit", "-q", "-m", "done"]);
+    lab.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "merge",
+        "worktree-agent-a1111111111111111",
+    ]);
+    std::fs::write(left.join("same.local"), "the project's").unwrap();
+    std::fs::write(build_in(&left).join("app.exe"), "built").unwrap();
+    std::fs::create_dir(left.join("node_modules")).unwrap();
+    std::fs::write(left.join("node_modules").join("x.js"), "").unwrap();
+    // The Claude Code that locked it is gone: no process has an odd id.
+    let why = "claude agent agent-a1111111111111111 (pid 4294967295)";
+    lab.git(&["worktree", "lock", "--reason", why, left.to_str().unwrap()]);
+
+    // Merged on GitHub, and not pulled here yet.
+    let fetched = worktree_for(&lab, "a5555555555555555");
+    git(
+        &fetched,
+        &["commit", "-q", "--allow-empty", "-m", "on origin"],
+    );
+    let branch = "worktree-agent-a5555555555555555";
+    lab.git(&["update-ref", "refs/remotes/origin/main", branch]);
+    let (head, main) = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    lab.git(&["symbolic-ref", head, main]);
+    lab.git(&["branch", "worktree-agent-a2222222222222222"]);
+    lab.git(&["branch", "worktree-agent-mine"]);
+
+    unused::clear(lab.core(), SystemTime::now() - Duration::from_secs(3600))
+        .await
+        .unwrap();
+    assert!(left.exists(), "it was used within the hour");
+    clear_unused(&lab).await;
+    assert!(!left.exists() && !fetched.exists());
+    assert_eq!(branches(&lab), ["main", "worktree-agent-mine"]);
+    assert!(!lab.git_says(&["worktree", "list"]).contains("agent-a1"));
+    gone(&left).await;
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_subagents_worktree_stays_for_each_reason_to_keep_it() {
+    let (mut lab, mut client, project) = with_agents().await;
+    let mut stays = Vec::new();
+    let mut left = |why: &str| {
+        let id = format!("a{:016x}", stays.len());
+        let path = worktree_for(&lab, &id);
+        stays.push((why.to_owned(), path.clone()));
+        path
+    };
+    let unmerged = left("a commit that is not merged");
+    git(&unmerged, &["commit", "-q", "--allow-empty", "-m", "own"]);
+    let detached = left("a commit on no branch");
+    git(&detached, &["checkout", "-q", "--detach"]);
+    git(&detached, &["commit", "-q", "--allow-empty", "-m", "own"]);
+    std::fs::write(left("a changed file").join("package.json"), "{ }").unwrap();
+    std::fs::write(left("an untracked file").join("new.txt"), "new").unwrap();
+    std::fs::write(left("an ignored file").join(".env"), "secret").unwrap();
+    let differs = left("an ignored file unlike the project's");
+    std::fs::write(lab.repo().join("same.local"), "one").unwrap();
+    std::fs::write(differs.join("same.local"), "two").unwrap();
+    let no_build = left("an ignored folder that is no build");
+    std::fs::create_dir(no_build.join("target")).unwrap();
+    std::fs::write(no_build.join("target").join("notes.txt"), "mine").unwrap();
+    let locked = left("a lock");
+    lab.git(&["worktree", "lock", locked.to_str().unwrap()]);
+    let at_work = left("a lock of a Claude Code that runs");
+    let why = format!("claude agent agent-a1 (pid {})", std::process::id());
+    lab.git(&[
+        "worktree",
+        "lock",
+        "--reason",
+        &why,
+        at_work.to_str().unwrap(),
+    ]);
+    let unreadable = left("git failing");
+    let entry = lab.repo().join(".git").join("worktrees");
+    let entry = entry.join(unreadable.file_name().unwrap());
+    std::fs::write(entry.join("index"), "no index").unwrap();
+
+    let works = left("a program that works in it");
+    let runs = left("a program of it that runs");
+    let built = build_in(&runs);
+    let beside_a_build = left("a script beside a build");
+    let scratch = build_in(&beside_a_build).with_file_name("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    std::fs::write(scratch.join("x.py"), "mine").unwrap();
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let findstr = windows.join("System32").join("findstr.exe");
+    std::fs::copy(&findstr, built.join("run.exe")).unwrap();
+    // Each runs until its input ends.
+    let start = |program: PathBuf, folder: PathBuf| {
+        let mut command = std::process::Command::new(program);
+        command.arg("x").current_dir(folder);
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        feresa_agents::spawn_alone_std(&mut command).unwrap()
+    };
+    let programs = [
+        start(findstr, works),
+        start(built.join("run.exe"), lab.repo()),
+    ];
+
+    let session = client.session(&project, false).await;
+    let (_, mut agent) = lab.chat(&mut client, &session).await;
+    let recorded = worktree_for(&lab, "b1111111111111111");
+    agent.starts_agent("b1111111111111111").await;
+    stays.push(("a session that made it".into(), recorded));
+    let conversation = "0c9f5a52-6f0e-4a8e-9d7c-3f6f5a0b1c2d";
+    agent.has_conversation(conversation).await;
+    agent.begin("true").await;
+    let earlier = worktree_for(&lab, "b2222222222222222");
+    let wrote = lab.dir.path().join("conversations").join("app");
+    let wrote = wrote.join(conversation).join("subagents");
+    std::fs::create_dir_all(&wrote).unwrap();
+    std::fs::write(wrote.join("agent-b2222222222222222.jsonl"), "{}").unwrap();
+    stays.push((
+        "a session that made it before they were recorded".into(),
+        earlier,
+    ));
+
+    let owners = lab.repo().join(".claude/worktrees/mine");
+    lab.git(&["worktree", "add", "-q", owners.to_str().unwrap()]);
+    lab.git(&["worktree", "add", "-q", "../agent-a7777777777777777"]);
+    stays.push(("the owner's own".into(), owners));
+    let elsewhere = lab.folders.path().join("agent-a7777777777777777");
+    stays.push(("one that is elsewhere".into(), elsewhere));
+    // The look itself works: this one goes.
+    let plain = worktree_for(&lab, "a8888888888888888");
+
+    let before = branches(&lab);
+    clear_unused(&lab).await;
+    assert!(!plain.exists());
+    for (why, path) in &stays {
+        assert!(path.join(".git").exists(), "{why}");
+    }
+    let after = branches(&lab);
+    let lost: Vec<_> = before.iter().filter(|it| !after.contains(it)).collect();
+    // No worktree is on the first any more, and `main` has all of it.
+    assert_eq!(
+        lost,
+        [
+            "worktree-agent-a0000000000000001",
+            "worktree-agent-a8888888888888888"
+        ]
+    );
+    for mut program in programs {
+        drop(program.stdin.take());
+        program.wait().unwrap();
+    }
+    clear_unused(&lab).await;
+    for (why, path) in &stays {
+        assert_eq!(path.exists(), !why.starts_with("a program"), "{why}");
+    }
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_worktree_a_command_in_the_background_adds_is_its_sessions_until_the_command_ends() {
+    let mut lab = Lab::new().await;
+    let (_, [(a, mut first), _]) = two(&mut lab).await;
+    let beside = |name: &str| Path::new(&a.workdir).with_file_name(name);
+    let add = |name: &str| {
+        let path = beside(name);
+        let path = path.to_str().unwrap();
+        lab.git(&["worktree", "add", "-q", "--detach", path, "HEAD"]);
+    };
+    let task = |call: &str, ended| ThreadEvent::Meta {
+        meta: ThreadMeta {
+            background_tasks: vec![BackgroundTask {
+                id: format!("task of {call}"),
+                kind: TaskKind::Command,
+                name: "Measure".into(),
+                detail: None,
+                by_subagent: false,
+                item_id: Some(ItemId(call.into())),
+                started_ms: 1,
+                ended,
+            }],
+            ..ThreadMeta::default()
+        },
+    };
+    let ended = Some(TaskEnd {
+        outcome: TaskOutcome::Done,
+        at_ms: 2,
+    });
+
+    let script = "git worktree add -q --detach ../slow HEAD && cd ../slow && python - <<'E'\nx\nE";
+    let call = first.begin(script).await.0;
+    first.left_running(&call, script).await;
+    first.emit(task(&call, None)).await;
+    add("slow");
+    let (_, answer) = first.begin("git worktree remove --force ../slow").await;
+    assert_eq!(answer, HookAnswer::Nothing);
+    assert_eq!(worktrees(&lab, &a).await, ["slow"]);
+    first.emit(task(&call, ended)).await;
+
+    // Nobody looked while this one ran.
+    let command = "git worktree add --detach ../quick";
+    let call = first.begin(command).await.0;
+    first.left_running(&call, command).await;
+    first.emit(task(&call, None)).await;
+    add("quick");
+    first.emit(task(&call, ended)).await;
+
+    // Claude Code moved this one to the background when it took long.
+    let command = "git worktree add --detach ../moved";
+    let call = first.begin(command).await.0;
+    first.moved_to_background(&call, command).await;
+    first.emit(task(&call, None)).await;
+    add("moved");
+    assert_eq!(worktrees(&lab, &a).await, ["moved", "quick", "slow"]);
+    first.emit(task(&call, ended)).await;
+
+    // This one was over before its call was answered.
+    let command = "git worktree add --detach ../early nothing";
+    let call = first.begin(command).await.0;
+    first.emit(task(&call, None)).await;
+    first.emit(task(&call, ended)).await;
+    first.left_running(&call, command).await;
+    first.begin("true").await;
+    add("early");
+
+    // This one failed, and the owner makes the worktree later.
+    let command = "git worktree add --detach ../late nothing";
+    let call = first.begin(command).await.0;
+    first.left_running(&call, command).await;
+    first.emit(task(&call, None)).await;
+    first.emit(task(&call, ended)).await;
+    first.begin("true").await;
+    add("late");
+    let (_, answer) = first.begin("git worktree remove --force ../late").await;
+    assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
+    assert_eq!(worktrees(&lab, &a).await, ["moved", "quick", "slow"]);
     lab.stop().await;
 }

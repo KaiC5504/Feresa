@@ -1085,6 +1085,21 @@ impl ThreadTask {
         let answer = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
+                // One that failed at once can be over before its call is answered.
+                if let Some(call) = &ask.call
+                    && self.state.meta.background_tasks.iter().any(|task| {
+                        task.ended.is_some()
+                            && task.item_id.as_ref().is_some_and(|it| it.0 == *call)
+                    })
+                {
+                    let session = &self.session_id;
+                    core.commands.ended(&core, session, &self.id, call).await;
+                }
+                if let ("Agent" | "Task", Some(agent)) =
+                    (ask.tool.as_str(), ask.output["agentId"].as_str())
+                {
+                    made::agents::record(&core, &self.session_id, workdir, agent).await;
+                }
                 core.programs.answered(&self.id, &ask);
                 outside::code::ended(&core, &self.session_id, &ask).await;
                 let (project, session) = (&self.project_id, &self.session_id);
@@ -1145,6 +1160,9 @@ impl ThreadTask {
                 }
             }
             HookPoint::AgentStart => {
+                if let Some(agent) = &ask.agent_id {
+                    made::agents::record(&core, &self.session_id, workdir, agent).await;
+                }
                 let folders = vec![Path::new(workdir).to_path_buf(), ask.cwd.clone()];
                 let here = tokio::task::spawn_blocking(move || areas::projects_in(folders)).await;
                 HookAnswer::Tell(areas::for_agents(here.unwrap_or_default()))
@@ -1596,14 +1614,11 @@ impl ThreadTask {
         }
     }
 
-    /// The session runs here, and the owner is not done with it.
     async fn is_wanted(&self) -> bool {
         let id = self.session_id.clone();
         let session = self.core.store.call(move |db| sessions::get(db, &id)).await;
         match session {
-            Ok(session) => {
-                session.is_some_and(|it| it.place.is_here() && !it.archived && !it.safe_to_remove)
-            }
+            Ok(session) => session.is_some_and(|session| sessions::is_wanted(&session)),
             Err(err) => {
                 tracing::error!(thread = %self.id.0, "cannot read the chat's session: {err:#}");
                 false
@@ -2337,7 +2352,9 @@ impl ThreadTask {
         let before = self.state.status;
         let waits_before = self.waits();
         let background_before = self.state.meta.background_agents;
-        let running_before = self.tasks_running().count();
+        let of_running = |task: &BackgroundTask| (task.id.clone(), task.item_id.clone());
+        let were_running: Vec<_> = self.tasks_running().map(of_running).collect();
+        let running_before = were_running.len();
         if let Err(err) = self.state.apply(seq, &event) {
             tracing::warn!(thread = %self.id.0, "an event did not apply: {err}");
         }
@@ -2356,6 +2373,17 @@ impl ThreadTask {
         let running = self.tasks_running().count();
         if running < running_before && self.agent.is_some() {
             self.reports_until = Some(Instant::now() + REPORT_WAIT);
+        }
+        for (id, call) in were_running {
+            if let Some(call) = call
+                && !self.tasks_running().any(|task| task.id == id)
+            {
+                let core = &self.core;
+                let ended = core
+                    .commands
+                    .ended(core, &self.session_id, &self.id, &call.0);
+                ended.await;
+            }
         }
         if (running == 0) != (running_before == 0) {
             // The idle clock starts over, with the other limit.

@@ -172,6 +172,14 @@ impl Agent {
         .await
     }
 
+    /// Its tool that starts a subagent in the background has answered.
+    pub async fn launched_agent(&mut self, agent: &str) {
+        let output = json!({ "isAsync": true, "status": "async_launched", "agentId": agent });
+        let after = HookPoint::AfterTool;
+        self.ask_for("Agent", None, after, agent, json!({}), output)
+            .await;
+    }
+
     /// Asks for a page as Claude Code's own `WebFetch` does.
     pub async fn fetches(&mut self, url: &str) -> HookAnswer {
         self.calls += 1;
@@ -248,6 +256,13 @@ impl Agent {
     pub async fn left_running(&mut self, call: &str, command: &str) {
         let input = json!({ "command": command, "run_in_background": true });
         let output = json!({ "stdout": "", "stderr": "", "backgroundTaskId": "b1" });
+        self.ask(HookPoint::AfterTool, call, input, output).await;
+    }
+
+    /// The same for one that began in the foreground.
+    pub async fn moved_to_background(&mut self, call: &str, command: &str) {
+        let input = json!({ "command": command });
+        let output = json!({ "stdout": "", "stderr": "", "backgroundTaskId": "b2" });
         self.ask(HookPoint::AfterTool, call, input, output).await;
     }
 

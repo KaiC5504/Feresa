@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::Context;
 use feresa_protocol::{DefaultBranch, DefaultBranchState};
 
-use crate::git::{self, Extra};
+use crate::git::{self, Extra, Hooks};
 use crate::worktrees;
 
 /// A device that was off for long has much to fetch; `STALLED` ends a fetch that stands still.
@@ -259,7 +259,8 @@ async fn forward(repo: &Path, branch: &str, remote: &str) -> anyhow::Result<Opti
         theirs,
     ];
     let was = worktrees::rev(repo, ours).await?;
-    let said = match in_english(&folder, &args, WRITING).await {
+    let merged = git::with_hooks(Hooks::On, in_english(&folder, &args, WRITING));
+    let said = match merged.await {
         Ok(merged) if merged.status.success() => return Ok(None),
         Ok(merged) => String::from_utf8_lossy(&merged.stderr).into_owned(),
         Err(err) => format!("{err:#}"),

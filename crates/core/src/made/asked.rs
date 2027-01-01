@@ -167,25 +167,23 @@ async fn survey(path: &Path, worktree: bool) -> Result<Survey, Stays> {
         worktrees::survey_repo(path).await
     };
     let mut survey = read(path, survey).map_err(|why| {
-        Stays::Unsafe(
-            why.stays()
-                .unwrap_or("Feresa cannot tell whose it is")
-                .into(),
-        )
+        let unknown = || "Feresa cannot tell whose it is".into();
+        Stays::Unsafe(why.stays().unwrap_or_else(unknown))
     })?;
     // `git status` tells of no repository in a folder git ignores.
-    let Ok(within) = contents(path).await else {
-        return stays("Feresa cannot look through it");
+    let mut repos = match contents(path).await {
+        Ok(within) => within.repos,
+        Err(err) => return stays(&format!("Feresa cannot look through it: {err:#}")),
     };
-    for repo in within.repos {
-        if path_key(&repo) == path_key(path) {
-            continue;
+    repos.retain(|repo| path_key(repo) != path_key(path));
+    for (repo, inner) in repos.iter().zip(worktrees::survey_repos(&repos).await) {
+        match inner {
+            Ok(inner) => survey.add(inner),
+            Err(err) => {
+                let name = repo.display();
+                return stays(&format!("git cannot tell what {name} in it holds: {err:#}"));
+            }
         }
-        let Ok(inner) = worktrees::survey_repo(&repo).await else {
-            let name = repo.display();
-            return stays(&format!("Feresa cannot tell what {name} in it holds"));
-        };
-        survey.add(inner);
     }
     Ok(survey)
 }

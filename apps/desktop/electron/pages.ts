@@ -17,6 +17,7 @@ import { Popups } from "./pages/popups";
 import { Stores } from "./pages/stores";
 import type { Commands, Shell } from "./shell";
 import { openChromiumsTools } from "./tools";
+import { trueColours } from "./trueColours";
 
 export const PARTITION = "persist:pages";
 /** A page that hangs gives no picture. */
@@ -598,7 +599,7 @@ export class Pages {
     browser_still: async ({ id }: { id: string }): Promise<string | null> => {
       const picture = this.get(id).contents.capturePage();
       const image = await Promise.race([picture.catch(() => undefined), sleep(STILL_WITHIN)]);
-      return image === undefined || image.isEmpty() ? null : `data:image/jpeg;base64,${image.toJPEG(80).toString("base64")}`;
+      return image === undefined || image.isEmpty() ? null : `data:image/jpeg;base64,${trueColours(image).toJPEG(80).toString("base64")}`;
     },
     browser_local_pages: ({ workdir, paths }: { workdir: string; paths: string[] }) => native.localPages(workdir, paths),
     browser_settle: ({ tabs }: { tabs: string[] }) => this.settle(tabs),

@@ -120,8 +120,18 @@ export default async function check(says) {
       const popup = () => inPage(main, "/sign-in", "({ born, typed: password.value })");
       const signing = await popup();
       const core = coreFile(app.layout).pid;
+      const filling = () => main((electron) => {
+        const [window] = electron.BrowserWindow.getAllWindows();
+        return window.contentView.children.some((one) => one.children.length && one.getVisible() && one.getBounds().width === window.getContentBounds().width);
+      });
+      await page.getByRole("button", { name: "Full screen", exact: true }).click();
+      await until("the sign-in page over all of the window", 5_000, filling);
       stage(withInterface("two", `globalThis.interfaceIs = "two";`, true), true);
       await swapsTo("two");
+      await page.getByRole("button", { name: "Exit full screen" }).waitFor();
+      if (!(await filling())) fail("the page does not fill the window any more");
+      await page.getByRole("button", { name: "Exit full screen" }).click();
+      await until("the sign-in page back in its tab", 5_000, async () => !(await filling()));
       if (!(await look()).from.endsWith("/styles-two.css")) fail("the new interface has the styles of the one before");
       if (JSON.stringify(await popup()) !== JSON.stringify(signing)) fail("the sign-in window was not left as it was");
       await inPage(main, "/sign-in", "opener.postMessage('signed in', '*')");
@@ -135,7 +145,7 @@ export default async function check(says) {
       await unsaved.waitFor();
       if (!(await page.evaluate(() => [...document.styleSheets].some(({ href }) => href?.includes("/TextEditor-"))))) fail("the file's tab has no styles");
       await page.getByRole("tab", { name: "Home" }).click();
-      says("so does one with a new core: a file keeps the text that is not saved, and a sign-in window with a password stays, tied to the page that opened it");
+      says("so does one with a new core: a file keeps the text that is not saved, and a sign-in window with a password stays, tied to the page that opened it and over all of the window as it was");
 
       const broken = {
         three: 'throw new Error("It does not start.");',

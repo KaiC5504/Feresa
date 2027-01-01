@@ -8,7 +8,8 @@ use feresa_protocol::{SessionId, WorktreeCheck};
 use rusqlite::Connection;
 use tokio::sync::MutexGuard;
 
-use super::{CLAUDES_OWN, Kind, Listed, git_dir, is_marked, list, present, size, temp_dir};
+use super::{CLAUDES_OWN, Kind, Listed, agents, git_dir, is_marked, list, present, size, temp_dir};
+use crate::build_files::programs;
 use crate::store::{made as store, projects, sessions};
 pub use crate::worktrees::Agreed;
 use crate::worktrees::{self, Survey, path_key};
@@ -50,27 +51,27 @@ pub enum Why {
     /// Another session has it, or something in it.
     Shared,
     NotOurs,
-    /// Git cannot tell what it holds.
-    Unreadable,
+    /// Git cannot tell what it holds, for this reason.
+    Unreadable(String),
 }
 
 impl Why {
     /// As the owner is told it; `None` for a folder that is not the session's, which nobody asked
     /// to remove.
-    pub(crate) fn stays(&self) -> Option<&'static str> {
-        match self {
-            Why::Unsaved(_) => Some("it has work that is not saved"),
-            Why::InUse => Some("it is locked, or a program works in it"),
-            Why::Around => Some("another worktree inside it stays"),
-            Why::Unreadable => Some("git cannot tell what it holds"),
-            Why::Shared | Why::NotOurs => None,
-        }
+    pub(crate) fn stays(&self) -> Option<String> {
+        Some(match self {
+            Why::Unsaved(_) => "it has work that is not saved".into(),
+            Why::InUse => "it is locked, or a program works in it".into(),
+            Why::Around => "another worktree inside it stays".into(),
+            Why::Unreadable(err) => format!("git cannot tell what it holds: {err}"),
+            Why::Shared | Why::NotOurs => return None,
+        })
     }
 }
 
 /// The folders that belong to someone, each as `path_key` spells it.
 #[derive(Default)]
-struct Belongings {
+pub(super) struct Belongings {
     projects: Vec<String>,
     /// The folder that holds those of the chats without a project.
     chats: Option<String>,
@@ -93,7 +94,7 @@ pub(crate) fn holds(outer: &str, inner: &str) -> bool {
 }
 
 impl Belongings {
-    fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Belongings> {
+    pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Belongings> {
         let key = |folder: &str| path_key(Path::new(folder));
         let (projects, sessions) = (projects::list(db)?, sessions::list(db, None)?);
         Ok(Belongings {
@@ -115,7 +116,7 @@ impl Belongings {
     }
 
     /// Why the folder is not the session's to remove.
-    fn objection(&self, kind: Kind, path: &Path, temp: &Path) -> Option<Why> {
+    pub fn objection(&self, kind: Kind, path: &Path, temp: &Path) -> Option<Why> {
         let key = path_key(path);
         if path.parent().is_none() || path.parent() == Some(Path::new("")) || !path.is_absolute() {
             return Some(Why::NotOurs);
@@ -209,7 +210,7 @@ pub(crate) struct Found {
 /// a chat's folder without a file is left out.
 pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Found>> {
     let mut found: Vec<Found> = Vec::new();
-    let mut temps = Vec::new();
+    let (mut temps, mut worktrees) = (Vec::new(), Vec::new());
     for store::Row { path, kind } in present(core, id).await? {
         if objection(core, id, kind, &path).await?.is_some() {
             continue;
@@ -225,19 +226,28 @@ pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Fou
             }
             continue;
         }
-        let holds = read(&path, worktrees::survey_folder(&path).await);
-        found.push(Found { path, kind, holds });
+        worktrees.push(path);
+    }
+    let surveys = worktrees::survey_folders(&worktrees).await;
+    for (path, survey) in worktrees.into_iter().zip(surveys) {
+        found.push(Found {
+            holds: read(&path, survey),
+            path,
+            kind: Kind::Worktree,
+        });
     }
     keep_those_around(&mut found).await;
     // A worktree in the temp folder is told of as the session's own, above.
     for path in temps {
-        let Contents { repos, any_file } = contents(&path).await?;
-        for repo in repos {
-            let key = path_key(&repo);
-            if !found.iter().any(|known| path_key(&known.path) == key) {
-                found.push(in_temp_folder(repo).await);
-            }
-        }
+        let Contents {
+            mut repos,
+            any_file,
+        } = contents(&path).await?;
+        repos.retain(|repo| {
+            let key = path_key(repo);
+            !found.iter().any(|known| path_key(&known.path) == key)
+        });
+        found.extend(in_temp_folder(repos).await);
         if any_file {
             let holds = Ok(worktrees::nothing_in(&path));
             found.push(Found {
@@ -297,8 +307,14 @@ pub(super) fn is_link(path: &Path) -> bool {
     linked(path).unwrap_or(true) || path.parent().is_none_or(|p| linked(p).unwrap_or(true))
 }
 
-fn is_locked(worktree: &Path) -> bool {
-    git_dir(worktree).is_none_or(|dir| dir.join("locked").exists())
+pub(super) fn is_locked(worktree: &Path) -> bool {
+    let Some(git) = git_dir(worktree) else {
+        return true;
+    };
+    match std::fs::read_to_string(git.join("locked")) {
+        Ok(why) => agents::locked_by(&why).is_none_or(programs::is_running),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// What the folder holds, or why it stays whatever the owner agrees to.
@@ -308,7 +324,7 @@ pub(super) fn read(path: &Path, survey: anyhow::Result<Survey>) -> Result<Survey
     }
     survey.map_err(|err| {
         tracing::warn!("checking {} failed: {err:#}", path.display());
-        Why::Unreadable
+        Why::Unreadable(format!("{err:#}"))
     })
 }
 
@@ -363,19 +379,19 @@ pub(crate) async fn in_temp(core: &Core, id: &SessionId) -> anyhow::Result<Vec<F
         if kind != Kind::Temp || objection(core, id, kind, &path).await?.is_some() {
             continue;
         }
-        for repo in contents(&path).await?.repos {
-            found.push(in_temp_folder(repo).await);
-        }
+        found.extend(in_temp_folder(contents(&path).await?.repos).await);
     }
     Ok(found)
 }
 
-async fn in_temp_folder(repo: PathBuf) -> Found {
-    Found {
-        holds: read(&repo, worktrees::survey_repo(&repo).await),
-        path: repo,
+async fn in_temp_folder(repos: Vec<PathBuf>) -> Vec<Found> {
+    let surveys = worktrees::survey_repos(&repos).await;
+    let found = repos.into_iter().zip(surveys).map(|(path, survey)| Found {
+        holds: read(&path, survey),
+        path,
         kind: Kind::Worktree,
-    }
+    });
+    found.collect()
 }
 
 /// Empties the temp folder, or takes it whole when the session goes, apart from the repositories
@@ -401,8 +417,8 @@ async fn clear_temp(
     }
     // Those whose unsaved work was agreed to go.
     let mut given_up = Vec::new();
-    for repo in repos {
-        let survey = worktrees::survey_repo(&repo).await;
+    let surveys = worktrees::survey_repos(&repos).await;
+    for (repo, survey) in repos.into_iter().zip(surveys) {
         let unsaved = survey.as_ref().is_ok_and(|it| !it.losses.is_empty());
         if let Some(why) = kept_by(scope.agreed(), read(&repo, survey)) {
             let key = path_key(&repo);
@@ -545,7 +561,9 @@ async fn remove_worktree(
         return Ok(Err(why));
     }
     let Some(listed) = list(path).await else {
-        return Ok(Err(Why::Unreadable));
+        return Ok(Err(Why::Unreadable(
+            "its list of worktrees cannot be read".into(),
+        )));
     };
     // The session's own went before this one, so any still there is someone else's or has to stay.
     if inside(path, &listed).next().is_some() {
@@ -614,7 +632,7 @@ pub(super) fn inside<'a>(path: &Path, listed: &'a [Listed]) -> impl Iterator<Ite
 }
 
 /// Has the folder's files deleted in the background.
-async fn leave(core: &Core, folder: PathBuf) -> anyhow::Result<()> {
+pub(super) async fn leave(core: &Core, folder: PathBuf) -> anyhow::Result<()> {
     let folder = folder.to_string_lossy().into_owned();
     core.store
         .call(move |db| leftovers::add(db, folder))

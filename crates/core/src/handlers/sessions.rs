@@ -151,6 +151,9 @@ async fn make_from(
     let start = begin(core, &project, params.from.clone());
     let place = if !in_folder && (params.worktree || params.from.is_some()) {
         ensure_git(&project)?;
+        let folder = Path::new(&project.path);
+        let hooks = outside::code::project_hooks(core, folder, from_own).await;
+        let start = start.with_hooks(hooks);
         let made = match &params.from {
             Some(from) => {
                 let made = worktree_for(core, &project, from, &params.more_issues, &start).await?;
@@ -475,7 +478,7 @@ pub(super) fn made_check(folder: made::Found, losses: &mut Losses) -> MadeCheck 
             losses.add(survey.losses);
             (Some(survey.check), None)
         }
-        Err(why) => (None, why.stays().map(String::from)),
+        Err(why) => (None, why.stays()),
     };
     MadeCheck {
         path: folder.path.to_string_lossy().into_owned(),

@@ -33,7 +33,7 @@ use crate::events::{Conn, ConnId};
 use crate::lock;
 use crate::rewind::ForkPoint;
 use crate::router::internal;
-use crate::store::threads;
+use crate::store::{sessions, threads};
 use agents::Agents;
 pub use freeze::{Frozen, StillRunning};
 pub use policy::Policy;
@@ -343,14 +343,14 @@ pub(crate) const CUT_OFF_ID: &str = "cut-off-";
 
 impl Threads {
     /// Unsubscribes dropped connections everywhere and starts letting idle agents go.
-    pub(crate) fn start(self: &Arc<Self>, core: &Core) {
+    pub(crate) fn start(self: &Arc<Self>, core: &Arc<Core>) {
         let threads = self.clone();
         core.events.on_disconnect(move |conn| {
             for entry in lock(&threads.loaded).values() {
                 let _ = entry.commands.send(Command::Disconnected { conn });
             }
         });
-        let reaper = tokio::spawn(reap(self.clone(), core.config.policy.clone()));
+        let reaper = tokio::spawn(reap(core.clone()));
         *lock(&self.reaper) = Some(reaper);
     }
 
@@ -576,6 +576,11 @@ impl Threads {
         self.set_idle(id, None);
     }
 
+    /// The owner can be done with a session now whose chats still have work in the background.
+    pub(crate) fn session_changed(&self) {
+        self.idle_changed.notify_one();
+    }
+
     fn set_idle(&self, id: &ThreadId, since: Option<policy::Idle>) {
         let mut idle = lock(&self.idle);
         let changed = match since {
@@ -588,19 +593,65 @@ impl Threads {
     }
 }
 
-/// Lets idle agents go when the policy says so, waking when the idle set changes or the
-/// next one is due.
-async fn reap(threads: Arc<Threads>, policy: Policy) {
+/// Brings up to date which idle chats with work in the background belong to a session that the
+/// owner is done with, and since when, as far as was seen here.
+async fn look_who_is_unwanted(
+    core: &Core,
+    unwanted: &mut HashMap<ThreadId, Instant>,
+) -> anyhow::Result<()> {
+    let working: Vec<ThreadId> = lock(&core.threads.idle)
+        .iter()
+        .filter(|(_, idle)| idle.in_background)
+        .map(|(id, _)| id.clone())
+        .collect();
+    if working.is_empty() {
+        unwanted.clear();
+        return Ok(());
+    }
+    let found = core
+        .store
+        .call(move |db| {
+            let mut found = Vec::new();
+            for id in working {
+                let Some(chat) = threads::get(db, &id)? else {
+                    continue;
+                };
+                let session = sessions::get(db, &chat.session_id)?;
+                if session.is_some_and(|session| !sessions::is_wanted(&session)) {
+                    found.push(id);
+                }
+            }
+            Ok(found)
+        })
+        .await?;
+    unwanted.retain(|id, _| found.contains(id));
+    for id in found {
+        unwanted.entry(id).or_insert_with(Instant::now);
+    }
+    Ok(())
+}
+
+/// Lets idle agents go when the policy says so, waking when the idle set or a session changes or
+/// the next one is due.
+async fn reap(core: Arc<Core>) {
+    let (threads, policy) = (&core.threads, &core.config.policy);
+    let mut unwanted = HashMap::new();
     loop {
+        if let Err(err) = look_who_is_unwanted(&core, &mut unwanted).await {
+            tracing::error!("cannot tell which sessions the owner is done with: {err:#}");
+        }
         let next = {
             let mut idle = lock(&threads.idle);
-            for (id, since) in policy::to_drop(&idle, Instant::now(), &policy) {
+            for (id, since) in policy::to_drop(&idle, &unwanted, Instant::now(), policy) {
                 idle.remove(&id);
                 if let Some(entry) = lock(&threads.loaded).get(&id) {
                     let _ = entry.commands.send(Command::DropAgent { since });
                 }
             }
-            idle.values().filter_map(|idle| idle.due(&policy)).min()
+            let due = idle
+                .iter()
+                .filter_map(|(id, idle)| idle.due(policy, unwanted.get(id).copied()));
+            due.min()
         };
         let due = async {
             match next {

@@ -352,9 +352,6 @@ impl Bench {
 
     async fn run(&self, args: &[&str], stdin: &[u8]) -> anyhow::Result<Vec<u8>> {
         let settings = [
-            // Git tells a hook of every index it writes, and the hook can be a stranger's file.
-            "-c",
-            "core.hooksPath=/dev/null",
             "-c",
             "core.safecrlf=false",
             "-c",

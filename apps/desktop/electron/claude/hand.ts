@@ -5,6 +5,7 @@ import { native as shell } from "../native";
 import type { Claude } from "../claude";
 import type { OpenPage } from "../pages/page";
 import { inPage, WORLD } from "../pages/watch";
+import { jpegOfShot, SHOT, trueColours } from "../trueColours";
 import { press } from "./keyboard";
 import { claudeTypes, IS_ELSEWHERE, typeElsewhere } from "./typing";
 import { native, workOf } from "./work";
@@ -27,6 +28,7 @@ const NEWS = 4_000;
 const HANGS_AFTER = 3_000;
 /** Claude sees no more detail in a wider picture. */
 const PICTURE_WIDTH = 1400;
+const QUALITY = 80;
 /** The first picture of a page takes a tenth of a second. */
 const PICTURE_WITHIN = 3_000;
 
@@ -443,8 +445,7 @@ export class Hand {
   private async photo(): Promise<string> {
     if (!this.claude.shell.window?.isMinimized())
       try {
-        const asked = { format: "jpeg", quality: 80, optimizeForSpeed: true };
-        return (await this.cdp<{ data: string }>("Page.captureScreenshot", asked, PICTURE_WITHIN)).data;
+        return await jpegOfShot(this.page.contents, await this.cdp<{ data: string }>("Page.captureScreenshot", SHOT, PICTURE_WITHIN), QUALITY);
       } catch {
         // Electron's may come all the same.
       }
@@ -453,7 +454,7 @@ export class Hand {
     const image = await this.within(PICTURE_WITHIN, asked).catch(() => undefined);
     this.check();
     if (image === undefined || image.isEmpty()) throw new Error(NO_PICTURE);
-    return image.toJPEG(80).toString("base64");
+    return trueColours(image).toJPEG(QUALITY).toString("base64");
   }
 
   private async script(script: string): Promise<Used> {

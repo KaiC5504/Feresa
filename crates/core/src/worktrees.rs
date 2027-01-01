@@ -13,7 +13,7 @@ use feresa_protocol::{
 };
 
 use crate::copied;
-use crate::git;
+use crate::git::{self, Hooks};
 use crate::meanwhile::{Moment, reached};
 use crate::moves::exchange::gone;
 use crate::router::{conflict, unavailable};
@@ -29,7 +29,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 /// A worktree can hold a build folder or `node_modules` of hundreds of thousands of files.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const RETRY_PAUSE: Duration = Duration::from_millis(200);
-/// How long to wait before each new try at a worktree git could not read.
+/// How long to wait before each new try at what git could not read.
 const LOOK_AGAIN: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(1)];
 /// A look that failed by running into its time limits is not worth several more as long.
 const LOOK_AGAIN_WITHIN: Duration = Duration::from_secs(15);
@@ -66,7 +66,7 @@ pub async fn create(
     };
     let start = if from_own { "HEAD" } else { &base };
     let _turn = going.adding().await;
-    add_dated(repo, &[], now_ms, base.clone(), start).await
+    add_dated(repo, going.hooks, now_ms, base.clone(), start).await
 }
 
 /// `create` from the default branch, but with the branch starting at `commit`.
@@ -74,14 +74,12 @@ pub async fn create_at(
     project: &Project,
     now_ms: i64,
     commit: &str,
-    is_strangers: bool,
     going: &Start,
 ) -> anyhow::Result<Made> {
-    let options = if is_strangers { NO_HOOKS } else { &[] };
     let repo = Path::new(&project.path);
     let base = base(repo, going).await?;
     let _turn = going.adding().await;
-    add_dated(repo, options, now_ms, base, commit).await
+    add_dated(repo, going.hooks, now_ms, base, commit).await
 }
 
 /// A checkout of `commit` with no branch and no session, in the folder `name` beside the project's
@@ -106,13 +104,19 @@ pub(crate) async fn create_detached(
     let _turn = going.adding().await;
     let add = ["worktree", "add", "--force", "--detach"];
     let add = [&add[..], &[path_text(&made.path)?, commit]].concat();
-    git::run_within(repo, &add, ADD_TIMEOUT).await?;
+    check_out(repo, going.hooks, &add).await?;
     Ok(made)
+}
+
+/// `git worktree add`, which runs a hook for the files it checks out.
+async fn check_out(repo: &Path, hooks: Hooks, add: &[&str]) -> anyhow::Result<()> {
+    git::with_hooks(hooks, git::run_within(repo, add, ADD_TIMEOUT)).await?;
+    Ok(())
 }
 
 async fn add_dated(
     repo: &Path,
-    options: &[&str],
+    hooks: Hooks,
     now_ms: i64,
     base: String,
     start: &str,
@@ -124,7 +128,7 @@ async fn add_dated(
         if path.exists() || branch_exists(repo, &branch).await? {
             continue;
         }
-        return add_new(repo, options, NO_TRACK, (branch, path), start, base).await;
+        return add_new(repo, hooks, NO_TRACK, (branch, path), start, base).await;
     }
     unreachable!("the numbered names never run out")
 }
@@ -136,15 +140,15 @@ const NO_TRACK: &str = "--no-track";
 /// Adds a worktree on a new branch that begins at `start`.
 async fn add_new(
     repo: &Path,
-    options: &[&str],
+    hooks: Hooks,
     track: &str,
     (branch, path): (String, PathBuf),
     start: &str,
     base: String,
 ) -> anyhow::Result<Made> {
     let folder = path_text(&path)?;
-    let args = ["worktree", "add", track, "-b", &branch, folder, start];
-    git::run_within(repo, &[options, &args].concat(), ADD_TIMEOUT).await?;
+    let add = ["worktree", "add", track, "-b", &branch, folder, start];
+    check_out(repo, hooks, &add).await?;
     Ok(Made {
         path,
         branch,
@@ -152,10 +156,6 @@ async fn add_new(
         made_branch: true,
     })
 }
-
-/// For a worktree with a stranger's code: a project can keep its hooks among its files, and Git
-/// would run them as it checks them out.
-const NO_HOOKS: &[&str] = &["-c", "core.hooksPath=/dev/null"];
 
 /// Where a pull request's head lives, as GitHub tells it.
 pub struct PullHead {
@@ -172,11 +172,11 @@ pub struct PullHead {
 }
 
 impl PullHead {
-    /// Git's options for a worktree with its code.
-    fn options(&self) -> &'static [&'static str] {
+    /// What may run as its code is checked out.
+    fn hooks(&self, going: &Start) -> Hooks {
         match self.by {
-            Some(_) => NO_HOOKS,
-            None => &[],
+            Some(_) => Hooks::Off,
+            None => going.hooks,
         }
     }
 }
@@ -236,12 +236,12 @@ pub async fn create_for(
     let _turn = going.adding().await;
     if !branch_exists(repo, &head.branch).await? {
         let new = (head.branch.clone(), free_folder(&root, &head.branch));
-        return add_new(repo, head.options(), "--track", new, &remote, base).await;
+        return add_new(repo, head.hooks(going), "--track", new, &remote, base).await;
     }
     if !checked_out(repo, &head.branch).await? && catch_up(repo, &head.branch).await? {
         let path = free_folder(&root, &head.branch);
         let add = ["worktree", "add", path_text(&path)?, &head.branch];
-        git::run_within(repo, &[head.options(), &add].concat(), ADD_TIMEOUT).await?;
+        check_out(repo, head.hooks(going), &add).await?;
         return Ok(Made {
             path,
             branch: head.branch.clone(),
@@ -250,7 +250,7 @@ pub async fn create_for(
         });
     }
     let new = free_branch(repo, &root, &format!("pr-{n}")).await?;
-    add_new(repo, head.options(), "--track", new, &remote, base).await
+    add_new(repo, head.hooks(going), "--track", new, &remote, base).await
 }
 
 /// Issues a branch name lists before the rest are only counted, since the name is also the
@@ -296,7 +296,7 @@ async fn from_default_branch(
     let base = base(repo, going).await?;
     let _turn = going.adding().await;
     let new = free_branch(repo, root, name).await?;
-    add_new(repo, &[], NO_TRACK, new, &base.clone(), base).await
+    add_new(repo, going.hooks, NO_TRACK, new, &base.clone(), base).await
 }
 
 /// A new `pr-<n>` at the pull request's head as GitHub keeps it, `refs/pull/<n>/head`.
@@ -319,7 +319,7 @@ async fn from_pull_ref(
     }
     turn.goes_on();
     let add = ["worktree", "add", path_text(&path)?, &branch];
-    git::run_within(repo, &[head.options(), &add].concat(), ADD_TIMEOUT).await?;
+    check_out(repo, head.hooks(going), &add).await?;
     Ok(Made {
         path,
         branch,
@@ -698,20 +698,51 @@ fn spelled(path: &Path) -> String {
 /// or Feresa did not make them. What was `sent` is not lost; with all of it sent, only what sits in
 /// the worktree without being part of the session's own work counts.
 pub async fn survey(session: &Session, sent: &Sent) -> Result<Option<Survey>, RpcError> {
+    let folder = [PathBuf::from(&session.workdir)];
+    let looked = patiently(&folder, |_| look(session, sent)).await;
+    only(looked).map_err(|err| unreadable(&session.workdir, &err))
+}
+
+/// Looks at each folder, and again at those git could not read, as what kept it from that may
+/// pass. They share the waits, since many can be broken for good.
+async fn patiently<T, F: Future<Output = anyhow::Result<T>>>(
+    folders: &[PathBuf],
+    look: impl Fn(PathBuf) -> F,
+) -> Vec<anyhow::Result<T>> {
+    let mut looked = Vec::new();
+    let mut too_slow = Vec::new();
+    for folder in folders {
+        let began = Instant::now();
+        looked.push(look(folder.clone()).await);
+        too_slow.push(began.elapsed() >= LOOK_AGAIN_WITHIN);
+    }
+    // From here, as the first looks at many folders take long by themselves.
     let began = Instant::now();
     for pause in LOOK_AGAIN {
-        match look(session, sent).await {
-            Err(err) if began.elapsed() < LOOK_AGAIN_WITHIN => {
-                tracing::warn!("checking the worktree {} again: {err:#}", session.workdir);
-                tokio::time::sleep(pause).await;
-                reached(Moment::Retry).await;
+        let mut all = looked.iter().zip(&too_slow);
+        if all.all(|(looked, too_slow)| looked.is_ok() || *too_slow)
+            || began.elapsed() >= LOOK_AGAIN_WITHIN
+        {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+        reached(Moment::Retry).await;
+        for ((folder, looked), too_slow) in folders.iter().zip(&mut looked).zip(&too_slow) {
+            if let Err(err) = looked
+                && !too_slow
+                && began.elapsed() < LOOK_AGAIN_WITHIN
+            {
+                tracing::warn!("checking {} again: {err:#}", folder.display());
+                *looked = look(folder.clone()).await;
             }
-            done => return done.map_err(|err| unreadable(&session.workdir, &err)),
         }
     }
-    look(session, sent)
-        .await
-        .map_err(|err| unreadable(&session.workdir, &err))
+    looked
+}
+
+fn only<T>(looked: Vec<anyhow::Result<T>>) -> anyhow::Result<T> {
+    let mut looked = looked.into_iter();
+    looked.next().context("nothing was looked at")?
 }
 
 fn unreadable(folder: &str, err: &anyhow::Error) -> RpcError {
@@ -785,6 +816,16 @@ async fn held_only_by(folder: &Path, sent: bool, worktrees: &[Entry]) -> anyhow:
 
 /// What removing a worktree a session made besides its own would lose. Its branch stays.
 pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
+    only(survey_folders(&[folder.to_path_buf()]).await)
+}
+
+/// `survey_folder` for each of them.
+pub(crate) async fn survey_folders(folders: &[PathBuf]) -> Vec<anyhow::Result<Survey>> {
+    patiently(folders, look_at_worktree).await
+}
+
+async fn look_at_worktree(folder: PathBuf) -> anyhow::Result<Survey> {
+    let folder = folder.as_path();
     let worktrees = worktrees_of(&main_repo(folder).await?).await?;
     let key = path_key(folder);
     let entry = worktrees.iter().find(|entry| entry.key == key);
@@ -794,8 +835,17 @@ pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
     Ok(folder_survey(folder, branch, losses))
 }
 
-/// What deleting a repository or worktree found in a session's temp folder would lose.
-pub(crate) async fn survey_repo(folder: &Path) -> anyhow::Result<Survey> {
+/// What deleting each repository or worktree found in a session's temp folder would lose.
+pub(crate) async fn survey_repos(repos: &[PathBuf]) -> Vec<anyhow::Result<Survey>> {
+    patiently(repos, look_at_repo).await
+}
+
+pub(crate) async fn survey_repo(repo: &Path) -> anyhow::Result<Survey> {
+    only(survey_repos(&[repo.to_path_buf()]).await)
+}
+
+async fn look_at_repo(folder: PathBuf) -> anyhow::Result<Survey> {
+    let folder = folder.as_path();
     let mut losses = Losses::default();
     uncommitted_in(folder, &mut losses).await?;
     losses.loose.extend(if folder.join(".git").is_dir() {
@@ -1218,7 +1268,7 @@ pub struct Removed {
     pub branch_stays: Option<String>,
 }
 
-async fn delete_branch_of(repo: &Path, branch: &str) -> anyhow::Result<()> {
+pub(crate) async fn delete_branch_of(repo: &Path, branch: &str) -> anyhow::Result<()> {
     if !branch_exists(repo, branch).await? {
         return Ok(());
     }
@@ -1751,6 +1801,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_branch_that_follows_the_title_runs_no_hook() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let hooks = folders.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let its_hooks = ["config", "core.hooksPath", hooks.to_str().unwrap()];
+        git_in(Path::new(&project.path), &its_hooks);
+        let hook = hooks.join("reference-transaction");
+        let ran = folders.path().join("ran");
+        let to = ran.to_str().unwrap().replace('\\', "/");
+        std::fs::write(&hook, format!("#!/bin/sh\necho x >> '{to}'\n")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        git_in(Path::new(&session.workdir), &["branch", "another"]);
+        assert!(ran.exists(), "the hook works");
+        std::fs::remove_file(&ran).unwrap();
+
+        let renamed = follow_title(&session, "Fix the login bug").await.unwrap();
+        assert!(renamed.is_some());
+        assert!(!ran.exists());
+    }
+
+    #[tokio::test]
     async fn an_issue_branch_keeps_its_name_when_the_title_changes() {
         let folders = tempfile::tempdir().unwrap();
         let project = project_in(folders.path());
@@ -2049,6 +2124,44 @@ mod tests {
         };
         let found = meanwhile(mend, check(&session)).await.unwrap().unwrap();
         assert_eq!(found.uncommitted, 1);
+    }
+
+    #[tokio::test]
+    async fn repositories_git_cannot_read_are_asked_again_together() {
+        let folders = tempfile::tempdir().unwrap();
+        let repos = ["good", "broken", "for a moment", "broken too"].map(|name| {
+            let repo = folders.path().join(name);
+            std::fs::create_dir(&repo).unwrap();
+            git_in(&repo, &["init", "-q"]);
+            std::fs::write(repo.join("new.txt"), "new").unwrap();
+            repo
+        });
+        let head = |at: usize| repos[at].join(".git").join("HEAD");
+        let (mended, good) = (head(2), std::fs::read(head(2)).unwrap());
+        for at in 1..4 {
+            std::fs::write(head(at), "broken").unwrap();
+        }
+        let waits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = waits.clone();
+        let mend = move |moment| {
+            if moment == Moment::Retry {
+                counted.set(counted.get() + 1);
+                std::fs::write(&mended, &good).unwrap();
+            }
+        };
+        let found = meanwhile(mend, survey_repos(&repos)).await;
+        assert_eq!(waits.get(), LOOK_AGAIN.len());
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|it| it.map(|survey| survey.check.uncommitted))
+            .collect();
+        for at in [0, 2] {
+            assert_eq!(*found[at].as_ref().unwrap(), 1);
+        }
+        for at in [1, 3] {
+            let err = format!("{:#}", found[at].as_ref().unwrap_err());
+            assert!(err.contains("not a git repository"), "{err}");
+        }
     }
 
     #[tokio::test]

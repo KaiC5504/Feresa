@@ -81,7 +81,7 @@
   left: 50%;
   z-index: 5;
   width: 260px;
-  height: 8px;
+  height: var(--edge);
   translate: -50%;
 }
 

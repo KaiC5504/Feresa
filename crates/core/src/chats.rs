@@ -14,6 +14,8 @@ use feresa_protocol::{
     Session, SessionId, ThreadId,
 };
 
+use crate::git::{self, Hooks};
+use crate::outside::code::hooks_in;
 use crate::router::{
     bad_request, blocking, conflict, internal, no_such_chat, not_found, refuse, unavailable,
 };
@@ -21,7 +23,7 @@ use crate::session_work::Working;
 use crate::store::projects::{self, NewProject};
 use crate::store::{now_ms, project_proposals as store, sessions};
 use crate::worktrees::{self, Survey};
-use crate::{Core, git, paths};
+use crate::{Core, paths};
 
 /// Told to the agent of every such chat.
 pub(crate) const RULES: &str = include_str!("guides/chats.md");
@@ -275,7 +277,8 @@ async fn fill(
         .await?
         .map_err(|err| unavailable(format!("The chat's files could not be copied: {err}.")))?;
     if with_git && !git::is_repo(folder) {
-        first_commit(folder).await.map_err(|err| {
+        let hooks = hooks_in(core, &session.id, Path::new(&session.workdir)).await;
+        first_commit(folder, hooks).await.map_err(|err| {
             unavailable(format!(
                 "Git could not make the repository: {err:#}. Untick git to go on without it."
             ))
@@ -336,8 +339,10 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// A worktree starts from a commit, so the repository begins with one.
-async fn first_commit(folder: &Path) -> anyhow::Result<()> {
-    let run = async |args: &[&str]| git::run_within(folder, args, FIRST_COMMIT).await;
+async fn first_commit(folder: &Path, hooks: Hooks) -> anyhow::Result<()> {
+    let run = async |args: &[&str]| {
+        git::with_hooks(hooks, git::run_within(folder, args, FIRST_COMMIT)).await
+    };
     run(&["init", "--quiet", "-b", "main"]).await?;
     run(&["add", "--all"]).await?;
     let mut commit = vec!["commit", "--quiet", "-m", "Start with the plan"];

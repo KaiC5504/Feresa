@@ -58,6 +58,7 @@ pub mod terminals;
 pub mod threads;
 pub mod titles;
 pub mod trips;
+pub mod unused;
 pub mod updates;
 mod work_through;
 mod works_in;
@@ -80,7 +81,9 @@ use anyhow::Context;
 use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, take_over};
 use feresa_link::Links;
 use feresa_link::net::Bind;
-use feresa_protocol::{DeviceKind, PROTOCOL_VERSION, RpcError, Session, SessionId};
+use feresa_protocol::{
+    DeviceKind, OnSessionChanged, PROTOCOL_VERSION, RpcError, Session, SessionId,
+};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -419,12 +422,16 @@ impl Core {
         &self,
         f: impl FnOnce(&mut rusqlite::Connection, &mut Outbox) -> anyhow::Result<T> + Send + 'static,
     ) -> anyhow::Result<T> {
-        let events = self.events.clone();
+        let (events, threads) = (self.events.clone(), self.threads.clone());
         self.store
             .call(move |db| {
                 let mut outbox = Outbox::default();
                 let value = f(db, &mut outbox)?;
+                let of_a_session = outbox.tells_of::<OnSessionChanged>();
                 events.publish(outbox);
+                if of_a_session {
+                    threads.session_changed();
+                }
                 Ok(value)
             })
             .await
@@ -798,6 +805,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let mut background = vec![
         tokio::spawn(leftovers::keep_sweeping(core.clone())),
         tokio::spawn(build_files::keep_small(core.clone())),
+        tokio::spawn(unused::keep_clearing(core.clone())),
         tokio::spawn(runs::keep_small(core.clone())),
         tokio::spawn(runs::show_tasks(core.clone())),
         tokio::spawn(programs::keep_telling(core.clone())),
