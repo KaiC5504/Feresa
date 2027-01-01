@@ -107,6 +107,10 @@ pub struct Outbox {
 }
 
 impl Outbox {
+    pub fn tells_of<E: EventKind>(&self) -> bool {
+        self.frames.iter().any(|(name, _)| *name == E::NAME)
+    }
+
     pub fn broadcast<E: EventKind>(&mut self, data: &E::Data) {
         if let Some(text) = event_text::<E>(data) {
             self.frames.push((E::NAME, text));

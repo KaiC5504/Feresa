@@ -18,7 +18,8 @@ pub(crate) const MAX_PAGE: u32 = 1000;
 pub struct Policy {
     pub idle_timeout: Duration,
     /// The same for an agent with a command still running in the background, which would end with
-    /// it. Not without end, since a dev server or a watcher never ends by itself.
+    /// it. Not without end, since a dev server or a watcher never ends by itself; and no longer
+    /// than `idle_timeout` once the owner is done with the session.
     pub background_timeout: Duration,
     pub max_idle_agents: usize,
     /// How long `thread.context` waits for the agent's report before answering with the last
@@ -67,20 +68,25 @@ pub(crate) struct Idle {
 }
 
 impl Idle {
-    /// When it times out, if it does.
-    pub fn due(&self, policy: &Policy) -> Option<Instant> {
-        let timeout = if self.in_background {
-            policy.background_timeout
-        } else {
-            policy.idle_timeout
+    /// When it times out, if it does. `unwanted` tells since when the owner is done with its
+    /// session, and with what runs there in the background.
+    pub fn due(&self, policy: &Policy, unwanted: Option<Instant>) -> Option<Instant> {
+        let at = match (self.in_background, unwanted) {
+            (false, _) => self.since + policy.idle_timeout,
+            (true, None) => self.since + policy.background_timeout,
+            (true, Some(unwanted)) => {
+                let soon = self.since.max(unwanted) + policy.idle_timeout;
+                soon.min(self.since + policy.background_timeout)
+            }
         };
-        (!self.remote).then(|| self.since + timeout)
+        (!self.remote).then_some(at)
     }
 }
 
 /// The idle agents to let go now: those idle too long, and the longest idle beyond the limit.
 pub(crate) fn to_drop(
     idle: &HashMap<ThreadId, Idle>,
+    unwanted: &HashMap<ThreadId, Instant>,
     now: Instant,
     policy: &Policy,
 ) -> Vec<(ThreadId, Instant)> {
@@ -89,12 +95,15 @@ pub(crate) fn to_drop(
     by_age.sort_by_key(|(_, idle)| idle.since);
     let counted = by_age.iter().filter(|(_, idle)| !idle.in_background);
     let mut excess = counted.count().saturating_sub(policy.max_idle_agents);
-    by_age.retain(|(_, idle)| {
+    by_age.retain(|(id, idle)| {
         let is_excess = !idle.in_background && excess > 0;
         if is_excess {
             excess -= 1;
         }
-        is_excess || idle.due(policy).is_some_and(|at| now >= at)
+        is_excess
+            || idle
+                .due(policy, unwanted.get(id).copied())
+                .is_some_and(|at| now >= at)
     });
     by_age
         .into_iter()
@@ -127,7 +136,7 @@ mod tests {
         };
 
         let idle = HashMap::from([(id("a"), idle_for(10)), (id("b"), idle_for(20))]);
-        assert!(to_drop(&idle, now, &policy).is_empty());
+        assert!(to_drop(&idle, &HashMap::new(), now, &policy).is_empty());
 
         let idle = HashMap::from([
             (id("a"), idle_for(10)),
@@ -135,10 +144,13 @@ mod tests {
             (id("c"), idle_for(20)),
             (id("d"), idle_for(5)),
         ]);
-        assert_eq!(ids(to_drop(&idle, now, &policy)), ["b", "c"]);
+        assert_eq!(
+            ids(to_drop(&idle, &HashMap::new(), now, &policy)),
+            ["b", "c"]
+        );
 
         let idle = HashMap::from([(id("a"), idle_for(60)), (id("b"), idle_for(59))]);
-        assert_eq!(ids(to_drop(&idle, now, &policy)), ["a"]);
+        assert_eq!(ids(to_drop(&idle, &HashMap::new(), now, &policy)), ["a"]);
     }
 
     #[test]
@@ -159,8 +171,37 @@ mod tests {
             (id("serves"), idle_for(12, true)),
             (id("rests"), idle_for(0, false)),
         ]);
-        let dropped = to_drop(&idle, now, &policy);
+        let dropped = to_drop(&idle, &HashMap::new(), now, &policy);
         assert_eq!(dropped, [(id("serves"), idle[&id("serves")].since)]);
+    }
+
+    #[test]
+    fn work_in_the_background_of_a_session_nobody_wants_goes_as_any_idle_agent() {
+        let now = Instant::now();
+        let policy = Policy::default();
+        let ago = |minutes: u64| now - Duration::from_secs(minutes * 60);
+        let id = |name: &str| ThreadId(name.into());
+        let serves = |minutes| Idle {
+            since: ago(minutes),
+            remote: false,
+            in_background: true,
+        };
+        let idle = HashMap::from([
+            (id("wanted"), serves(300)),
+            (id("archived long ago"), serves(301)),
+            (id("archived just now"), serves(300)),
+            (id("ended its turn just now"), serves(29)),
+            (id("past its own limit"), serves(12 * 60)),
+        ]);
+        let unwanted = HashMap::from([
+            (id("archived long ago"), ago(30)),
+            (id("archived just now"), ago(29)),
+            (id("ended its turn just now"), ago(300)),
+            (id("past its own limit"), ago(0)),
+        ]);
+        let dropped = to_drop(&idle, &unwanted, now, &policy);
+        let dropped: Vec<&str> = dropped.iter().map(|(id, _)| id.0.as_str()).collect();
+        assert_eq!(dropped, ["past its own limit", "archived long ago"]);
     }
 
     #[test]
@@ -175,7 +216,7 @@ mod tests {
         let idle: HashMap<ThreadId, Idle> = (1..=7)
             .map(|n| (ThreadId(format!("r{n}")), remote(n)))
             .collect();
-        let mut dropped: Vec<String> = to_drop(&idle, now, &policy)
+        let mut dropped: Vec<String> = to_drop(&idle, &HashMap::new(), now, &policy)
             .into_iter()
             .map(|(id, _)| id.0)
             .collect();

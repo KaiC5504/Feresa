@@ -29,7 +29,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 /// A worktree can hold a build folder or `node_modules` of hundreds of thousands of files.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const RETRY_PAUSE: Duration = Duration::from_millis(200);
-/// How long to wait before each new try at a worktree git could not read.
+/// How long to wait before each new try at what git could not read.
 const LOOK_AGAIN: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(1)];
 /// A look that failed by running into its time limits is not worth several more as long.
 const LOOK_AGAIN_WITHIN: Duration = Duration::from_secs(15);
@@ -698,20 +698,51 @@ fn spelled(path: &Path) -> String {
 /// or Feresa did not make them. What was `sent` is not lost; with all of it sent, only what sits in
 /// the worktree without being part of the session's own work counts.
 pub async fn survey(session: &Session, sent: &Sent) -> Result<Option<Survey>, RpcError> {
+    let folder = [PathBuf::from(&session.workdir)];
+    let looked = patiently(&folder, |_| look(session, sent)).await;
+    only(looked).map_err(|err| unreadable(&session.workdir, &err))
+}
+
+/// Looks at each folder, and again at those git could not read, as what kept it from that may
+/// pass. They share the waits, since many can be broken for good.
+async fn patiently<T, F: Future<Output = anyhow::Result<T>>>(
+    folders: &[PathBuf],
+    look: impl Fn(PathBuf) -> F,
+) -> Vec<anyhow::Result<T>> {
+    let mut looked = Vec::new();
+    let mut too_slow = Vec::new();
+    for folder in folders {
+        let began = Instant::now();
+        looked.push(look(folder.clone()).await);
+        too_slow.push(began.elapsed() >= LOOK_AGAIN_WITHIN);
+    }
+    // From here, as the first looks at many folders take long by themselves.
     let began = Instant::now();
     for pause in LOOK_AGAIN {
-        match look(session, sent).await {
-            Err(err) if began.elapsed() < LOOK_AGAIN_WITHIN => {
-                tracing::warn!("checking the worktree {} again: {err:#}", session.workdir);
-                tokio::time::sleep(pause).await;
-                reached(Moment::Retry).await;
+        let mut all = looked.iter().zip(&too_slow);
+        if all.all(|(looked, too_slow)| looked.is_ok() || *too_slow)
+            || began.elapsed() >= LOOK_AGAIN_WITHIN
+        {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+        reached(Moment::Retry).await;
+        for ((folder, looked), too_slow) in folders.iter().zip(&mut looked).zip(&too_slow) {
+            if let Err(err) = looked
+                && !too_slow
+                && began.elapsed() < LOOK_AGAIN_WITHIN
+            {
+                tracing::warn!("checking {} again: {err:#}", folder.display());
+                *looked = look(folder.clone()).await;
             }
-            done => return done.map_err(|err| unreadable(&session.workdir, &err)),
         }
     }
-    look(session, sent)
-        .await
-        .map_err(|err| unreadable(&session.workdir, &err))
+    looked
+}
+
+fn only<T>(looked: Vec<anyhow::Result<T>>) -> anyhow::Result<T> {
+    let mut looked = looked.into_iter();
+    looked.next().context("nothing was looked at")?
 }
 
 fn unreadable(folder: &str, err: &anyhow::Error) -> RpcError {
@@ -785,6 +816,16 @@ async fn held_only_by(folder: &Path, sent: bool, worktrees: &[Entry]) -> anyhow:
 
 /// What removing a worktree a session made besides its own would lose. Its branch stays.
 pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
+    only(survey_folders(&[folder.to_path_buf()]).await)
+}
+
+/// `survey_folder` for each of them.
+pub(crate) async fn survey_folders(folders: &[PathBuf]) -> Vec<anyhow::Result<Survey>> {
+    patiently(folders, look_at_worktree).await
+}
+
+async fn look_at_worktree(folder: PathBuf) -> anyhow::Result<Survey> {
+    let folder = folder.as_path();
     let worktrees = worktrees_of(&main_repo(folder).await?).await?;
     let key = path_key(folder);
     let entry = worktrees.iter().find(|entry| entry.key == key);
@@ -794,8 +835,17 @@ pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
     Ok(folder_survey(folder, branch, losses))
 }
 
-/// What deleting a repository or worktree found in a session's temp folder would lose.
-pub(crate) async fn survey_repo(folder: &Path) -> anyhow::Result<Survey> {
+/// What deleting each repository or worktree found in a session's temp folder would lose.
+pub(crate) async fn survey_repos(repos: &[PathBuf]) -> Vec<anyhow::Result<Survey>> {
+    patiently(repos, look_at_repo).await
+}
+
+pub(crate) async fn survey_repo(repo: &Path) -> anyhow::Result<Survey> {
+    only(survey_repos(&[repo.to_path_buf()]).await)
+}
+
+async fn look_at_repo(folder: PathBuf) -> anyhow::Result<Survey> {
+    let folder = folder.as_path();
     let mut losses = Losses::default();
     uncommitted_in(folder, &mut losses).await?;
     losses.loose.extend(if folder.join(".git").is_dir() {
@@ -1218,7 +1268,7 @@ pub struct Removed {
     pub branch_stays: Option<String>,
 }
 
-async fn delete_branch_of(repo: &Path, branch: &str) -> anyhow::Result<()> {
+pub(crate) async fn delete_branch_of(repo: &Path, branch: &str) -> anyhow::Result<()> {
     if !branch_exists(repo, branch).await? {
         return Ok(());
     }
@@ -2049,6 +2099,44 @@ mod tests {
         };
         let found = meanwhile(mend, check(&session)).await.unwrap().unwrap();
         assert_eq!(found.uncommitted, 1);
+    }
+
+    #[tokio::test]
+    async fn repositories_git_cannot_read_are_asked_again_together() {
+        let folders = tempfile::tempdir().unwrap();
+        let repos = ["good", "broken", "for a moment", "broken too"].map(|name| {
+            let repo = folders.path().join(name);
+            std::fs::create_dir(&repo).unwrap();
+            git_in(&repo, &["init", "-q"]);
+            std::fs::write(repo.join("new.txt"), "new").unwrap();
+            repo
+        });
+        let head = |at: usize| repos[at].join(".git").join("HEAD");
+        let (mended, good) = (head(2), std::fs::read(head(2)).unwrap());
+        for at in 1..4 {
+            std::fs::write(head(at), "broken").unwrap();
+        }
+        let waits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = waits.clone();
+        let mend = move |moment| {
+            if moment == Moment::Retry {
+                counted.set(counted.get() + 1);
+                std::fs::write(&mended, &good).unwrap();
+            }
+        };
+        let found = meanwhile(mend, survey_repos(&repos)).await;
+        assert_eq!(waits.get(), LOOK_AGAIN.len());
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|it| it.map(|survey| survey.check.uncommitted))
+            .collect();
+        for at in [0, 2] {
+            assert_eq!(*found[at].as_ref().unwrap(), 1);
+        }
+        for at in [1, 3] {
+            let err = format!("{:#}", found[at].as_ref().unwrap_err());
+            assert!(err.contains("not a git repository"), "{err}");
+        }
     }
 
     #[tokio::test]

@@ -116,7 +116,7 @@ async fn moved(core: &Core, id: &SessionId, step: Step) -> anyhow::Result<bool> 
     };
     let made: Vec<PathBuf> = made
         .into_iter()
-        .filter(|row| row.kind == Kind::Worktree)
+        .filter(|row| row.kind == Kind::Worktree && !made::agents::is_for_agent(&row.path))
         .map(|row| row.path)
         .collect();
     if made.is_empty() && session.works_in.is_none() {

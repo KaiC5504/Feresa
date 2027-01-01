@@ -475,7 +475,7 @@ pub(super) fn made_check(folder: made::Found, losses: &mut Losses) -> MadeCheck 
             losses.add(survey.losses);
             (Some(survey.check), None)
         }
-        Err(why) => (None, why.stays().map(String::from)),
+        Err(why) => (None, why.stays()),
     };
     MadeCheck {
         path: folder.path.to_string_lossy().into_owned(),

@@ -1,9 +1,11 @@
 //! Keeps the build files of the sessions' worktrees small while the sessions go on: past a limit
-//! the old copies in Cargo's folder go, and the whole folder when that is not enough. Only what
-//! nothing is building, testing or running just then is touched.
+//! the old copies in Cargo's folder go, and the whole folder when that is not enough. In a
+//! project's own folder only builds nothing has used for long go. Only what nothing is building,
+//! testing or running just then is touched.
 
 mod old;
-mod programs;
+pub(crate) mod programs;
+mod unused;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
@@ -18,6 +20,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::store::{projects, sessions};
 use crate::worktrees::{self, path_key};
 use crate::{Core, git, leftovers, made};
+pub use unused::clear_unused;
+pub(crate) use unused::is_cargos_own;
 
 const COUNT_EVERY: Duration = Duration::from_secs(10 * 60);
 const RETRY_EVERY: Duration = Duration::from_secs(60);
@@ -183,7 +187,7 @@ async fn targets(worktree: &Path) -> anyhow::Result<Vec<PathBuf>> {
         .collect())
 }
 
-fn is_cargos(target: &Path) -> bool {
+pub(crate) fn is_cargos(target: &Path) -> bool {
     !is_link(target)
         && fs::read_to_string(target.join(TAG)).is_ok_and(|tag| tag.contains(TAGGED_BY_CARGO))
 }
@@ -216,20 +220,13 @@ async fn delete(core: &Core, aside: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Not `spawn_blocking`: the runtime waits for those before the core can exit.
 async fn apart(
     worktree: &Path,
     target: &Path,
     clear: fn(&Path, &Path) -> io::Result<Outcome>,
 ) -> anyhow::Result<Outcome> {
     let (worktree, target) = (worktree.to_path_buf(), target.to_path_buf());
-    let (done, cleared) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new()
-        .name("clear-build-files".into())
-        .spawn(move || {
-            let _ = done.send(clear(&worktree, &target));
-        })?;
-    Ok(cleared.await??)
+    crate::unused::apart("clear-build-files", move || clear(&worktree, &target)).await
 }
 
 /// Moves the old copies out while Cargo's own locks are held, so a build that starts meanwhile
@@ -259,13 +256,21 @@ fn clear_old(worktree: &Path, target: &Path) -> io::Result<Outcome> {
 }
 
 fn clear_all(worktree: &Path, target: &Path) -> io::Result<Outcome> {
-    let profiles = profiles(target);
-    if let Some(repo) = repository_in(target, &profiles)? {
+    clear_folder(worktree, target, &profiles(target), aside(worktree)?)
+}
+
+/// Moves a folder with these profiles in it to `aside`, unless something uses it.
+fn clear_folder(
+    worktree: &Path,
+    target: &Path,
+    profiles: &[PathBuf],
+    aside: PathBuf,
+) -> io::Result<Outcome> {
+    if let Some(repo) = repository_in(target, profiles)? {
         tracing::info!("{} stays: {} is in it", target.display(), repo.display());
         return Ok(Outcome::Done(None));
     }
-    let aside = aside(worktree)?;
-    let Some(locks) = lock(&profiles)? else {
+    let Some(locks) = lock(profiles)? else {
         return Ok(Outcome::Busy);
     };
     if programs::any_of(worktree, target)? {
@@ -285,8 +290,8 @@ fn clear_all(worktree: &Path, target: &Path) -> io::Result<Outcome> {
 }
 
 /// A clone or worktree someone put into Cargo's folder, whose work git here knows nothing of. What
-/// a build script cloned is build output.
-fn repository_in(target: &Path, profiles: &[PathBuf]) -> io::Result<Option<PathBuf>> {
+/// a build script cloned is build output, and so is what CMake cloned into its `_deps`.
+pub(crate) fn repository_in(target: &Path, profiles: &[PathBuf]) -> io::Result<Option<PathBuf>> {
     let built: HashSet<PathBuf> = profiles.iter().map(|dir| dir.join("build")).collect();
     let mut left = vec![target.to_path_buf()];
     while let Some(dir) = left.pop() {
@@ -295,7 +300,10 @@ fn repository_in(target: &Path, profiles: &[PathBuf]) -> io::Result<Option<PathB
             if entry.file_name() == ".git" {
                 return Ok(Some(dir));
             }
-            if entry.file_type()?.is_dir() && !built.contains(&entry.path()) {
+            if entry.file_type()?.is_dir()
+                && entry.file_name() != "_deps"
+                && !built.contains(&entry.path())
+            {
                 left.push(entry.path());
             }
         }
@@ -309,7 +317,7 @@ fn aside(worktree: &Path) -> io::Result<PathBuf> {
 }
 
 /// The folders Cargo locks on their own, such as `debug` and `x86_64-pc-windows-msvc\release`.
-fn profiles(target: &Path) -> Vec<PathBuf> {
+pub(crate) fn profiles(target: &Path) -> Vec<PathBuf> {
     const DEEPEST: usize = 3;
     let mut found = Vec::new();
     let mut level = vec![target.to_path_buf()];
