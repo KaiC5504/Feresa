@@ -33,13 +33,13 @@ use crate::{
     ProjectProposeParams, ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId,
     SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
     SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
-    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder,
-    SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams,
-    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
-    ThreadEvent, ThreadId, ThreadMeta, Trip, TripFixedParams, TripFixing, TripIdParams,
-    TripInstalled, TripsByItself, WebImageParams, WorkThrough, WorkThroughChanged,
-    WorkThroughParams, WorkThroughPickParams, WorkThroughStartParams, WorkThroughStartPickedParams,
-    WrittenIssue,
+    SkillIdParams, SkillLockSetParams, SkillLockState, SkillProposal, SkillProposeParams,
+    SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
+    SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, Trip, TripFixedParams,
+    TripFixing, TripIdParams, TripInstalled, TripsByItself, WebImageParams, WorkThrough,
+    WorkThroughChanged, WorkThroughParams, WorkThroughPickParams, WorkThroughStartParams,
+    WorkThroughStartPickedParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1215,11 +1215,15 @@ methods! {
     SkillFileGet = "skill.file": SkillFileParams => SkillFileShown;
     /// Has the files reviewed once more, after a review that gave no verdict.
     SkillReviewAgain = "skill.review": SkillIdParams => SkillProposal;
-    /// On the owner's click only. Waits for the Windows admin prompt, then installs the files. A
-    /// prompt the owner declines, or files that are no longer the ones shown, answer `conflict`.
+    /// On the owner's click only. Has the skill lock approve the files, then installs them. A wrong
+    /// PIN, or files that are no longer the ones shown, answer `conflict`.
     SkillApprove = "skill.approve": SkillApproveParams => SkillProposal;
     /// Deletes the skill's files, those in the quarantine too.
     SkillReject = "skill.reject": SkillIdParams => SkillProposal;
+    SkillLockGet = "skill.lock": Empty => SkillLockState;
+    /// Changes how the owner approves skills. The first time, and with `reset`, it waits for the
+    /// Windows admin prompt, and one the owner declines answers `conflict`, as a wrong PIN does.
+    SkillLockSet = "skill.set_lock": SkillLockSetParams => SkillLockState;
     DeviceList = "device.list": Empty => Devices;
     /// Looks for other devices for two minutes. The first one ever opens the link on the network.
     DevicePairStart = "device.pair_start": Empty => Devices;

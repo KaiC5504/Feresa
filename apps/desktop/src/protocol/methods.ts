@@ -201,6 +201,8 @@ import type { SkillApproveParams } from "./SkillApproveParams";
 import type { SkillFileParams } from "./SkillFileParams";
 import type { SkillFileShown } from "./SkillFileShown";
 import type { SkillIdParams } from "./SkillIdParams";
+import type { SkillLockSetParams } from "./SkillLockSetParams";
+import type { SkillLockState } from "./SkillLockState";
 import type { SkillProposal } from "./SkillProposal";
 import type { SkillProposeParams } from "./SkillProposeParams";
 import type { SlashCommand } from "./SlashCommand";
@@ -436,6 +438,8 @@ export interface Methods {
   "skill.review": { params: SkillIdParams; result: SkillProposal };
   "skill.approve": { params: SkillApproveParams; result: SkillProposal };
   "skill.reject": { params: SkillIdParams; result: SkillProposal };
+  "skill.lock": { params: Empty; result: SkillLockState };
+  "skill.set_lock": { params: SkillLockSetParams; result: SkillLockState };
   "device.list": { params: Empty; result: Devices };
   "device.pair_start": { params: Empty; result: Devices };
   "device.pair_stop": { params: Empty; result: Devices };
