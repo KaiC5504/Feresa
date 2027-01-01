@@ -2,41 +2,43 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, AppAsked, AppPrograms, AppUseParams, AtWork, Bookmark, BrowserAnswerParams,
-    BrowserAsked, BrowserForgetParams, BrowserHistoryParams, BrowserLookedParams,
-    BrowserPictureParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
-    BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DefaultBranches,
-    DeleteCheck, DeviceCheckProjectParams, DeviceCheckUp, DeviceCheckUpParams,
-    DeviceDefaultBranchParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
-    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams,
-    DeviceSendProjectParams, DeviceSetRunsFolderParams, DeviceStopFilesParams,
-    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
-    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
-    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
-    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubChangeIssueParams,
-    GithubChangeParams, GithubChangedIssue, GithubComment, GithubCommentParams, GithubCounts,
-    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
-    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
-    GithubProjectParams, GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams,
-    GithubStatus, GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles,
-    LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
-    LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move,
-    MoveCheck, OutsideAllowParams, OutsideOpinion, OutsideTextParams, OwnerAsked, PageAnswer,
-    PageLook, PageLookOver, PageSeen, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
-    PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
-    PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
-    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectCreateParams, ProjectId,
-    ProjectProposal, ProjectProposalParams, ProjectProposeParams, ReadMark, ScreenAsked,
-    ScreenUseParams, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
-    SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
-    SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
-    SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
-    SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, Trip, TripIdParams,
-    TripInstalled, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
-    WorkThroughPickParams, WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
+    AfterMerge, AfterMergeDecideParams, AfterMergeParams, AfterMergeProposeParams, AgentKind,
+    AppAsked, AppPrograms, AppUseParams, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked,
+    BrowserForgetParams, BrowserHistoryParams, BrowserLookedParams, BrowserPictureParams,
+    BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams, BrowserVisitParams, Changes,
+    ChatPrograms, ContextReport, Decision, DefaultBranches, DeleteCheck, DeviceCheckProjectParams,
+    DeviceCheckUp, DeviceCheckUpParams, DeviceDefaultBranchParams, DeviceFolders,
+    DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams, DevicePairConfirmParams,
+    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
+    DeviceSendFilesParams, DeviceSendProjectParams, DeviceSetRunsFolderParams,
+    DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
+    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
+    DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
+    FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
+    FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangeParams, GithubChangedIssue,
+    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
+    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
+    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
+    GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams, GithubStatus,
+    GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
+    GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Landing, LandingAnswer,
+    LandingAskParams, LandingCancelParams, LandingChanged, Load, LocalFiles, LocalIssueChanged,
+    LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams,
+    LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move, MoveCheck, OutsideAllowParams,
+    OutsideOpinion, OutsideTextParams, OwnerAsked, PageAnswer, PageLook, PageLookOver, PageSeen,
+    PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
+    PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview,
+    ProgramStopParams, ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project,
+    ProjectCheck, ProjectCreateParams, ProjectId, ProjectProposal, ProjectProposalParams,
+    ProjectProposeParams, ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId,
+    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
+    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
+    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder,
+    SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams,
+    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
+    ThreadEvent, ThreadId, ThreadMeta, Trip, TripIdParams, TripInstalled, WebImageParams,
+    WorkThrough, WorkThroughChanged, WorkThroughParams, WorkThroughPickParams,
+    WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -230,6 +232,10 @@ pub struct StartSettings {
     /// The files and folders a new worktree gets, as far as git does not track them. Named from
     /// the project's folder, with `/` between the parts and after a folder.
     pub files: Vec<String>,
+    /// What Feresa runs in the project's folder, in Git Bash, after it has merged a pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after_merge: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -239,6 +245,10 @@ pub struct SetStartSettingsParams {
     #[ts(optional)]
     pub skill: Option<String>,
     pub files: Vec<String>,
+    /// `""` for nothing; without it that stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after_merge: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -945,6 +955,15 @@ methods! {
     /// files it made, and marks it safe to remove.
     SessionFinish = "session.finish": SessionFinishParams => FinishReport;
     /// The open issues Claude may take by itself, in the order it would.
+    /// Merges the chat's pull request once its checks have passed, or calls that off. The answer
+    /// is for Claude.
+    LandingAsk = "landing.ask": LandingAskParams => LandingAnswer;
+    LandingList = "landing.list": Empty => Vec<Landing>;
+    LandingCancel = "landing.cancel": LandingCancelParams => Empty;
+    /// Takes the place of the project's open suggestion before it.
+    AfterMergePropose = "after_merge.propose": AfterMergeProposeParams => AfterMerge;
+    AfterMergeGet = "after_merge.get": AfterMergeParams => AfterMerge;
+    AfterMergeDecide = "after_merge.decide": AfterMergeDecideParams => AfterMerge;
     WorkThroughIssues = "work_through.issues": WorkThroughParams => Vec<GithubSummary>;
     WorkThroughList = "work_through.list": Empty => Vec<WorkThrough>;
     /// Replaces one that has ended; `conflict` while another is under way in the project.
@@ -1334,6 +1353,8 @@ events! {
     OnFileAsked = "files.asked": FileAsked;
     OnSkillChanged = "skill.changed": SkillProposal;
     OnProjectProposalChanged = "project.proposal_changed": ProjectProposal;
+    OnLandingChanged = "landing.changed": LandingChanged;
+    OnAfterMergeChanged = "after_merge.changed": AfterMerge;
     OnWorkThroughChanged = "work_through.changed": WorkThroughChanged;
     OnDevicesChanged = "devices.changed": Devices;
     /// Only to the connection whose `device.run` it belongs to.

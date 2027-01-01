@@ -1424,6 +1424,15 @@ fn item_project_card() {
 }
 
 #[test]
+fn item_after_merge_card() {
+    let item: Item = golden("item_after_merge_card.json");
+    let ItemBody::AfterMergeCard { suggestion_id, .. } = item.body else {
+        panic!("not the card of a command after a merge");
+    };
+    assert_eq!(suggestion_id.as_deref(), Some("a-k3x9qa"));
+}
+
+#[test]
 fn project_proposal() {
     let proposal: ProjectProposal = golden("project_proposal.json");
     assert_eq!(proposal.state, ProjectProposalState::Open);

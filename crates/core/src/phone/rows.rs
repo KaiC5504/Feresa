@@ -288,6 +288,12 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             note: format!("Create the project on {pc}"),
             ..bare(PcCardKind::Other, "New project")
         },
+        ItemBody::AfterMergeCard { command, .. } => PcCard {
+            title: "Run this after a merge?".into(),
+            text: command.clone(),
+            note: format!("Approve or decline it on {pc}"),
+            ..bare(PcCardKind::Other, "After a merge")
+        },
         _ => return None,
     };
     Some(PcCard {

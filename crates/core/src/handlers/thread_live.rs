@@ -15,7 +15,7 @@ use futures_util::future::Either;
 
 use crate::router::{Ctx, Router, bad_request};
 use crate::threads::{Act, Answer, Change, Command};
-use crate::{chats, drafts, skills};
+use crate::{chats, drafts, landing, skills};
 
 pub(super) fn register(router: &mut Router) {
     router.on::<ThreadOpen, _, _>(|ctx, params| {
@@ -61,6 +61,10 @@ pub(super) fn register(router: &mut Router) {
                         proposal_id: Some(id),
                         ..
                     } => chats::is_open(&ctx.core, id.clone()).await?,
+                    ItemBody::AfterMergeCard {
+                        suggestion_id: Some(id),
+                        ..
+                    } => landing::after::is_open(&ctx.core, id.clone()).await?,
                     ItemBody::Approval(approval) => approval.state == Decision::Pending,
                     _ => false,
                 };
