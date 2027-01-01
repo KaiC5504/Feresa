@@ -150,6 +150,8 @@ describe("how the owner approves a skill", () => {
     fireEvent.click(all.getByRole("button", { name: "Skills" }));
     await settle();
     all.getByText("The skill lock did not answer.");
+    // One that stays silent can be set up anew.
+    all.getByRole("button", { name: "Set up" });
     conn.request = request;
     fireEvent.click(all.getByRole("button", { name: "Try again" }));
     await settle();

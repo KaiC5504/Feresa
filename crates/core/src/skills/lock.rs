@@ -248,7 +248,7 @@ struct Approved {
 fn arguments(script: &Path, skill: &Skill) -> io::Result<String> {
     let folder = skill.folder.to_string_lossy();
     let on_a_drive =
-        matches!(folder.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic());
+        matches!(folder.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
     // A quote would end the argument, and a backslash at its end would take the closing one.
     let whole = !folder.ends_with('\\') && !folder.chars().any(|c| c == '"' || c.is_control());
     let print = skill.fingerprint.as_bytes();
@@ -339,6 +339,7 @@ mod tests {
                 r#"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\Program Files\lock\pin.ps1" -Name "pdf-tables" -Fingerprint "{print}" -Folder "C:\a b\files" -Own"#
             )
         );
+        assert!(arguments(script, &skill("C:/a b/files", false)).is_ok());
         for folder in [r#"C:\a" -Own "b"#, "C:\\a\\", r"\\server\share\a", "a", ""] {
             assert!(
                 arguments(script, &skill(folder, false)).is_err(),
