@@ -660,7 +660,7 @@ pub(crate) async fn written(
     comments: bool,
 ) -> Result<Vec<Written>, RpcError> {
     let data = gql(core, &queries::written(ids, whole, comments), json!({})).await?;
-    let found = parse::written(data, comments).map_err(unreadable)?;
+    let found = parse::written(data, whole, comments).map_err(unreadable)?;
     match found.len() == ids.len() {
         true => Ok(found.concat()),
         false => Err(unavailable("GitHub left out some of the items.")),
@@ -758,11 +758,41 @@ pub(crate) struct Changed {
     pub blob: Option<String>,
 }
 
-/// The files a pull request of any repository changes.
+/// The commits a pull request was at from `since` on, in milliseconds.
+pub(crate) async fn heads_since(
+    core: &Core,
+    repo: &GithubRepo,
+    number: u32,
+    since: i64,
+) -> Result<Vec<String>, RpcError> {
+    let data = gql(core, queries::HEAD_BRANCH, item_vars(repo, number)).await?;
+    let (from, branch, now) = parse::head_branch(data)
+        .map_err(unreadable)?
+        .ok_or_else(|| missing_item(GithubKind::Pull, number))?;
+    let from = from.ok_or_else(|| unavailable("The pull request's repository is gone."))?;
+    let mut heads = vec![now];
+    for push in pushes(core, &from, &branch).await? {
+        if parse::time_ms(&push.at) < since {
+            continue;
+        }
+        for head in [push.before, push.after] {
+            let is_commit = head.contains(|c| c != '0');
+            if is_commit && !heads.contains(&head) {
+                heads.push(head);
+            }
+        }
+    }
+    Ok(heads)
+}
+
+/// The files that the pull request of any repository changes at `commit`, its newest one, beside
+/// the branch `onto` it is for.
 pub(crate) async fn changed(
     core: &Core,
     repo: &GithubRepo,
     number: u32,
+    onto: &str,
+    commit: &str,
 ) -> Result<Vec<Changed>, RpcError> {
     let mut found = Vec::new();
     for page in 1..=MAX_FILE_PAGES {
@@ -774,10 +804,8 @@ pub(crate) async fn changed(
             return Ok(found);
         }
     }
-    // GitHub lists no more than these, so one of the rest can run by itself too.
-    Err(github_unavailable(
-        "The pull request changes too many files.",
-    ))
+    // GitHub lists no more than these.
+    changed_at(core, repo, onto, commit).await
 }
 
 /// The files that a commit changes, beside the branch a pull request is for.
@@ -793,11 +821,31 @@ pub(crate) async fn changed_at(
     let said: Value = serde_json::from_slice(&said).map_err(|err| unreadable(err.into()))?;
     let files = said["files"].to_string();
     let found = parse::changed(files.as_bytes()).map_err(unreadable)?;
-    // GitHub lists no more than these, and none once the branch has the commit.
     match found.len() {
-        1..MOST_COMPARED => Ok(found),
-        _ => Err(github_unavailable("GitHub does not tell what it changed.")),
+        1..MOST_COMPARED => return Ok(found),
+        // As once the branch has the commit.
+        0 => return Err(github_unavailable("GitHub does not tell what it changed.")),
+        _ => {}
     }
+    let base = said["merge_base_commit"]["sha"].as_str();
+    let base = base.ok_or_else(|| unavailable("GitHub gave no commit to compare with."))?;
+    let named = GithubRepo {
+        owner: owner.clone(),
+        repo: repo.clone(),
+    };
+    let (before, after) = tokio::try_join!(tree(core, &named, base), tree(core, &named, commit))?;
+    Ok(parse::between(&before, &after))
+}
+
+/// Every file there is at a commit, by its path.
+async fn tree(core: &Core, repo: &GithubRepo, commit: &str) -> Result<parse::Tree, RpcError> {
+    let path = format!(
+        "repos/{}/{}/git/trees/{commit}?recursive=1",
+        repo.owner, repo.repo
+    );
+    let said = run(core, vec!["api".to_owned(), path], None).await?;
+    let found = parse::tree(&said).map_err(unreadable)?;
+    found.ok_or_else(|| github_unavailable("The repository has too many files."))
 }
 
 async fn file_page(

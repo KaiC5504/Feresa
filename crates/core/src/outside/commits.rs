@@ -934,7 +934,7 @@ pub(super) async fn made_of<'a>(
             patch = patch_of(pull, &now, &its);
         }
         let unknown = match &patch {
-            Some(Patch::Unknown { head }) => Some(head.clone()),
+            Some(Patch::Unknown { head, since }) => Some((head.clone(), *since)),
             _ => None,
         };
         if whose.author.is_empty() && unknown.is_none() {
@@ -1018,9 +1018,13 @@ pub(super) async fn made_of<'a>(
                 repo: whose.repo.clone(),
                 number: whose.number,
                 author: whose.author.clone(),
-                head: unknown.clone().unwrap_or_else(|| pull.head.clone()),
+                head: match &unknown {
+                    Some((head, _)) => head.clone(),
+                    None => pull.head.clone(),
+                },
                 shared,
                 is_unknown: unknown.is_some(),
+                since: unknown.as_ref().and_then(|(_, since)| *since),
                 open,
             });
             found.push(Made {
@@ -1044,7 +1048,11 @@ enum Patch {
         has: HashSet<String>,
     },
     /// GitHub did not say what it changes.
-    Unknown { head: String },
+    Unknown {
+        head: String,
+        /// It can be of any commit from then on, in seconds.
+        since: Option<i64>,
+    },
 }
 
 /// Without what the commits that are here tell already.
@@ -1065,6 +1073,7 @@ fn patch_of(pull: &Pull, printed: &Printed, here: &[Commit]) -> Option<Patch> {
         },
         _ => Patch::Unknown {
             head: printed.pull.head.clone(),
+            since: printed.by.as_ref().map(|_| printed.since),
         },
     })
 }

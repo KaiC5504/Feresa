@@ -11,6 +11,8 @@ mod read;
 mod risky;
 mod signs;
 
+use std::path::Path;
+
 use feresa_protocol::{
     Empty, GithubAround, GithubItemParams, GithubKind, GithubLeftOut, GithubLink, GithubRepo,
     GithubSummary, Outside, OutsideAllowParams, OutsideChoice, OutsideOpinion, OutsideRow,
@@ -22,14 +24,16 @@ use tokio::sync::watch;
 
 pub use self::advisor::{Advice, ClaudeOutsideAdvisor, NoOutsideAdvisor, OutsideAdvisor, Passage};
 pub(crate) use self::code::{Held, LOOK_UP, holds, takes};
-pub(crate) use self::listed::{Listed, Printing, Prints, prints};
+pub(crate) use self::listed::{Listed, Prints, prints};
 pub(crate) use self::merged::Merges;
 pub(crate) use self::read::read;
 use crate::Core;
 use crate::github;
 use crate::local_issues::is_local;
 use crate::router::{bad_request, conflict, github_unavailable, not_found, unavailable};
+use crate::store::now_ms;
 use crate::store::outside::{self as store, Kept};
+use crate::worktrees::path_key;
 
 /// The window's id for a description.
 pub(crate) const BODY: &str = "body";
@@ -527,6 +531,22 @@ pub(crate) async fn was_read(core: &Core, id: &SessionId, what: Vec<String>) {
     }
 }
 
+/// The session's agents have read this file, which can hold what another chat's command printed.
+pub(crate) async fn file_read(core: &Core, id: &SessionId, file: &Path) {
+    let (own, file) = (id.clone(), file.to_owned());
+    let keep = core.store.call(move |db| {
+        // Most sessions never save a stranger's text, and a path costs a look at the disk.
+        if store::holds_none(db)? {
+            return Ok(());
+        }
+        let held = store::held_by(db, &path_key(&file))?;
+        store::has_read(db, &own, &held)
+    });
+    if let Err(err) = keep.await {
+        tracing::error!(session = %id.0, "what a read file holds is not known: {err:#}");
+    }
+}
+
 /// What people wrote in a repository, in words for the owner.
 pub(crate) fn texts_in_repo(repo: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
@@ -577,7 +597,13 @@ pub(crate) fn github_page(url: &str) -> Option<Page> {
 
 /// Why an agent must not open the page: what strangers wrote in the project's repository goes
 /// through `read_issue`. Another repository's opens, and is remembered.
-pub(crate) async fn page_held(core: &Core, id: &SessionId, url: &str) -> Option<String> {
+/// With `call`, the owner can still refuse the call that opens it.
+pub(crate) async fn page_held(
+    core: &Core,
+    id: &SessionId,
+    url: &str,
+    call: Option<&str>,
+) -> Option<String> {
     let page = github_page(url)?;
     let own = async {
         let session = core.session(id).await?;
@@ -587,7 +613,23 @@ pub(crate) async fn page_held(core: &Core, id: &SessionId, url: &str) -> Option<
     if own.is_some_and(|own| repo_key(&own) == page.repo) {
         return Some(READ_ISSUE.into());
     }
-    was_read(core, id, vec![texts_in_repo(&page.repo)]).await;
+    let what = vec![texts_in_repo(&page.repo)];
+    let Some(call) = call else {
+        was_read(core, id, what).await;
+        return None;
+    };
+    let printing = store::Printing {
+        since_ms: now_ms(),
+        what,
+        ..store::Printing::default()
+    };
+    let (session, call) = (id.clone(), call.to_owned());
+    let keep = core
+        .store
+        .call(move |db| store::begins_printing(db, &session, &call, &printing));
+    if let Err(err) = keep.await {
+        tracing::error!(session = %id.0, "what a session read is not kept: {err:#}");
+    }
     None
 }
 

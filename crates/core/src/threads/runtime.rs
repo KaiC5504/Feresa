@@ -24,8 +24,8 @@ use feresa_protocol::{
     FileAttachment, ImageInput, Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged,
     OnThreadAlert, OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId,
     SlashCommand, StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta,
-    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome,
-    UPDATING,
+    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolStep, TurnId,
+    TurnOutcome, UPDATING,
 };
 use rusqlite::Connection;
 use tokio::runtime::Handle;
@@ -1173,7 +1173,8 @@ impl ThreadTask {
             },
             HookPoint::BeforeWeb => {
                 let url = ask.input["url"].as_str().unwrap_or_default();
-                match outside::page_held(&core, &self.session_id, url).await {
+                let call = Some(outside::code::call_of(&ask));
+                match outside::page_held(&core, &self.session_id, url, call).await {
                     Some(reason) => HookAnswer::Refuse(reason),
                     None => HookAnswer::Nothing,
                 }
@@ -1192,6 +1193,10 @@ impl ThreadTask {
                 }
             }
         };
+        if matches!(answer, HookAnswer::Refuse(_)) && ask.point != HookPoint::BeforeWork {
+            let call = outside::code::call_of(&ask);
+            outside::code::never_ran(&core, &self.session_id, call).await;
+        }
         // Not every tool is asked about afterwards, such as an edit.
         let answer = match answer {
             HookAnswer::Nothing
@@ -1307,6 +1312,9 @@ impl ThreadTask {
         self.answered(&event);
         if let ThreadEvent::Upsert { item } = &event {
             self.steps.saw(item);
+            if let ItemBody::ToolStep(step) = &item.body {
+                self.step_changed(&item.id, step).await;
+            }
         }
         let mut ended = None;
         let started = matches!(event, ThreadEvent::TurnStarted { .. });
@@ -2250,6 +2258,22 @@ impl ThreadTask {
             return Err(conflict("That is not running any more."));
         }
         self.pass(Input::StopTask { task_id })
+    }
+
+    /// A step goes by the id of its call.
+    async fn step_changed(&self, id: &ItemId, step: &ToolStep) {
+        let (core, session) = (&self.core, &self.session_id);
+        if step.status == StepStatus::Denied {
+            return outside::code::never_ran(core, session, &id.0).await;
+        }
+        let file = match step.kind {
+            ToolKind::Read => &step.input["file_path"],
+            ToolKind::Search => &step.input["path"],
+            _ => return,
+        };
+        if let Some(file) = file.as_str().filter(|_| step.status == StepStatus::Done) {
+            outside::file_read(core, session, Path::new(file)).await;
+        }
     }
 
     /// The code that the owner lets run with this answer.

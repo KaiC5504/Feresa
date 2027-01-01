@@ -1009,6 +1009,7 @@ async fn whose_a_commit_is_stays_settled_when_the_other_device_does_not_know() {
         head: "a1".into(),
         shared: vec![("a1".into(), vec!["a.js".into()])],
         is_unknown: false,
+        since: None,
         open: Vec::new(),
     };
     let here = [known("here", 7, "Lenn"), known("there", 5, "Mika")];
@@ -1068,6 +1069,8 @@ async fn records_round_trip() {
             ..code.clone()
         },
         by: Some("call-1".into()),
+        since: 5,
+        before: None,
     };
     let undecided = outside::Undecided {
         id: "abc".into(),
@@ -1077,6 +1080,7 @@ async fn records_round_trip() {
         head: "abd".into(),
         shared: vec![("abd".into(), vec!["package.json".into()])],
         is_unknown: false,
+        since: None,
         open: Vec::new(),
     };
     let (its, prints, open) = (commits.clone(), printed.clone(), undecided.clone());

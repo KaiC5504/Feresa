@@ -191,8 +191,16 @@ impl<'a> Reader<'a> {
             .flat_map(|before| self.listed(&before.words))
             .collect();
         self.input = self.read_by(commands, at);
-        self.stops_by_name(commands, at)
-            .or_else(|| self.command(&command.words, &fed))
+        self.redirects(command, false);
+        let refusal = self
+            .stops_by_name(commands, at)
+            .or_else(|| self.command(&command.words, &fed));
+        self.redirects(command, true);
+        refusal
+    }
+
+    pub(super) fn sets(&mut self, name: &str, value: &str) {
+        self.vars.insert(name.to_owned(), vec![value.to_owned()]);
     }
 
     /// The text the command reads, as far as the ones before it in the pipeline tell.
@@ -293,10 +301,9 @@ impl<'a> Reader<'a> {
         let all = words;
         let mut words = self.without_prefix(all);
         let (before, after) = all.split_at(all.len() - words.len());
+        let adds = before.iter().any(|word| program(word) == "xargs");
         // What `xargs` adds can be the item that GitHub CLI is asked for.
-        if after.first().is_some_and(|word| program(word) == "gh")
-            && before.iter().any(|word| program(word) == "xargs")
-        {
+        if adds && after.first().is_some_and(|word| program(word) == "gh") {
             words.push(Word {
                 text: UNKNOWN.into(),
                 ..Word::default()
@@ -307,6 +314,7 @@ impl<'a> Reader<'a> {
         let program = program.as_str();
         self.looks_at(first, program, rest, fed);
         self.script_prints(first, program, rest);
+        self.uses_files(first, program, rest, if adds { fed } else { &[] });
         let or_fed = |targets: Vec<String>| match targets.is_empty() {
             true => fed.to_vec(),
             false => targets,
@@ -588,7 +596,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The paths among a program's arguments.
-    fn paths(&self, program: &str, words: &[Word], fed: &[String]) -> Vec<String> {
+    pub(super) fn paths(&self, program: &str, words: &[Word], fed: &[String]) -> Vec<String> {
         // Git Bash writes cmd's switches with two slashes.
         let switches = self.shell == Shell::PowerShell || program == "robocopy";
         let is_switch = |text: &str| {
@@ -1280,7 +1288,7 @@ fn patterned(path: &str) -> String {
 
 /// Spells the part of the path that is there as `path_key` does, which follows links and short
 /// names.
-fn as_on_disk(target: Vec<String>) -> Vec<String> {
+pub(super) fn as_on_disk(target: Vec<String>) -> Vec<String> {
     let plain = target
         .iter()
         .position(|part| part.contains(['*', '?']))
@@ -1296,7 +1304,7 @@ fn as_on_disk(target: Vec<String>) -> Vec<String> {
     target
 }
 
-fn fits(pattern: &str, text: &str) -> bool {
+pub(super) fn fits(pattern: &str, text: &str) -> bool {
     let text: Vec<char> = text.chars().collect();
     // How much of the text the pattern so far can stand for.
     let mut fitted = vec![0];

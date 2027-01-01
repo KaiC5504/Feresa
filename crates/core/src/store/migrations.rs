@@ -446,6 +446,20 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (trip_id, reader)
     ) WITHOUT ROWID;
     ",
+    // 33: what the commands still at work print of others' texts, and the files that hold some
+    "
+    CREATE TABLE outside_printing (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        call TEXT NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (session_id, call)
+    );
+    CREATE TABLE outside_files (
+        path TEXT PRIMARY KEY,
+        what TEXT NOT NULL,
+        at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the

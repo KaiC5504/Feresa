@@ -320,7 +320,8 @@ async fn judge(
             return Ok(Verdict::Open);
         }
         whose.author.clone_from(&now.author);
-        let its = super::code::changes_at(core, home, &one.head, now, onto, until).await;
+        let its = super::code::changes_at(core, home, &one.head, one.since, now, onto, until);
+        let its = its.await;
         let Some(its) = its else {
             return Ok(Verdict::Open);
         };

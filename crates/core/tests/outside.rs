@@ -730,6 +730,201 @@ async fn a_title_a_stranger_wrote_while_a_slow_command_ran_counts() {
 }
 
 #[tokio::test]
+async fn a_title_a_stranger_wrote_while_the_core_restarted_counts() {
+    let mut desk = Desk::new().await;
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    github_lists(&[(5, "owner", "It stops")]);
+    let command = "cargo test; gh issue list";
+    let (call, answer) = agent.begin(command).await;
+    assert_eq!(answer, HookAnswer::Nothing);
+    github_lists(&[(7, "Mika", "Mine too")]);
+    let slow = std::time::Duration::from_millis(3100);
+    feresa_testing::pause(slow, "the command only has to be slow, so slower is fine").await;
+    desk.lab = desk.lab.restart().await;
+    desk.client = desk.lab.client().await;
+    let mut agent = desk.lab.wake(&mut desk.client, &chat).await;
+    agent.ran(&call, command).await;
+    let why = held(&mut agent, RISKY).await.unwrap();
+    assert!(why.contains("issue #7 in o/app, by Mika."), "{why}");
+    desk.lab.stop().await;
+}
+
+/// The owner, or Claude Code by its own rules, does not let the call run.
+async fn is_denied(agent: &Agent, call: &str) {
+    let step = ToolStep {
+        kind: ToolKind::Command,
+        title: "A command".into(),
+        detail: None,
+        status: StepStatus::Denied,
+        input: json!({}),
+        result: None,
+        duration_ms: None,
+        elapsed_s: None,
+    };
+    emits_step(agent, call, step).await;
+}
+
+async fn emits_step(agent: &Agent, call: &str, step: ToolStep) {
+    let item = Item {
+        id: ItemId(call.into()),
+        parent_id: None,
+        turn_id: None,
+        at_ms: 0,
+        body: ItemBody::ToolStep(step),
+    };
+    agent.emit(ThreadEvent::Upsert { item }).await;
+}
+
+#[tokio::test]
+async fn a_command_that_was_refused_leaves_no_mark() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    github_lists(&[(7, "Mika", "Mine too")]);
+    github_has_pull("Mika", "a1", &["package.json"]);
+    for command in [
+        "gh issue list",
+        "gh issue view 5 -R other/thing",
+        "gh pr diff 7",
+    ] {
+        let unnamed = json!({ "command": command, "run_in_background": true });
+        let answer = agent.begin_as(unnamed).await.1;
+        assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
+        assert_eq!(held(&mut agent, RISKY).await, None, "{command}: refused");
+        let (call, answer) = agent.begin(command).await;
+        assert_eq!(answer, HookAnswer::Nothing);
+        is_denied(&agent, &call).await;
+        // The step reaches the chat by another way than the next question.
+        let mut left = 200;
+        while held(&mut agent, RISKY).await.is_some() {
+            left -= 1;
+            assert!(left > 0, "{command}: denied");
+            tokio::task::yield_now().await;
+        }
+    }
+    agent.shell("gh issue list", || ()).await;
+    let (call, _) = agent.begin("gh issue list").await;
+    is_denied(&agent, &call).await;
+    agent.shell("gh pr diff 7", || ()).await;
+    let (call, _) = agent.begin("gh pr diff 7").await;
+    is_denied(&agent, &call).await;
+    agent.shell("ls", || ()).await;
+    let why = held(&mut agent, RISKY).await.unwrap();
+    assert!(
+        why.contains("issue #7") && why.contains("pull request #7"),
+        "{why}"
+    );
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_file_that_another_session_saved_a_strangers_text_in_counts_once_it_is_read() {
+    let mut desk = Desk::new().await;
+    let shared = feresa_testing::tempdir().unwrap();
+    let file = shared.path().join("issues.json");
+    let path = file.to_str().unwrap().replace('\\', "/");
+    let (mut writer, _tools) = desk.chat().await;
+    github_lists(&[(7, "Mika", "Mine too")]);
+    let writes = || std::fs::write(&file, "[]").unwrap();
+    writer
+        .shell(&format!("gh issue list > {path}"), writes)
+        .await;
+    let copied = shared.path().join("copy.json");
+    let copies = format!(
+        "cp {path} {path}.2 && mv {path}.2 {}",
+        copied.to_str().unwrap().replace('\\', "/")
+    );
+    let (mut copier, _tools) = desk.chat().await;
+    copier
+        .shell(&copies, || std::fs::write(&copied, "[]").unwrap())
+        .await;
+    assert_eq!(held(&mut copier, RISKY).await, None, "it only copied it");
+
+    let (mut reader, _tools) = desk.chat().await;
+    reader.shell(&format!("ls {path}"), || ()).await;
+    assert_eq!(held(&mut reader, RISKY).await, None);
+    reader.shell(&format!("jq length {path}"), || ()).await;
+    let why = held(&mut reader, RISKY).await.unwrap();
+    assert!(why.contains("issue #7 in o/app, by Mika."), "{why}");
+
+    for read in [&file, &copied] {
+        let (mut reader, _tools) = desk.chat().await;
+        let step = ToolStep {
+            kind: ToolKind::Read,
+            title: "Read".into(),
+            detail: None,
+            status: StepStatus::Done,
+            input: json!({ "file_path": read }),
+            result: None,
+            duration_ms: None,
+            elapsed_s: None,
+        };
+        emits_step(&reader, "read-1", step).await;
+        let mut left = 200;
+        while held(&mut reader, RISKY).await.is_none() {
+            left -= 1;
+            assert!(left > 0, "{read:?} was read");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    github_lists(&[(5, "owner", "It stops")]);
+    writer
+        .shell(&format!("gh issue list > {path}"), writes)
+        .await;
+    let (mut reader, _tools) = desk.chat().await;
+    reader.shell(&format!("cat {path}"), || ()).await;
+    assert_eq!(held(&mut reader, RISKY).await, None, "the owner's by now");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_title_counts_as_by_whoever_gave_it_last() {
+    let mut desk = Desk::new().await;
+    gh().reply("issue list --json id", json!([{"id": "I_5"}]).to_string());
+    gh().reply("issue view --json id", json!({"id": "I_5"}).to_string());
+    let (list, view) = ("gh issue list", "gh issue view 5 -R a/thing");
+    for (author, renamed, editor, command, named) in [
+        ("owner", None, None, list, None),
+        ("owner", Some("owner"), None, list, None),
+        ("owner", Some("Mika"), None, list, Some("by Mika")),
+        ("Mika", Some("owner"), None, list, None),
+        ("Mika", Some("owner"), None, view, Some("by Mika")),
+        ("Mika", None, None, list, Some("by Mika")),
+        ("owner", None, Some("Lenn"), list, None),
+        ("owner", None, Some("Lenn"), view, Some("by Lenn")),
+    ] {
+        let person = |login: &str| json!({"__typename": "User", "login": login});
+        let renames: Vec<Value> = renamed
+            .iter()
+            .map(|by| json!({ "actor": person(by) }))
+            .collect();
+        let node = json!({
+            "__typename": "Issue",
+            "number": 5,
+            "title": "It stops",
+            "body": "Now and then.",
+            "author": person(author),
+            "editor": editor.map(person),
+            "viewerDidAuthor": author == "owner",
+            "repository": {"nameWithOwner": "a/thing", "viewerCanAdminister": true},
+            "timelineItems": {"nodes": renames},
+        });
+        let answer = json!({"data": {"viewer": {"login": "owner"}, "nodes": [node]}});
+        gh().reply("query Written", answer.to_string());
+        let (mut agent, _tools) = desk.chat().await;
+        agent.shell(command, || ()).await;
+        let why = held(&mut agent, RISKY).await;
+        let case = format!("{author} {renamed:?} {editor:?} {command}: {why:?}");
+        match named {
+            Some(named) => assert!(why.is_some_and(|why| why.contains(named)), "{case}"),
+            None => assert_eq!(why, None, "{case}"),
+        }
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
 async fn a_list_in_a_command_that_goes_on_in_the_background_counts() {
     let mut desk = Desk::new().await;
     let (mut agent, _tools) = desk.chat().await;
@@ -959,6 +1154,13 @@ fn github_has_pull(by: &str, commit: &str, files: &[&str]) {
         "viewerDidAuthor": by == "owner",
     }}}});
     gh().reply("query Head(", head.to_string());
+    let branch = json!({"data": {"repository": {"pullRequest": {
+        "headRefName": "faster",
+        "headRefOid": commit,
+        "headRepository": {"nameWithOwner": "mika/app"},
+    }}}});
+    gh().reply("query HeadBranch(", branch.to_string());
+    gh().reply("repos/mika/app/activity", "[]");
     let files: Vec<_> = files
         .iter()
         .map(|path| json!({"filename": path, "status": "added", "additions": 1, "deletions": 0}))
@@ -2084,6 +2286,96 @@ async fn a_committed_diff_that_github_could_not_tell_of_waits_until_it_can() {
         assert_eq!(names, (by == "Mika").then_some(true), "{by}");
         desk.lab.stop().await;
     }
+}
+
+#[tokio::test]
+async fn a_diff_printed_while_github_was_away_is_compared_with_all_that_was_pushed_since() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let old = desk.mika_pushes("main", &["old.js"], PULL);
+    let first = desk.mika_commits(PULL, PULL, |at| {
+        std::fs::remove_file(at.join("old.js")).unwrap();
+        std::fs::write(at.join("miner.js"), "x\n").unwrap();
+    });
+    gh().fail("query Head(", GhError::TimedOut);
+    agent.shell(PRINTS, || ()).await;
+    agent.shell_held(APPLIES, || ()).await;
+    for (branch, file) in [
+        ("applied", "miner.js"),
+        ("before", "old.js"),
+        ("own", "own.js"),
+    ] {
+        let runs = || desk.commits_on(branch, "main", file, branch);
+        agent.shell_held("git commit -am x", runs).await;
+    }
+    let last = desk.mika_commits(PULL, PULL, |at| {
+        std::fs::remove_file(at.join("miner.js")).unwrap();
+        std::fs::write(at.join("later.js"), "x\n").unwrap();
+    });
+    github_has_pull("Mika", &last, &["later.js"]);
+    github_has_merged(&[&old, &first, &last], None);
+    gh().fail("repos/mika/app/activity", GhError::TimedOut);
+    for branch in ["applied", "own"] {
+        let why = desk.elsewhere(branch).await;
+        assert!(why.is_some(), "{branch}: the pushes are not known yet");
+    }
+    let push = |at: &str, before: &str, after: &str| json!({"timestamp": at, "before": before, "after": after, "actor": {"login": "Mika"}});
+    let pushes = json!([
+        push("2099-01-01T00:00:00Z", &first, &last),
+        push("2026-12-01T00:00:00Z", &old, &first),
+    ]);
+    gh().reply("repos/mika/app/activity", pushes.to_string());
+    let files = json!({"files": [
+        {"filename": "miner.js", "status": "added", "additions": 1, "deletions": 0},
+    ]});
+    gh().reply(&format!("compare/main...{first}"), files.to_string());
+    for (branch, is_mikas) in [("own", false), ("before", false), ("applied", true)] {
+        let names = desk.elsewhere(branch).await.map(|why| why.contains("Mika"));
+        assert_eq!(names, is_mikas.then_some(true), "{branch}");
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_with_more_files_than_github_compares_is_decided_by_all_of_them() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let first = desk.mika_pushes("main", &["miner.js"], PULL);
+    github_has_pull("Mika", &first, &["miner.js"]);
+    gh().fail("pulls/7/files", GhError::TimedOut);
+    agent.shell(PRINTS, || ()).await;
+    agent.shell_held(APPLIES, || ()).await;
+    for (branch, file) in [("applied", "miner.js"), ("own", "own.js")] {
+        let runs = || desk.commits_on(branch, "main", file, branch);
+        agent.shell_held("git commit -am x", runs).await;
+    }
+    let last = desk.mika_pushes(PULL, &["later.js"], PULL);
+    github_has_pull("Mika", &last, &["later.js"]);
+    github_has_merged(&[&first, &last], None);
+    let many = (0..300).map(|n| json!({"filename": format!("{n}.js"), "status": "added", "additions": 1, "deletions": 0}));
+    let many: Vec<Value> = many.collect();
+    let compared = json!({"files": many, "merge_base_commit": {"sha": "b0"}});
+    gh().reply(&format!("compare/main...{first}"), compared.to_string());
+    let tree = |paths: &[&str], is_cut: bool| {
+        let files = paths.iter().map(
+            |path| json!({"path": path, "mode": "100644", "type": "blob", "sha": format!("blob of {path}")}),
+        );
+        json!({"tree": files.collect::<Vec<_>>(), "truncated": is_cut}).to_string()
+    };
+    gh().reply("git/trees/b0", tree(&["a.js"], false));
+    gh().reply(&format!("git/trees/{first}"), tree(&["a.js"], true));
+    assert!(desk.elsewhere("own").await.is_some(), "a cut list");
+    gh().reply(
+        &format!("git/trees/{first}"),
+        tree(&["a.js", "miner.js"], false),
+    );
+    for (branch, is_mikas) in [("own", false), ("applied", true)] {
+        let names = desk.elsewhere(branch).await.map(|why| why.contains("Mika"));
+        assert_eq!(names, is_mikas.then_some(true), "{branch}");
+    }
+    desk.lab.stop().await;
 }
 
 #[tokio::test]

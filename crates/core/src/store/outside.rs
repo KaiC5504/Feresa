@@ -7,7 +7,8 @@ use feresa_protocol::{OutsideOpinion, SessionId};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{exec, rows};
+use super::{exec, now_ms, rows};
+use crate::outside::Listed;
 
 /// Everything kept about one repository.
 #[derive(Debug, Default)]
@@ -82,7 +83,7 @@ pub fn has_read(db: &Connection, id: &SessionId, what: &[String]) -> anyhow::Res
     if what.is_empty() {
         return Ok(());
     }
-    let mut all = was_read(db, id)?;
+    let mut all = kept_as_read(db, id)?;
     for one in what {
         all.retain(|it| it != one);
         all.push(one.clone());
@@ -99,9 +100,23 @@ pub fn has_any(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
     Ok(!was_read(db, id)?.is_empty() || !code_of(db, id)?.is_empty())
 }
 
-/// What the session's agents read of somebody else's, the newest last. A mark that names nothing is
-/// none: the owner's own texts made those too.
+/// What the session's agents read of somebody else's, the newest last, with what the commands still
+/// at work print.
 pub fn was_read(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<String>> {
+    let mut all = kept_as_read(db, id)?;
+    let printed = printed(db, id)?.into_iter().filter(|it| it.by.is_some());
+    let printed = printed.map(|it| it.pull.code_named());
+    let printing = all_printing(db, id)?.into_iter();
+    for one in printed.chain(printing.flat_map(|(_, it)| it.what)) {
+        if !all.contains(&one) {
+            all.push(one);
+        }
+    }
+    Ok(all)
+}
+
+/// A mark that names nothing is none: the owner's own texts made those too.
+fn kept_as_read(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<String>> {
     let sql = "SELECT what FROM outside_readers WHERE session_id = ?1 AND what IS NOT NULL";
     let found = rows(db, sql, [&id.0], |row| row.get::<_, String>(0))?;
     Ok(found
@@ -109,6 +124,129 @@ pub fn was_read(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<String>> 
         .flat_map(|what| what.lines())
         .map(str::to_owned)
         .collect())
+}
+
+/// What a command that has not ended prints of what people wrote on GitHub.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Printing {
+    pub since_ms: i64,
+    /// What of it is a stranger's, in words for the owner.
+    pub what: Vec<String>,
+    /// What to look at again once it ended, as somebody can have written meanwhile.
+    pub(crate) listed: Vec<Listed>,
+    /// The files it writes, each with whether nothing stays of what was in it.
+    pub files: Vec<(String, bool)>,
+    /// What it only copies from one file to another.
+    pub copied: Vec<String>,
+}
+
+/// Claude Code tells of no end of a command that was cut off.
+const ENDED_MS: i64 = 60 * 60 * 1000;
+/// How long a file is known to hold a stranger's text, in seconds.
+const FILES_KEPT: i64 = 30 * 24 * 60 * 60;
+
+/// The command was let run. It stays so while the core restarts.
+pub fn begins_printing(
+    db: &Connection,
+    id: &SessionId,
+    call: &str,
+    printing: &Printing,
+) -> anyhow::Result<()> {
+    for (old, it) in all_printing(db, id)? {
+        if now_ms() - it.since_ms > ENDED_MS {
+            has_printed(db, id, &old, &it.what, &[])?;
+        }
+    }
+    let sql = "INSERT OR REPLACE INTO outside_printing (session_id, call, json)
+               SELECT id, ?2, ?3 FROM sessions WHERE id = ?1";
+    exec(
+        db,
+        sql,
+        params![id.0, call, serde_json::to_string(printing)?],
+    )
+}
+
+fn all_printing(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<(String, Printing)>> {
+    let sql = "SELECT call, json FROM outside_printing WHERE session_id = ?1 ORDER BY rowid";
+    let found = rows(db, sql, [&id.0], |row| {
+        Ok((row.get(0)?, row.get::<_, String>(1)?))
+    })?;
+    let read = |(call, json): (String, String)| Ok((call, serde_json::from_str(&json)?));
+    found.into_iter().map(read).collect()
+}
+
+pub fn printing(db: &Connection, id: &SessionId, call: &str) -> anyhow::Result<Option<Printing>> {
+    let mut all = all_printing(db, id)?.into_iter();
+    Ok(all.find(|(its, _)| its == call).map(|(_, it)| it))
+}
+
+/// The command has ended, or Claude Code no longer waits for it. `what` of strangers it printed is
+/// read now, and is in the files it wrote, as is the `code` it printed.
+pub fn has_printed(
+    db: &Connection,
+    id: &SessionId,
+    call: &str,
+    what: &[String],
+    code: &[String],
+) -> anyhow::Result<()> {
+    has_read(db, id, what)?;
+    let Some(it) = printing(db, id, call)? else {
+        return Ok(());
+    };
+    let sql = "DELETE FROM outside_files WHERE at < ?1";
+    exec(db, sql, [now() - FILES_KEPT])?;
+    let held: Vec<String> = [what, code, &it.copied].concat();
+    for (path, is_whole) in &it.files {
+        let mut held = held.clone();
+        if !is_whole {
+            held.splice(0..0, held_by(db, path)?);
+        }
+        let mut seen = HashSet::new();
+        held.retain(|one| seen.insert(one.clone()));
+        held.drain(..held.len().saturating_sub(MOST_READ));
+        exec(db, "DELETE FROM outside_files WHERE path = ?1", [path])?;
+        if !held.is_empty() {
+            let sql = "INSERT INTO outside_files (path, what, at) VALUES (?1, ?2, ?3)";
+            exec(db, sql, params![path, held.join("\n"), now()])?;
+        }
+    }
+    let sql = "DELETE FROM outside_printing WHERE session_id = ?1 AND call = ?2";
+    exec(db, sql, params![id.0, call])
+}
+
+/// The command was refused, so nothing of what it would have printed was read.
+pub fn never_printed(db: &Connection, id: &SessionId, call: &str) -> anyhow::Result<()> {
+    let sql = "DELETE FROM outside_printing WHERE session_id = ?1 AND call = ?2";
+    exec(db, sql, params![id.0, call])?;
+    for it in printed(db, id)? {
+        if it.by.as_deref() == Some(call) {
+            match it.before {
+                Some(before) => print_code(db, id, &before)?,
+                None => forget_printed(db, id, &it.pull)?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The files that hold what strangers wrote, as `path_key` spells them, each with what that is.
+pub fn files_held(db: &Connection) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+    rows(db, "SELECT path, what FROM outside_files", [], |row| {
+        let what: String = row.get(1)?;
+        Ok((row.get(0)?, what.lines().map(str::to_owned).collect()))
+    })
+}
+
+pub fn holds_none(db: &Connection) -> anyhow::Result<bool> {
+    let sql = "SELECT 1 FROM outside_files LIMIT 1";
+    Ok(rows(db, sql, [], |_| Ok(()))?.is_empty())
+}
+
+pub fn held_by(db: &Connection, path: &str) -> anyhow::Result<Vec<String>> {
+    let sql = "SELECT what FROM outside_files WHERE path = ?1";
+    let found = rows(db, sql, [path], |row| row.get::<_, String>(0))?;
+    let lines = found.iter().flat_map(|what| what.lines());
+    Ok(lines.map(str::to_owned).collect())
 }
 
 /// The code of somebody else's pull request, or of a fork by its address, in a session.
@@ -231,11 +369,19 @@ pub struct Printed {
     pub pull: Pull,
     /// The command that prints it, until GitHub said after its end what that was.
     pub by: Option<String>,
+    /// When that command began, in seconds.
+    #[serde(default)]
+    pub since: i64,
+    /// What was printed before that command, in case it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Box<Printed>>,
 }
 
 /// Keeps what was printed, which counts as a text read too.
 pub fn print_code(db: &Connection, id: &SessionId, printed: &Printed) -> anyhow::Result<()> {
-    has_read(db, id, &[printed.pull.code_named()])?;
+    if printed.by.is_none() {
+        has_read(db, id, &[printed.pull.code_named()])?;
+    }
     let sql = "INSERT OR REPLACE INTO outside_printed (session_id, repo, number, json)
                SELECT id, ?2, ?3, ?4 FROM sessions WHERE id = ?1";
     let Pull { repo, number, .. } = &printed.pull;
@@ -264,7 +410,7 @@ fn forget_unknown(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Resul
         author: String::new(),
         ..pull.clone()
     };
-    let mut read = was_read(db, id)?;
+    let mut read = kept_as_read(db, id)?;
     read.retain(|it| *it != unknown.code_named());
     let sql = "DELETE FROM outside_readers WHERE session_id = ?1";
     exec(db, sql, [&id.0])?;
@@ -280,7 +426,12 @@ pub fn printed(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Printed>> 
     for pull in code_of(db, id)?.into_iter().filter(|pull| !pull.here) {
         let is_its = |it: &Printed| (&it.pull.repo, it.pull.number) == (&pull.repo, pull.number);
         if !found.iter().any(is_its) {
-            found.push(Printed { pull, by: None });
+            found.push(Printed {
+                pull,
+                by: None,
+                since: 0,
+                before: None,
+            });
         }
     }
     Ok(found)
@@ -396,6 +547,9 @@ pub struct Undecided {
     pub shared: Vec<(String, Vec<String>)>,
     /// It can have more, of a printed diff of which it was not known what that changes.
     pub is_unknown: bool,
+    /// That diff can also be of any commit the pull request was at from then on, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
     /// The ones in `shared` that were undecided themselves.
     pub open: Vec<String>,
 }

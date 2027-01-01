@@ -1,14 +1,17 @@
 //! What a script on this PC, or one written out in the command, prints that people wrote on
 //! GitHub. The command itself does not tell, so the script's text is read for calls of GitHub CLI.
 
+use std::cell::{Cell, RefCell};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::Protected;
 use super::reader::{Place, Reader};
+use super::runners::{Tasks, tasks};
 use super::strangers::changes_gh;
 use crate::commands::{Shell, Word, is_shell, split};
 use crate::outside::{self, Prints};
+use crate::worktrees::path_key;
 
 /// Far more than what somebody writes by hand.
 const LONGEST: usize = 256 * 1024;
@@ -21,9 +24,29 @@ const MOST_PARTS: usize = 2000;
 /// How many words of a command are tried for the script's name.
 const MOST_PLAIN: usize = 6;
 const MOST_WORDS: usize = 60;
+/// How many scripts one command has looked into, with those they start.
+const MOST_SCRIPTS: usize = 40;
 const IN_COMMAND: &str = "a script in the command";
 const CODE: [&str; 3] = ["py", "rb", "pl"];
 const JAVASCRIPT: [&str; 6] = ["js", "mjs", "cjs", "ts", "mts", "cts"];
+/// How a script names the folder it is in.
+const OWN_FOLDER: [&str; 9] = [
+    "$(dirname \"${BASH_SOURCE[0]}\")",
+    "$(dirname -- \"${BASH_SOURCE[0]}\")",
+    "$(dirname \"$BASH_SOURCE\")",
+    "$(dirname \"$0\")",
+    "$(dirname -- \"$0\")",
+    "$(dirname $0)",
+    "${0%/*}",
+    "${BASH_SOURCE%/*}",
+    "${BASH_SOURCE[0]%/*}",
+];
+/// What a text that starts another script has in it.
+const MAY_START: [&str; 18] = [
+    ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd", ".py", ".rb", ".pl", "js\"", "js'",
+    ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts",
+];
+const RUNNERS: [&str; 7] = ["npm", "pnpm", "yarn", "bun", "make", "gmake", "just"];
 /// What a call that starts programs has in its name.
 const STARTS: [&str; 7] = ["system", "popen", "run", "exec", "spawn", "output", "shell"];
 
@@ -38,7 +61,10 @@ enum Kind {
 
 impl Reader<'_> {
     pub(super) fn script_prints(&self, first: &Word, program: &str, rest: &[Word]) {
-        if !self.protected.reads_scripts {
+        if self.protected.scripts_within == 0 {
+            return;
+        }
+        if self.runs_task(program, rest) {
             return;
         }
         let runs = kind_run_by(program);
@@ -48,20 +74,23 @@ impl Reader<'_> {
         let own = self.first_value(first);
         let found = match runs {
             None if kind_of(&own).is_some() || own.contains(['/', '\\']) => {
-                self.script_at(&own).map(|script| (own, script))
+                self.script_at(&own).map(|(at, script)| (own, at, script))
             }
             None => return,
             // An option before the file can have a value.
             Some(_) => {
                 let plain = rest.iter().filter(|word| !word.text.starts_with('-'));
                 let mut plain = plain.take(MOST_PLAIN).map(|word| self.first_value(word));
-                plain.find_map(|word| self.script_at(&word).map(|script| (word, script)))
+                plain.find_map(|word| {
+                    let (at, script) = self.script_at(&word)?;
+                    Some((word, at, script))
+                })
             }
         };
-        let Some((file, script)) = found else {
+        let Some((file, at, script)) = found else {
             // A shell's is read with the command itself.
             if let Some(kind) = runs.filter(|kind| !matches!(kind, Kind::Shell(_))) {
-                self.reads_in(self.input(), kind, IN_COMMAND);
+                self.reads_in(self.input(), kind, IN_COMMAND, None);
             }
             return;
         };
@@ -71,12 +100,34 @@ impl Reader<'_> {
             Script::Text(text) => {
                 let kind = kind_of(&file).or(runs).or_else(|| by_line(&text));
                 if let Some(kind) = kind {
-                    self.reads_in(&text, kind, &whose);
+                    self.reads_in(&text, kind, &whose, at.parent());
                 }
             }
             Script::TooLong { asks } if asks => self.may_print(&whose),
             Script::TooLong { .. } => {}
         }
+    }
+
+    /// Looks into the task that npm, make or the like is asked for.
+    fn runs_task(&self, program: &str, rest: &[Word]) -> bool {
+        if !RUNNERS.contains(&program) && program != "mingw32-make" {
+            return false;
+        }
+        let Some(folder) = self.path_of(self.cwd()) else {
+            return false;
+        };
+        let words: Vec<String> = rest.iter().map(|word| self.first_value(word)).collect();
+        let Some(task) = tasks(program, &words, Path::new(&folder)) else {
+            return false;
+        };
+        let Tasks {
+            folder,
+            whose,
+            lines,
+        } = task;
+        let there = Reader::new(Shell::Bash, &folder.to_string_lossy(), self.protected);
+        there.reads_in(&lines, Kind::Shell(Shell::Bash), &whose, None);
+        true
     }
 
     fn may_print(&self, whose: &str) {
@@ -98,23 +149,36 @@ impl Reader<'_> {
             .position(|word| options.contains(&&*word.text) && !is_shell(program));
         let code = at.and_then(|at| rest.get(at + 1));
         if let (Some(code), Some(kind)) = (code, kind) {
-            self.reads_in(&code.text, kind, IN_COMMAND);
+            self.reads_in(&code.text, kind, IN_COMMAND, None);
         }
         code.is_some()
     }
 
-    fn script_at(&self, file: &str) -> Option<Script> {
+    fn script_at(&self, file: &str) -> Option<(PathBuf, Script)> {
         let path = match self.place(file) {
             Place::InTmp(at) => self.protected.tmp.join(at.join("/")),
             _ => self.path_of(file)?.into(),
         };
-        read(&path)
+        let script = read(&path)?;
+        Some((path, script))
     }
 
-    fn reads_in(&self, text: &str, kind: Kind, whose: &str) {
-        let text = text.replace("\r\n", "\n");
-        if !["gh", "github.com"].iter().any(|it| text.contains(it)) {
+    /// `folder` is the one the script is in.
+    fn reads_in(&self, text: &str, kind: Kind, whose: &str, folder: Option<&Path>) {
+        let read = self.protected.scripts_read.get();
+        if read >= MOST_SCRIPTS {
             return;
+        }
+        let asks = ["gh", "github.com"].iter().any(|it| text.contains(it));
+        let starts = self.protected.scripts_within > 1
+            && MAY_START.iter().chain(&RUNNERS).any(|it| text.contains(it));
+        if !asks && !starts {
+            return;
+        }
+        let mut text = text.replace("\r\n", "\n");
+        let folder = folder.map(|folder| path_key(folder));
+        if let Some(folder) = &folder {
+            text = with_folder(&text, folder);
         }
         let shell = match kind {
             Kind::Shell(shell) => shell,
@@ -124,12 +188,22 @@ impl Reader<'_> {
             temp: self.protected.temp.clone(),
             tmp: self.protected.tmp.clone(),
             changes_gh: self.protected.changes_gh || changes_gh(&text),
+            scripts_within: self.protected.scripts_within - 1,
+            scripts_read: Cell::new(read + 1),
+            saved: self.protected.saved.clone(),
+            files: RefCell::new(self.protected.files.take()),
             ..Protected::default()
         };
         let lines = match kind {
             Kind::Shell(_) => vec![text],
             Kind::Code | Kind::JavaScript => {
-                let (lines, asks_api) = calls(&text, kind);
+                let (mut lines, asks_api) = calls(&text, kind);
+                if starts {
+                    let cwd = self.path_of(self.cwd());
+                    let folders: Vec<&str> =
+                        cwd.iter().chain(&folder).map(String::as_str).collect();
+                    lines.extend(started(&text, kind, &folders));
+                }
                 if asks_api {
                     let what = outside::texts_in_repo("");
                     inner.prints.borrow_mut().push(Prints::Unknown(what));
@@ -137,20 +211,30 @@ impl Reader<'_> {
                 lines
             }
         };
-        if lines.len() > MOST_CALLS {
-            return self.may_print(whose);
-        }
-        for line in lines {
-            let commands = split(&line, shell);
+        let mut is_long = lines.len() > MOST_CALLS;
+        for line in lines.iter().take_while(|_| !is_long) {
+            let commands = split(line, shell);
             if commands.len() > MOST_COMMANDS {
-                return self.may_print(whose);
+                is_long = true;
+                break;
             }
-            Reader::new(shell, self.cwd(), &inner).read(&commands);
+            let mut reader = Reader::new(shell, self.cwd(), &inner);
+            if let Some(folder) = &folder {
+                reader.sets("psscriptroot", folder);
+            }
+            reader.read(&commands);
+        }
+        self.protected.files.replace(inner.files.into_inner());
+        self.protected.scripts_read.set(inner.scripts_read.get());
+        if is_long && asks {
+            return self.may_print(whose);
         }
         for it in inner.prints.into_inner() {
             self.prints(match it {
-                Prints::Unknown(what) => Prints::Unknown(format!("{what}, through {whose}")),
-                listed => listed,
+                Prints::Unknown(what) if !what.contains(", through ") => {
+                    Prints::Unknown(format!("{what}, through {whose}"))
+                }
+                it => it,
             });
         }
     }
@@ -168,7 +252,7 @@ fn kind_run_by(program: &str) -> Option<Kind> {
     })
 }
 
-enum Script {
+pub(super) enum Script {
     Text(String),
     /// Whether it seems to ask GitHub for something people wrote.
     TooLong {
@@ -177,7 +261,7 @@ enum Script {
 }
 
 /// `None` for what is no script, such as a program.
-fn read(path: &Path) -> Option<Script> {
+pub(super) fn read(path: &Path) -> Option<Script> {
     let file = std::fs::File::open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
@@ -322,8 +406,7 @@ fn calls(code: &str, kind: Kind) -> (Vec<String>, bool) {
         }
         let is_gh = matches!(&*lower, "gh" | "gh.exe") || lower.ends_with("/gh");
         if is_gh {
-            let after = &parts[at + 1..];
-            lines.push(with_words(&after[..after.len().min(MOST_PARTS)]));
+            lines.push(with_words("gh", &parts[at + 1..]));
         } else if lower.contains("gh ") && is_started(&parts[..at]) {
             lines.push(filled(text));
         }
@@ -331,10 +414,64 @@ fn calls(code: &str, kind: Kind) -> (Vec<String>, bool) {
     (lines, asks_api)
 }
 
-/// `gh` with the words that follow it in a list or as arguments. One that is no plain text could
-/// be anything.
-fn with_words(after: &[Part]) -> String {
-    let mut words = vec!["gh".to_owned()];
+/// The script with the folder it is in, where it asks for that.
+fn with_folder(text: &str, folder: &str) -> String {
+    let mut text = text.to_owned();
+    for own in OWN_FOLDER {
+        text = text.replace(own, folder);
+    }
+    for quote in ["\"", ""] {
+        for ends in [
+            " && pwd",
+            "; pwd",
+            " && pwd -P",
+            " >/dev/null 2>&1 && pwd",
+            " > /dev/null 2>&1 && pwd",
+        ] {
+            for goes in ["cd ", "cd -- "] {
+                let own = format!("$({goes}{quote}{folder}{quote}{ends})");
+                text = text.replace(&own, folder);
+            }
+        }
+    }
+    text.replace("%~dp0", &format!("{folder}/"))
+}
+
+/// The command lines in which a program's code starts other scripts, each looked for in these
+/// folders, and the scripts it takes in as modules.
+fn started(code: &str, kind: Kind, folders: &[&str]) -> Vec<String> {
+    let parts = parts(code, kind);
+    let mut lines = Vec::new();
+    for (at, part) in parts.iter().enumerate() {
+        let Part::Text(text) = part else { continue };
+        let before = &parts[..at];
+        let program = crate::commands::program(&Word {
+            text: text.clone(),
+            ..Word::default()
+        });
+        if kind_of(text).is_some() && !text.contains(['\n', '\'']) {
+            if is_in_start(before) || is_taken_in(before) {
+                let file = folders.iter().map(|folder| Path::new(folder).join(text));
+                let file = file.into_iter().find(|file| file.is_file());
+                lines.extend(file.map(|file| format!("'{}'", file.to_string_lossy())));
+            }
+        } else if RUNNERS.contains(&&*program) && is_in_start(before) {
+            lines.push(with_words(&program, &parts[at + 1..]));
+        } else if text.contains(' ') && is_started(before) {
+            lines.push(filled(text));
+        }
+        if lines.len() >= MOST_CALLS {
+            break;
+        }
+    }
+    lines
+}
+
+/// `program` with the words that follow it in a list or as arguments. One that is no plain text
+/// could be anything.
+fn with_words(program: &str, after: &[Part]) -> String {
+    let after = &after[..after.len().min(MOST_PARTS)];
+    let mut words = vec![program.to_owned()];
     let mut now: Option<String> = None;
     // How deep it is in the brackets of one word, such as `str(n)`.
     let mut depth = 0_usize;
@@ -403,6 +540,41 @@ fn is_started(before: &[Part]) -> bool {
     }
 }
 
+/// Whether the text after these parts is anywhere in what a call that starts programs is given.
+fn is_in_start(before: &[Part]) -> bool {
+    let (mut depth, mut name) = (0_usize, String::new());
+    let mut is_name = false;
+    for part in before.iter().rev().take(MOST_PARTS) {
+        match part {
+            Part::Other(c) if is_name => match c.is_alphanumeric() || "_.".contains(*c) {
+                true => name.insert(0, *c),
+                false => break,
+            },
+            _ if is_name => break,
+            Part::Other(')') => depth += 1,
+            Part::Other('(') if depth > 0 => depth -= 1,
+            Part::Other('(') => is_name = true,
+            Part::Other(';') => return false,
+            _ => {}
+        }
+    }
+    let name = name.to_lowercase();
+    STARTS.iter().any(|it| name.contains(it))
+}
+
+/// Whether the text after these parts is a module the code takes in.
+fn is_taken_in(before: &[Part]) -> bool {
+    let others = before.iter().rev().map_while(|part| match part {
+        Part::Other(c) => Some(*c),
+        Part::Text(_) => None,
+    });
+    let word: String = others
+        .skip_while(|c| c.is_whitespace() || *c == '(')
+        .take_while(|c| c.is_alphabetic())
+        .collect();
+    matches!(&*word, "morf" | "tropmi" | "eriuqer")
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Instead, judge};
@@ -417,7 +589,7 @@ mod tests {
                 browser: false,
                 repo: Some("Owner/App".into()),
             },
-            reads_scripts: true,
+            scripts_within: super::super::SCRIPTS_WITHIN,
             ..Protected::default()
         };
         let cwd = folder.path().to_string_lossy();
@@ -494,6 +666,78 @@ mod tests {
                 _ => false,
             };
             assert!(is_known, "{command}: {prints:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_script_starts_in_turn_is_known_too() {
+        let folder = feresa_testing::tempdir().unwrap();
+        let sub = folder.path().join("sub dir");
+        std::fs::create_dir(&sub).unwrap();
+        let reads = "gh issue view \"$1\" --comments\n";
+        let lib = "export const list = execFileSync('gh', ['issue', 'view', n, '--comments']);";
+        let package = r#"{"scripts": {"issues": "node top.mjs", "lint": "eslint ."}}"#;
+        for (name, text) in [
+            ("sub dir/reads.sh", reads),
+            (
+                "sub dir/beside.sh",
+                "bash \"$(dirname \"$0\")/reads.sh\" 5\n",
+            ),
+            (
+                "sub dir/moved.sh",
+                "here=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"\n\"$here/reads.sh\" 5\n",
+            ),
+            ("sub dir/reads.ps1", "gh issue view 5 --comments"),
+            ("sub dir/beside.ps1", "& \"$PSScriptRoot\\reads.ps1\""),
+            ("top.sh", "set -e\ncd \"sub dir\"\n./reads.sh 5\n"),
+            ("third.sh", "bash top.sh\n"),
+            (
+                "top.py",
+                "import subprocess, sys\nsubprocess.run([sys.executable, 'third.py'], check=True)\nsubprocess.run(['bash', 'top.sh'])\n",
+            ),
+            ("sub dir/lib.mjs", lib),
+            (
+                "top.mjs",
+                "import { list } from \"./sub dir/lib.mjs\";\nlist();",
+            ),
+            ("package.json", package),
+            (
+                "runs.mjs",
+                "spawnSync('npm', ['run', 'issues'], { stdio: 'inherit' });",
+            ),
+            (
+                "Makefile",
+                "issues:\n\t@bash top.sh\nclean:\n\trm -rf out\n",
+            ),
+            ("names.py", "FILES = ['top.sh', 'third.sh']\nprint(FILES)\n"),
+            ("loop.sh", "bash loop.sh\n"),
+        ] {
+            std::fs::write(folder.path().join(name), text).unwrap();
+        }
+        let cwd = folder.path().to_string_lossy();
+        for (command, shell, is_known) in [
+            ("bash top.sh", Shell::Bash, true),
+            ("bash third.sh", Shell::Bash, true),
+            ("bash 'sub dir/beside.sh'", Shell::Bash, true),
+            ("bash 'sub dir/moved.sh'", Shell::Bash, true),
+            ("& './sub dir/beside.ps1'", Shell::PowerShell, true),
+            ("python top.py", Shell::Bash, true),
+            ("node top.mjs", Shell::Bash, true),
+            ("npm run issues", Shell::Bash, true),
+            ("node runs.mjs", Shell::Bash, true),
+            ("make issues", Shell::Bash, true),
+            ("npm run lint", Shell::Bash, false),
+            ("make clean", Shell::Bash, false),
+            ("python names.py", Shell::Bash, false),
+            ("bash loop.sh", Shell::Bash, false),
+        ] {
+            let protected = Protected {
+                scripts_within: super::super::SCRIPTS_WITHIN,
+                ..Protected::default()
+            };
+            assert_eq!(judge(command, shell, &cwd, &protected), None, "{command}");
+            let prints = protected.prints.into_inner();
+            assert_eq!(!prints.is_empty(), is_known, "{command}: {prints:?}");
         }
     }
 
