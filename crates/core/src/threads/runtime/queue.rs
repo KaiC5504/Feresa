@@ -152,6 +152,7 @@ impl ThreadTask {
                     .await;
                 if self.busy() || !self.unread.is_empty() {
                     self.give(&item_id).await?;
+                    self.show_given().await;
                     self.make_way_for(item_id);
                     return Ok(Empty {});
                 }
@@ -188,6 +189,7 @@ impl ThreadTask {
                         attachments: said.attachments,
                         queued: true,
                         held_back: false,
+                        given: false,
                         worked: None,
                     };
                     self.emit(ThreadEvent::Upsert { item }).await;
@@ -388,6 +390,7 @@ impl ThreadTask {
             .into_iter()
             .filter(|id| self.item(id).is_some())
             .collect();
+        self.show_given().await;
         let status = self.state.status;
         let first = self.unread.first();
         let sent = first.filter(|id| !self.queued().contains(id)).cloned();
@@ -544,22 +547,41 @@ impl ThreadTask {
             .collect()
     }
 
-    /// Whether the message waits for the agent, and whether that is for a session that does not
-    /// run here.
+    /// Shows which of the queued messages the agent has.
+    pub(super) async fn show_given(&mut self) {
+        for id in self.queued() {
+            let Some(mut item) = self.item(&id).cloned() else {
+                continue;
+            };
+            let has = self.unread.contains(&id);
+            if let ItemBody::UserMessage { given, .. } = &mut item.body
+                && *given != has
+            {
+                *given = has;
+                self.emit(ThreadEvent::Upsert { item }).await;
+            }
+        }
+    }
+
+    /// Whether the message waits for an agent to be given it, and whether that is for a session
+    /// that does not run here.
     pub(super) async fn set_waiting(&mut self, id: &ItemId, queue: bool, hold: bool) {
         let Some(mut item) = self.item(id).cloned() else {
             return;
         };
         if let ItemBody::UserMessage {
-            queued, held_back, ..
+            queued,
+            held_back,
+            given,
+            ..
         } = &mut item.body
-            && (*queued, *held_back) != (queue, hold)
+            && (*queued, *held_back, *given) != (queue, hold, false)
         {
             if *queued && !queue {
                 // It goes out now, whenever it was written.
                 item.at_ms = now_ms();
             }
-            (*queued, *held_back) = (queue, hold);
+            (*queued, *held_back, *given) = (queue, hold, false);
             self.emit(ThreadEvent::Upsert { item }).await;
         }
     }

@@ -18,6 +18,7 @@ fn you(id: &str, at_ms: i64, worked: Option<Worked>) -> Row {
         picture_ids: Vec::new(),
         files: Vec::new(),
         queued: false,
+        given: false,
         worked,
     };
     row(id, at_ms, body)

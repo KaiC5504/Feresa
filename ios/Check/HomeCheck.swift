@@ -81,9 +81,7 @@ final class HomeCheck: XCTestCase {
         app.swipeUp()
         line.tap()
         XCTAssert(working.waitForExistence(timeout: 5), "a tap did not open it")
-        let words = app.staticTexts["Harbor · Was working"].firstMatch
-        XCTAssert(words.exists)
-        XCTAssert(app.staticTexts["Harbor · Needs you"].exists)
+        XCTAssert(app.staticTexts["Harbor"].firstMatch.exists, "a row does not name its project")
         for _ in 0..<3 where !working.isHittable { app.swipeUp() }
         sleep(1)
         let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
@@ -105,6 +103,9 @@ final class HomeCheck: XCTestCase {
         app.launch()
         XCTAssert(app.staticTexts["Nothing needs you"].waitForExistence(timeout: 20), "the title does not say that nothing waits")
         XCTAssert(app.staticTexts["3 working"].exists)
+        XCTAssert(app.staticTexts["Lighthouse"].firstMatch.exists, "a row does not name its project")
+        let does = NSPredicate(format: "label CONTAINS 'Write the tests' OR label CONTAINS 'Running the tests'")
+        XCTAssertFalse(app.staticTexts.matching(does).firstMatch.exists, "a row says what Claude does")
 
         app.terminate()
         app.launchArguments = ["-Screen", "unsent"]
@@ -116,8 +117,8 @@ final class HomeCheck: XCTestCase {
         app.terminate()
         app.launchArguments = ["-Screen", "away"]
         app.launch()
-        XCTAssert(app.staticTexts["Lighthouse · Was working"].firstMatch.waitForExistence(timeout: 20), "closed although all are off")
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working' AND NOT label CONTAINS 'Was'")).firstMatch.exists)
+        XCTAssert(app.staticTexts["Faster search"].firstMatch.waitForExistence(timeout: 20), "closed although all are off")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working'")).firstMatch.exists)
     }
 
     @MainActor

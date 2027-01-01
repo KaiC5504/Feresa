@@ -196,7 +196,7 @@ extension Model {
                 id: "demo-sent", atMs: now, title: "",
                 body: .you(
                     text: "The list jumps when I scroll, see the recording", pictures: 0, pictureIds: [],
-                    files: ["C:\\videos\\demo-sent\\Screen recording.mov"], queued: false, worked: nil)), to: thread)
+                    files: ["C:\\videos\\demo-sent\\Screen recording.mov"], queued: false, given: false, worked: nil)), to: thread)
             waiting[thread] = [WaitingMessage(
                 sendId: "demo-going", device: home.devices.first?.id ?? "", threadId: thread, title: "", project: "",
                 text: "And here it does it again", pictures: 0, videos: 1, atMs: now, starts: false, canChange: true, refused: nil)]
