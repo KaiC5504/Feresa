@@ -49,8 +49,7 @@ struct HomePage: View {
         return VStack(spacing: 0) {
             ForEach(live, id: \.sessionId) { session in
                 SessionRow(
-                    session: session, device: model.unusualDevice(of: session), isFirst: session.sessionId == live.first?.sessionId,
-                    namesProject: names)
+                    session: session, device: nil, isFirst: session.sessionId == live.first?.sessionId, namesProject: names)
             }
         }
         .listCard()

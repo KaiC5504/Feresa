@@ -101,6 +101,12 @@ final class HomeCheck: XCTestCase {
         XCTAssertFalse(line.exists, "still off although it is connected")
 
         app.terminate()
+        app.launchArguments = ["-Screen", "calm"]
+        app.launch()
+        XCTAssert(app.staticTexts["Nothing needs you"].waitForExistence(timeout: 20), "the title does not say that nothing waits")
+        XCTAssert(app.staticTexts["3 working"].exists)
+
+        app.terminate()
         app.launchArguments = ["-Screen", "away"]
         app.launch()
         XCTAssert(app.staticTexts["Lighthouse · Was working"].firstMatch.waitForExistence(timeout: 20), "closed although all are off")
