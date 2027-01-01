@@ -23,14 +23,21 @@ const HTML = `<!doctype html><title>Trial</title><meta name="viewport" content="
 
 /** What the browser draws or asks outside of the page. */
 const asksOf = (port) => `<!doctype html><title>Asks</title><meta name="viewport" content="width=device-width">
-<style>body{margin:0 0 900px;font:16px sans-serif}button,select,iframe,input{display:block;margin:8px;width:240px;height:40px;border:0;box-sizing:border-box}</style>
+<style>body{margin:0 0 900px;font:16px sans-serif}button,select,iframe,input{display:block;margin:6px;width:240px;height:30px;border:0;box-sizing:border-box}</style>
 <label>Size <select id="size" onchange="told('size ' + this.value + ' ' + event.bubbles)"><option hidden>Pick one</option><option>Small</option><optgroup label="Big"><option>Large</option><option disabled>Huge</option></optgroup></select></label>
 <iframe id="own" srcdoc="<body style='margin:0'><select id=s style='width:240px;height:40px' onchange='parent.heard.push(&quot;own &quot; + value)'><option>One<option>Two</select>"></iframe>
-<iframe id="away" src="http://localhost:${port}/frame"></iframe>
-<button id="alert" onclick="alert('Hello'); told('alerted')">Alert</button><button id="confirm" onclick="told('confirmed ' + confirm('Really?'))">Confirm</button>
+<iframe id="away" style="height:40px" src="http://localhost:${port}/frame"></iframe>
+<button id="alert" style="margin-top:0" onclick="alert('Hello'); told('alerted')">Alert</button><button id="confirm" onclick="told('confirmed ' + confirm('Really?'))">Confirm</button>
 <button id="prompt" onclick="told('prompted ' + prompt('Name?', 'Ann'))">Prompt</button>
 <button id="choose" onclick="file.click()">Choose</button><input id="file" type="file" multiple accept=".txt, image/*" style="display:none" onchange="Promise.all([...files].map(async (one) => one.name + '=' + await one.text())).then((all) => told('files ' + all))">
 <button id="sure" onclick="if (confirm('Replace it?')) file.click()">Replace</button><button id="busy" onclick="for (const until = Date.now() + 1500; Date.now() < until; ); told('busy')">Busy</button>
+<input id="day" type="date" value="2027-01-11" min="2027-01-04" step="7" required aria-label="Arrives" onchange="told('day ' + this.value)">
+<input id="time" type="time" style="display:none" onchange="told('time ' + this.value)"><button id="clock" onclick="time.showPicker()">Clock</button>
+<label id="paint" style="display:block;height:30px">Paint<input id="colour" type="color" value="#ff8800" style="position:absolute;width:1px;height:1px;opacity:0" oninput="told('colour ' + this.value)"></label>
+<select id="some" multiple size="2" style="height:50px" onchange="told('some ' + [...this.selectedOptions].map((one) => one.text))"><option selected>Ann<option disabled selected>Ben<option>Cy<option>Di</select>
+<button id="folder" onclick="whole.click()">Folder</button><input id="whole" type="file" webkitdirectory style="display:none" onchange="told('folder ' + [...files].map((one) => one.webkitRelativePath).sort())">
+<button id="open" onclick="if (!this.dataset.asks || confirm('Leave it?')) showOpenFilePicker({ multiple: true, types: [{ accept: { 'text/plain': ['.txt', '.md'] } }] }).then(async (all) => told('opened ' + (await Promise.all(all.map(async (one) => (one instanceof FileSystemFileHandle) + one.name + '=' + (await (await one.getFile()).text())))))).catch(({ name, message }) => told('not opened ' + name + (name === 'AbortError' ? '' : message)))">Open</button>
+<dialog id="over" style="margin:0;padding:0;border:0"><button id="top" style="margin:0" onclick="showOpenFilePicker().then(([one]) => told('over ' + one.name)).catch(({ name }) => told('nothing over ' + name))">Over</button></dialog>
 <button id="sign" onclick="window.open('/signin', 'signin', 'width=400,height=500')">Sign in</button>
 <script>window.heard = []; const told = (what) => heard.push(what); addEventListener("message", ({ data }) => told(data));</script>`;
 const FRAME = `<!doctype html><body style="margin:0"><select style="width:240px;height:40px" onchange="parent.postMessage('away ' + value, '*')"><option>Red<option>Blue</select><div style="height:400px"></div>
@@ -257,6 +264,7 @@ async function asks({ main, phone, thread, port, says }) {
       { text: "Large", group: "Big", chosen: false, disabled: false },
       { text: "Huge", group: "Big", chosen: false, disabled: true },
     ],
+    several: false,
   });
   if (await isOpen()) fail("the list is open on the PC too");
   await answer({ reply: "pick", at: 1 }, list.id);
@@ -331,7 +339,7 @@ async function asks({ main, phone, thread, port, says }) {
 
   await tap("choose");
   const files = await asked("the file picker");
-  same("the file picker", files.what, { kind: "files", several: true, accepts: [".txt", "image/*"] });
+  same("the file picker", files.what, { kind: "files", several: true, accepts: [".txt", "image/*"], folder: false });
   const sent = [["one.txt", "first"], ["two.txt", "second"]].map(([name, text]) => ({ file_id: randomUUID(), name, text }));
   for (const { text, ...file } of sent) await phone.ask("page_file_part", { ...file, at: 0, data: Buffer.from(text).toString("base64") });
   await answer({ reply: "files", files: sent.map(({ file_id }) => file_id) }, files.id);
@@ -346,6 +354,72 @@ async function asks({ main, phone, thread, port, says }) {
   await until("the file picker after a question", 5_000, async () => tab().ask?.what.kind === "files");
   await answer({ reply: "no" }, tab().ask.id);
   says("files of the phone reach the page, also after a question");
+
+  await tap("day");
+  const day = await asked("the date");
+  same("the date", day.what, { kind: "moment", title: "Arrives", of: "date", value: "2027-01-11", min: "2027-01-04", step: 7, from: "2027-01-04", required: true });
+  if (await here("day.matches(':open')")) fail("the calendar is open on the PC too");
+  await answer({ reply: "text", text: "2027-01-18" }, day.id);
+  await heard("day 2027-01-18");
+  for (const text of ["13:45", ""]) {
+    await tap("clock");
+    const time = await asked("the time a button opens");
+    same("the time", [time.what.of, time.what.value, time.what.step, time.what.required], ["time", text === "" ? "13:45" : "", 60, false]);
+    await answer({ reply: "text", text }, time.id);
+    await heard(`time ${text}`);
+  }
+  await tap("paint");
+  const colour = await asked("the colour");
+  same("the colour", colour.what, { kind: "color", title: "Paint", value: "#ff8800" });
+  if (await here("colour.matches(':open')")) fail("the colours are open on the PC too");
+  await answer({ reply: "text", text: "#0088ff" }, colour.id);
+  await heard("colour #0088ff");
+  await tap("day");
+  await answer({ reply: "no" }, (await asked("the date again")).id);
+  same("the date that was put away", await here("day.value + heard.length"), "2027-01-180");
+  says("dates, times and colours open on the phone alone, by a label or a button too");
+
+  await tap("some");
+  const some = await asked("the list of several");
+  same("the list of several", [some.what.several, some.what.options.map(({ chosen }) => chosen)], [true, [true, true, false, false]]);
+  await answer({ reply: "picks", at: [2, 3] }, some.id);
+  await heard("some Ben,Cy,Di");
+  await tap("some");
+  await answer({ reply: "picks", at: [] }, (await asked("the list of several again")).id);
+  await heard("some Ben");
+  says("a list of several takes all its picks, and keeps what cannot be changed");
+
+  const trip = randomUUID();
+  for (const [folders, name] of [[["Trip"], "plan.txt"], [["Trip", "Day 1"], "photo.jpg"]]) await phone.ask("page_file_part", { file_id: trip, folders, name, at: 0, data: "" });
+  await tap("folder");
+  const folder = await asked("the folder picker");
+  same("the folder picker", folder.what, { kind: "files", several: false, accepts: [], folder: true });
+  await answer({ reply: "files", files: [trip] }, folder.id);
+  await heard("folder Trip/Day 1/photo.jpg,Trip/plan.txt");
+  await tap("open");
+  const open = await asked("the newer file picker");
+  same("the newer file picker", open.what, { kind: "files", several: true, accepts: ["text/plain", ".txt", ".md"], folder: false });
+  await answer({ reply: "files", files: sent.map(({ file_id }) => file_id) }, open.id);
+  await heard("opened trueone.txt=first,truetwo.txt=second");
+  await here("document.getElementById('open').dataset.asks = 1; 0");
+  await tap("open");
+  await use({ act: "answer", ask: (await asked("the question before the newer picker")).id, reply: { reply: "yes" } });
+  await until("the newer file picker after a question", 5_000, async () => tab().ask?.what.kind === "files");
+  await answer({ reply: "no" }, tab().ask.id);
+  await heard("not opened AbortError");
+  await here("over.showModal()");
+  await use({ act: "tap", x: 120, y: 20 });
+  const over = await asked("the newer picker of a dialog");
+  same("the newer picker of a dialog", [over.what.accepts, over.what.several], [[], false]);
+  await answer({ reply: "files", files: [sent[0].file_id] }, over.id);
+  await heard("over one.txt");
+  same("what the drop left in the page", await here("document.querySelectorAll('[popover]').length"), 0);
+  await use({ act: "tap", x: 120, y: 20 });
+  await asked("the newer picker of a dialog again");
+  await use({ act: "tap", x: 300, y: 600 });
+  await heard("nothing over AbortError");
+  await here("over.close()");
+  says("folders and the newer file picker get what the phone gives, and hear when it gives nothing");
 
   for (const [where, go] of Object.entries({
     "behind the chat": () => front("at(0)"),

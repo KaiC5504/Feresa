@@ -1,13 +1,20 @@
 import type { LookedAskKind } from "../../src/protocol/LookedAskKind";
 import type { Life } from "../life";
 import type { OpenPage } from "../pages/page";
+import { DROPS } from "../pages/pickers";
 import { sessionsOf } from "./everywhere";
 
 /** A page opens its file dialog within this time of the tap. */
 const OPENS_WITHIN = 1_000;
 
 type Opened = { mode: "selectSingle" | "selectMultiple"; backendNodeId?: number };
-export type Chooser = { session: string | undefined; node: number; what: Extract<LookedAskKind, { kind: "files" }> };
+type About = { accept: string; folder: boolean; handles: boolean };
+/** `handles` when it stands for a picker that wants file handles (`pages/pickers.ts`), not files in a field. */
+export type Chooser = { session: string | undefined; node: number; handles: boolean; what: Extract<LookedAskKind, { kind: "files" }> };
+
+const ABOUT = `function () { return { accept: String(this.accept), folder: this.webkitdirectory === true, handles: this.dataset?.feresa === "handles" }; }`;
+const TAKEN = `function () { return this.dataset.feresa === "taken"; }`;
+const hears = (event: string) => `function () { this.dispatchEvent(new Event("${event}", { bubbles: true })); }`;
 
 /** The file dialogs that taps open, which would else stand on the PC's screen, where nobody may be. */
 export class Choosers {
@@ -21,7 +28,9 @@ export class Choosers {
     const deaf = page.cdp.on((method, { mode, backendNodeId: node }: Opened, session) => {
       // One that Claude's click opened is its own to fill. Without a node it is of no field.
       if (method !== "Page.fileChooserOpened" || page.claude || node === undefined) return;
-      void this.accepted(node, session).then((accepts) => life.isOver || opened({ session, node, what: { kind: "files", several: mode === "selectMultiple", accepts } }));
+      void this.about({ node, session }).then(({ accepts, folder, handles }) => {
+        if (!life.isOver) opened({ session, node, handles, what: { kind: "files", several: mode === "selectMultiple" && !folder, accepts, folder } });
+      });
     });
     life.then(() => {
       deaf();
@@ -43,22 +52,45 @@ export class Choosers {
     });
   }
 
-  private async accepted(backendNodeId: number, session: string | undefined): Promise<string[]> {
+  private async on<T>({ node, session }: Pick<Chooser, "node" | "session">, functionDeclaration: string): Promise<T | undefined> {
     const { cdp } = this.page;
     try {
-      const { object } = await cdp.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId }, session);
+      const { object } = await cdp.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId: node }, session);
       const { objectId } = object;
-      const { result } = await cdp.send<{ result: { value?: unknown } }>("Runtime.callFunctionOn", { objectId, functionDeclaration: "function () { return this.accept; }", returnByValue: true }, session);
+      const { result } = await cdp.send<{ result: { value?: T } }>("Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue: true }, session);
       cdp.tell("Runtime.releaseObject", { objectId }, session);
-      return typeof result.value === "string" ? result.value.slice(0, 2_000).split(",").map((one) => one.trim()).filter((one) => one !== "") : [];
+      return result.value;
     } catch {
-      return [];
+      return undefined;
     }
   }
 
-  async give({ session, node }: Chooser, files: string[]) {
-    await this.page.cdp.send("DOM.setFileInputFiles", { files, backendNodeId: node }, session).catch(() => {
+  private async about(chooser: Pick<Chooser, "node" | "session">) {
+    const { accept = "", folder = false, handles = false } = (await this.on<About>(chooser, ABOUT)) ?? {};
+    const accepts = accept.slice(0, 2_000).split(",").map((one) => one.trim());
+    return { accepts: accepts.filter((one) => one !== ""), folder, handles };
+  }
+
+  /** The page hears that none was picked. */
+  async cancel(chooser: Chooser) {
+    await this.on(chooser, hears("cancel"));
+  }
+
+  async give(chooser: Chooser, files: string[], scale: number) {
+    const { session, node, handles } = chooser;
+    try {
+      if (!handles) return await this.page.cdp.send<void>("DOM.setFileInputFiles", { files, backendNodeId: node }, session);
+      await this.drop(chooser, files, scale);
+      if (!(await this.on<boolean>(chooser, TAKEN))) throw new Error("nothing took the drop");
+    } catch {
+      if (handles) await this.cancel(chooser);
       throw new Error("The page takes no file there any more. Tap it again.");
-    });
+    }
+  }
+
+  private async drop(chooser: Chooser, files: string[], scale: number) {
+    await this.on(chooser, hears(DROPS));
+    const at = { x: 5 * scale, y: 5 * scale, data: { items: [], files, dragOperationsMask: 1 } };
+    for (const type of ["dragEnter", "dragOver", "drop"]) await this.page.cdp.send("Input.dispatchDragEvent", { type, ...at }, chooser.session);
   }
 }
