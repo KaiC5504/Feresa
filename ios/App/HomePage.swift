@@ -32,7 +32,7 @@ struct HomePage: View {
                         }
                     }
                     if !live.isEmpty { card(live).transition(.scale(scale: 0.96).combined(with: .opacity)) }
-                    if !quiet.isEmpty { folds(quiet).transition(.scale(scale: 0.96).combined(with: .opacity)) }
+                    if !quiet.isEmpty { QuietCard(groups: quiet, open: $open, opened: $opened).transition(.scale(scale: 0.96).combined(with: .opacity)) }
                     ForEach(off) { group in
                         fold(group).transition(.scale(scale: 0.96).combined(with: .opacity))
                     }
@@ -52,29 +52,6 @@ struct HomePage: View {
         }
         .listCard()
         .padding(.top, 16)
-    }
-
-    private func folds(_ quiet: [ProjectGroup]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            GroupTitle(name: "Quiet")
-            VStack(spacing: 0) {
-                ForEach(quiet) { group in
-                    let isOpen = open.contains(group.id)
-                    Button { withAnimation(.glide) { if isOpen { open.remove(group.id) } else { open.insert(group.id) } } } label: {
-                        ProjectLine(group: group, isOpen: isOpen, isFirst: group.id == quiet.first?.id)
-                    }
-                    .buttonStyle(SurfaceButton())
-                    .accessibilityValue(isOpen ? "Open" : "Closed")
-                    if isOpen {
-                        SessionList(sessions: group.sessions, of: group.name, isOpen: self.isOpen(group.id)) { session in
-                            SessionRow(session: session, device: model.unusualDevice(of: session), isFirst: false, namesProject: false)
-                        }
-                        .transition(.opacity)
-                    }
-                }
-            }
-            .listCard()
-        }
     }
 
     private func fold(_ group: OffGroup) -> some View {
@@ -118,8 +95,8 @@ struct HomePage: View {
     }
 }
 
-/// Rows of sessions, with the older ones behind a button.
-private struct SessionList<Row: View>: View {
+/// Rows of sessions, with the last ones behind a button.
+struct SessionList<Row: View>: View {
     let sessions: [HomeSession]
     let name: String
     @Binding var isOpen: Bool
@@ -143,47 +120,13 @@ private struct SessionList<Row: View>: View {
                 Button(isOpen ? "Show fewer" : "Show \(left) more") { withAnimation(.glide) { isOpen.toggle() } }
                     .buttonStyle(QuietButton())
                     .overlay(alignment: .top) { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, SessionRow.text) }
-                    .accessibilityHint("Older sessions of \(name)")
+                    .accessibilityHint("The other sessions of \(name)")
             }
         }
     }
 }
 
-/// The one line that the quiet sessions of a project fold into.
-private struct ProjectLine: View {
-    let group: ProjectGroup
-    let isOpen: Bool
-    let isFirst: Bool
-    @Environment(Model.self) private var model
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Group {
-                if group.id.isEmpty {
-                    Icon(.folder, size: 20)
-                } else {
-                    ProjectFace(project: group.name, icon: group.icon.flatMap { model.icons.here.contains($0) ? $0 : nil }, size: 26)
-                }
-            }
-            .frame(width: 34)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(group.name).type(17, .medium).lineLimit(1)
-                Text("\(group.sessions.count)").type(14).foregroundStyle(Color.text3).contentTransition(.numericText())
-            }
-            Spacer(minLength: 0)
-            Icon(.chevron, size: 18).foregroundStyle(Color.text3).rotationEffect(.degrees(isOpen ? 90 : 0))
-        }
-        .foregroundStyle(Color.text2)
-        .padding(.vertical, 11)
-        .padding(.horizontal, 16)
-        .frame(minHeight: 54)
-        .overlay(alignment: .top) {
-            if !isFirst { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, SessionRow.text) }
-        }
-    }
-}
-
-private extension View {
+extension View {
     func listCard() -> some View {
         background(Color.sheet, in: .rect(cornerRadius: 24, style: .continuous))
             .clipShape(.rect(cornerRadius: 24, style: .continuous))
@@ -225,7 +168,7 @@ struct OffGroup: Identifiable {
     var id: String { device.id }
 }
 
-/// The quiet sessions of one project, the newest first.
+/// The quiet sessions of one project, in the owner's order.
 struct ProjectGroup: Identifiable {
     let id: String
     let name: String
@@ -250,8 +193,11 @@ extension Model {
         let quiet = below(waits).filter { $0.group == .quiet }
         var names: [String] = []
         for session in quiet where !names.contains(session.project) { names.append(session.project) }
-        return names.map { name in
-            ProjectGroup(id: name, name: name.isEmpty ? "No project" : name, sessions: quiet.filter { $0.project == name })
+        return QuietOrder.arranged(names, by: quietOrder.projects).map { name in
+            let own = Dictionary(quiet.filter { $0.project == name }.map { ($0.sessionId, $0) }) { first, _ in first }
+            let newest = quiet.filter { $0.project == name }.map(\.sessionId)
+            let order = QuietOrder.arranged(newest, by: quietOrder.sessions[name] ?? [])
+            return ProjectGroup(id: name, name: name.isEmpty ? "No project" : name, sessions: order.compactMap { own[$0] })
         }
     }
 
@@ -299,7 +245,7 @@ extension Model {
     func refresh() async { await phone?.connect() }
 }
 
-private struct GroupTitle: View {
+struct GroupTitle: View {
     let name: String
 
     var body: some View {

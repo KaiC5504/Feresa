@@ -1,5 +1,75 @@
 import Foundation
 
+/// The order the owner gave the quiet projects, and the sessions inside each. What it does not know comes first.
+nonisolated struct QuietOrder: Codable, Equatable {
+    private(set) var projects: [String] = []
+    private(set) var sessions: [String: [String]] = [:]
+
+    var isEmpty: Bool { projects.isEmpty && sessions.isEmpty }
+
+    static func arranged(_ ids: [String], by order: [String]) -> [String] {
+        let known = Set(ids)
+        let placed = order.filter(known.contains)
+        let old = Set(placed)
+        return ids.filter { !old.contains($0) } + placed
+    }
+
+    mutating func put(projects shown: [String]) { projects = Self.kept(shown, in: projects) }
+
+    /// `all` are the project's sessions, also those that are not quiet now.
+    mutating func put(sessions shown: [String], of project: String, all: Set<String>) {
+        sessions[project] = Self.kept(shown, in: sessions[project, default: []].filter(all.contains))
+    }
+
+    /// One that does not show now, such as a session at work, keeps its place for when it is back.
+    private static func kept(_ shown: [String], in order: [String]) -> [String] {
+        let known = Set(order), moves = Set(shown)
+        var next = shown.makeIterator()
+        return (shown.filter { !known.contains($0) } + order).map { moves.contains($0) ? next.next() ?? $0 : $0 }
+    }
+
+    private static let key = "quietOrder"
+
+    static func saved() -> Self {
+        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? Self()
+    }
+
+    func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key) }
+}
+
+/// Rows below each other, one of which the finger holds.
+nonisolated struct LiftedRows {
+    var order: [String]
+    let heights: [String: CGFloat]
+    let held: String
+
+    private func height(_ id: String) -> CGFloat { heights[id] ?? 0 }
+
+    /// Where the held row is put down.
+    var slot: CGFloat { order.prefix { $0 != held }.reduce(0) { $0 + height($1) } }
+
+    /// The held row does not leave the others, wherever the finger goes.
+    func kept(_ top: CGFloat) -> CGFloat {
+        min(max(top, 0), max(0, order.reduce(0) { $0 + height($1) } - height(held)))
+    }
+
+    /// It changes places with a neighbour once it covers half of it.
+    mutating func move(to top: CGFloat) {
+        guard var at = order.firstIndex(of: held) else { return }
+        var slot = slot
+        while at > 0, top < slot - height(order[at - 1]) / 2 {
+            order.swapAt(at, at - 1)
+            slot -= height(order[at])
+            at -= 1
+        }
+        while at < order.count - 1, top > slot + height(order[at + 1]) / 2 {
+            order.swapAt(at, at + 1)
+            slot += height(order[at])
+            at += 1
+        }
+    }
+}
+
 /// What the terminal and the page decide without a screen.
 nonisolated enum Keys {
     static let enter = "\r"

@@ -28,6 +28,7 @@ import UserNotifications
     var written: [String: Written] = Written.saved() { didSet { Written.save(written) } }
     /// Commands typed but not sent yet, by terminal.
     var commands: [String: String] = [:]
+    var quietOrder = QuietOrder.saved() { didSet { if quietOrder != oldValue { quietOrder.save() } } }
     var startDraft = StartDraft.saved() { didSet { startDraft.save() } }
     /// What a new session can start with on each device, as it last said.
     var startOptions: [String: StartOptions] = [:]
@@ -194,6 +195,7 @@ import UserNotifications
         written = [:]
         commands = [:]
         startDraft = StartDraft()
+        quietOrder = QuietOrder()
         startOptions = [:]
         waiting = [:]
         chatTrouble = [:]
