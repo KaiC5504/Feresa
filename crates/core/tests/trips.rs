@@ -624,10 +624,20 @@ async fn by_itself_feresa_takes_one_cause_at_a_time_and_each_only_once() {
                 "the next one would only begin later",
             )
             .await;
-            let list = chats.list().await;
-            let fixes = list.iter().filter_map(|it| it.fix.as_ref());
-            let begun = fixes.filter(|fix| fix.session_id.is_some());
-            assert_eq!(begun.count(), 1, "it waits for the owner: {list:?}");
+            let now = list[0].since_ms;
+            let kept = chats
+                .lab
+                .core()
+                .store
+                .call(move |db| trips::listed(db, now));
+            let kept = kept.await.unwrap();
+            let needs_claude = |it: &&trips::Kept| it.kind != TripKind::PythonLibrary;
+            let left = kept
+                .iter()
+                .filter(needs_claude)
+                .filter(|it| !it.tried)
+                .count();
+            assert_eq!(left, 1, "the next one waits for the owner: {kept:?}");
         }
         done.push((session.clone(), agent));
         chats
