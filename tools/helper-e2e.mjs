@@ -292,7 +292,7 @@ async function checkCarriedOn(run, { kind, before }) {
   const runningCard = page.locator('section[aria-label="Running"]');
   await runningCard.getByRole("img", { name: "Running" }).first().waitFor({ timeout: 30_000 });
   await until(`the count to reach ${COUNT_TO}`, 120_000, async () => (await lastShown(page)) >= COUNT_TO, 500);
-  await until("the turn to end", 30_000, async () => (await page.getByRole("button", { name: "Stop" }).count()) === 0, 500);
+  await until("the turn to end", 30_000, async () => (await page.getByRole("button", { name: "Stop", exact: true }).count()) === 0, 500);
   const numbers = await shownNumbers(page);
   const expected = Array.from({ length: COUNT_TO }, (_, i) => i + 1);
   if (numbers.join() !== expected.join()) {
@@ -448,7 +448,7 @@ async function crashRun(built) {
 
     // 6. Quit from the tray, while an agent and a shell run.
     await run.page.getByRole("textbox", { name: "Message" }).waitFor({ timeout: 30_000 });
-    await until("the chat to be idle", 60_000, async () => (await run.page.getByRole("button", { name: "Stop" }).count()) === 0, 500);
+    await until("the chat to be idle", 60_000, async () => (await run.page.getByRole("button", { name: "Stop", exact: true }).count()) === 0, 500);
     await run.page.getByRole("textbox", { name: "Message" }).fill(`count to ${COUNT_TO} slowly`);
     await run.page.getByRole("button", { name: "Send" }).click();
     await run.page.getByRole("button", { name: "Allow once" }).waitFor({ timeout: 60_000 });

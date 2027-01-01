@@ -128,6 +128,9 @@ export default async function check(says) {
         const folder = await steps.locator("code").nth(1).textContent();
         await app.page.screenshot({ path: join(target, "from-chrome-steps.png") });
         await steps.getByRole("button", { name: "Done" }).click();
+        // Loaded again after the restart, it would set Feresa's own cookies over Chrome's.
+        await app.page.getByRole("button", { name: /^Close .*sign-in/ }).evaluate((one) => one.click());
+        await app.page.getByRole("tab", { name: /sign-in/ }).waitFor({ state: "detached" });
         says("the menu shows the steps, and the folder to load is there");
 
         chrome = startChrome(join(app.root, "chrome"), { FERESA_DATA_DIR: app.layout.dataDir });
