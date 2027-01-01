@@ -475,7 +475,7 @@ pub(super) mod samples {
 
 #[cfg(test)]
 mod tests {
-    use feresa_phone_protocol::{AskState, CardToken, Group};
+    use feresa_phone_protocol::{AskState, CardToken, Group, PlanProgress};
 
     use super::samples::{permission, session};
     use super::*;
@@ -774,20 +774,33 @@ mod tests {
     }
 
     #[test]
-    fn what_an_agent_is_doing_changes_the_card_every_30_s_at_most() {
-        let (mut plan, phone) = live(&[waits(&["a"]), works("Reading")]);
-        let home = |line: &str| [waits(&["a"]), works(line)];
-        let next = plan.step(&home("Editing"), &phone, T0 + 5 * SECOND);
+    fn the_steps_of_an_agent_change_the_card_every_30_s_at_most() {
+        let at = |done: u32| {
+            let plan = Some(PlanProgress { done, steps: 5 });
+            HomeSession {
+                plan,
+                ..works("Reading")
+            }
+        };
+        let (mut plan, phone) = live(&[waits(&["a"])]);
+        let next = plan.step(&[at(0)], &phone, T0 + 5 * SECOND);
+        assert_eq!(told(&next), ["update > ca"], "the ask is gone");
+        let next = plan.step(&[at(1)], &phone, T0 + 10 * SECOND);
         assert!(next.send.is_empty());
-        assert_eq!(next.wake_ms, Some(T0 + 30 * SECOND));
-        let next = plan.step(&home("Testing"), &phone, T0 + 30 * SECOND);
+        assert_eq!(next.wake_ms, Some(T0 + 35 * SECOND));
+        let next = plan.step(&[at(2)], &phone, T0 + 35 * SECOND);
         assert_eq!(told(&next), ["update > ca"]);
-        let next = plan.step(&home("Editing"), &phone, T0 + 31 * SECOND);
+        // What its tools do is not on the card.
+        let other = HomeSession {
+            line: Some("Editing".into()),
+            ..at(2)
+        };
+        let next = plan.step(&[other], &phone, T0 + 90 * SECOND);
         assert!(next.send.is_empty());
-        assert_eq!(next.wake_ms, Some(T0 + 60 * SECOND));
-        // A session that starts is news, whatever the lines say.
-        let more = [waits(&["a"]), works("Editing"), works("Reading")];
-        let next = plan.step(&more, &phone, T0 + 32 * SECOND);
+        let next = plan.step(&[at(3)], &phone, T0 + 91 * SECOND);
+        assert_eq!(told(&next), ["update > ca"]);
+        // A session that starts is news, whatever the steps say.
+        let next = plan.step(&[at(3), at(0)], &phone, T0 + 92 * SECOND);
         assert_eq!(told(&next), ["update > ca"]);
     }
 

@@ -30,7 +30,10 @@ import SwiftUI
         guard !Model.shared.isUnpaired, IconFiles.keep(data, as: id) else { return }
         withAnimation(.glide) { _ = here.insert(id) }
         logLine("icons", "\(id) came, \(data.count) bytes")
-        IconFiles.removeAll(but: Set(Model.shared.home.sessions.compactMap(\.icon)))
+        let used = Set(Model.shared.home.sessions.compactMap(\.icon))
+        IconFiles.removeAll(but: used)
+        here.formIntersection(used)
+        asked.formIntersection(used)
         Model.shared.cards.iconCame()
     }
 

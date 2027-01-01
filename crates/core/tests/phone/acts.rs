@@ -113,6 +113,36 @@ pub async fn library(lab: &mut Lab) -> (Arc<Phone>, feresa_testing::TempDir) {
 }
 
 #[tokio::test]
+async fn a_project_shows_its_own_icon() {
+    let mut lab = Lab::new().await;
+    let (phone, _dir) = library(&mut lab).await;
+    let folders = lab.folders.path().join("other");
+    std::fs::create_dir_all(folders.join("app")).unwrap();
+    let blue = image::RgbImage::from_pixel(200, 200, image::Rgb([0, 0, 255]));
+    blue.save(folders.join("app/icon.png")).unwrap();
+    let project = lab.window.add_project(&folders).await;
+    let with = lab.window.new_chat(&project.id, "With an icon").await;
+    let without = lab.window.new_chat(&lab.project.id, "Without").await;
+
+    let icon = |thread: &Thread| {
+        let mut home = phone.home().sessions.into_iter();
+        let session = home.find(|session| session.thread_id == thread.id.0);
+        session.map(|session| session.icon)
+    };
+    until("the icon is found", || icon(&with).flatten().is_some()).await;
+    until("the other is there", || icon(&without).is_some()).await;
+    assert_eq!(icon(&without), Some(None));
+
+    let asking = phone.project_icon(None, icon(&with).flatten().unwrap());
+    let png = within("the icon", asking).await.unwrap();
+    let middle = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert_eq!(middle.get_pixel(72, 72).0, [0, 0, 255]);
+    let asking = phone.project_icon(None, "0000000000000000".into());
+    let gone = within("an icon that changed", asking).await;
+    assert!(matches!(gone, Err(PhoneError::Failed { .. })), "{gone:?}");
+}
+
+#[tokio::test]
 async fn a_message_with_a_picture_is_answered_and_the_picture_comes_back() {
     let desk = Desk::new().await;
     let data: Vec<u8> = (0..PICTURE_PART + 9).map(|n| (n % 251) as u8).collect();

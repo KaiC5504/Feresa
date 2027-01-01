@@ -599,7 +599,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use feresa_phone_protocol::card::CardState;
-    use feresa_phone_protocol::{AskKind, Group};
+    use feresa_phone_protocol::{AskKind, Group, PlanProgress};
     use ring::signature::{ECDSA_P256_SHA256_FIXED, KeyPair, UnparsedPublicKey};
     use ureq::http::{HeaderMap, Response};
 
@@ -981,17 +981,31 @@ mod tests {
             let mut ask = permission(&"i".repeat(80), 1, &filler.repeat(5000));
             ask.session_title = filler.repeat(200);
             let mut home = vec![session(Group::NeedsYou, vec![ask.clone()])];
-            for _ in 0..5 {
+            for _ in 0..12 {
                 let mut working = session(Group::Working, vec![]);
                 working.title = filler.repeat(200);
-                working.line = Some(filler.repeat(200));
+                working.project = filler.repeat(200);
+                working.icon = Some("0123456789abcdef".into());
+                working.plan = Some(PlanProgress {
+                    done: 1000,
+                    steps: 1000,
+                });
                 home.push(working);
             }
             let card = card::content(&home, None).unwrap();
+            let working = card::content(&home[1..], None).unwrap();
             let alert = Alert::BannerAndSound;
             for push in [
                 Push::start("card-1800000000000", &card, alert, &sender(), &KEY, NOW_MS),
                 Push::update(&card, Some(alert), &KEY, NOW_MS),
+                Push::start(
+                    "card-1800000000000",
+                    &working,
+                    alert,
+                    &sender(),
+                    &KEY,
+                    NOW_MS,
+                ),
                 Push::note(&ask, alert, &sender(), &KEY),
             ] {
                 assert!(
