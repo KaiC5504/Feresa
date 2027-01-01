@@ -2006,6 +2006,54 @@ async fn a_chat_whose_commands_keep_being_cut_off_waits_for_the_owner() {
     h.stop().await;
 }
 
+/// A command that takes the whole PC down each time ends after the same number of tries.
+#[tokio::test]
+async fn starts_of_feresa_do_not_begin_the_count_of_cut_off_commands_anew() {
+    let mut h = harness().await;
+    let thread_id = h.thread.id.clone();
+    let mut a = h.client().await;
+    let mut agent = waits_for_a_command(&mut h, &mut a).await;
+    for turn in ["t2", "t3", "t4"] {
+        h.restart().await;
+        agent = h.agent().await;
+        a = h.client().await;
+        a.open(&thread_id).await;
+        agent.takes_next().await;
+        turn_starts(&agent, turn).await;
+        agent.emit(builds(None)).await;
+        turn_ends(&agent, turn).await;
+        a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    }
+    drop(agent);
+    h.restart().await;
+    a = h.client().await;
+    let gave_up = |items: &[Item]| {
+        items.iter().any(|item| {
+            matches!(&item.body, ItemBody::Notice { kind: NoticeKind::Error, text, .. }
+                if text.contains("Measure the pages"))
+        })
+    };
+    let chat = a.open(&thread_id).await;
+    if !gave_up(&chat.items) {
+        let events = a.thread_events_until(is_notice).await;
+        let said = notices(&events, NoticeKind::Error);
+        assert!(said[0].contains("Measure the pages"), "{said:?}");
+    }
+    h.no_new_agent();
+
+    a.send(&thread_id, "Measure it once more").await;
+    agent = h.agent().await;
+    agent.takes_next().await;
+    turn_starts(&agent, "t5").await;
+    agent.emit(builds(None)).await;
+    turn_ends(&agent, "t5").await;
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    agent.exit_with(1, "").await;
+    let told = h.agent().await.message().await.1;
+    assert!(told.contains("- Measure the pages"), "{told}");
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn a_chat_let_go_with_a_command_running_is_told_so() {
     let mut h =

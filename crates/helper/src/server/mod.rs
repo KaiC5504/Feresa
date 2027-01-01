@@ -638,6 +638,7 @@ async fn session(shared: Arc<Shared>, id: u64, instance: Instance, version: u32)
         shared,
         pipe: instance.pipe,
         read: Vec::new(),
+        gone: false,
     };
     let end = session.run(version).await;
     let slot = instance.slot;
@@ -651,6 +652,9 @@ struct Session {
     outlet: Outlet,
     /// Bytes read and not yet a whole frame.
     read: Vec<u8>,
+    /// The core has closed its end. What it sent before that, a Detach above all, is still in the
+    /// pipe and still counts.
+    gone: bool,
 }
 
 impl Session {
@@ -661,9 +665,7 @@ impl Session {
             pid: std::process::id(),
             children: self.shared.engine.children(),
         });
-        if send(&mut self.pipe, &welcome).await.is_err() {
-            return End::Vanished;
-        }
+        self.tell(&welcome).await;
         loop {
             loop {
                 match take_frame(&mut self.read) {
@@ -683,16 +685,20 @@ impl Session {
                         return End::Vanished;
                     }
                 }
-                record = self.outlet.recv() => {
+                record = self.outlet.recv(), if !self.gone => {
                     let Some((child, record)) = record else {
                         send_last(&mut self.pipe, &FromHelper::Replaced).await;
                         return End::Replaced;
                     };
-                    if send(&mut self.pipe, &FromHelper::Record { child, record }).await.is_err() {
-                        return End::Vanished;
-                    }
+                    self.tell(&FromHelper::Record { child, record }).await;
                 }
             }
+        }
+    }
+
+    async fn tell(&mut self, message: &FromHelper) {
+        if !self.gone {
+            self.gone = send(&mut self.pipe, message).await.is_err();
         }
     }
 
@@ -731,10 +737,10 @@ impl Session {
                 refused.map(|(child, err)| error(Some(child), err.code(), err.to_string()))
             }
         };
-        match reply {
-            Some(reply) if send(&mut self.pipe, &reply).await.is_err() => Some(End::Vanished),
-            _ => None,
+        if let Some(reply) = reply {
+            self.tell(&reply).await;
         }
+        None
     }
 }
 
