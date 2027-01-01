@@ -11,6 +11,8 @@ use feresa_protocol::{
 
 use super::{ensure_git, images, sessions as make_session};
 use crate::Core;
+use crate::git::Hooks;
+use crate::outside::code::{hooks_in, project_hooks};
 use crate::rewind::points::Points;
 use crate::rewind::transcript::{self, Cut};
 use crate::rewind::{self, ForkPoint, store as kept};
@@ -85,7 +87,8 @@ async fn fork(ctx: Ctx, params: ForkParams) -> Result<Thread, RpcError> {
     }
     ensure_git(&source.project)?;
     let start = make_session::begin(core, &source.project, None);
-    let made = worktree(core, &source, &point, &start).await;
+    let start = start.with_hooks(hooks(core, &source).await);
+    let made = worktree(&source, &point, &start).await;
     let made = made.map_err(internal)?;
     let kept = made.clone();
     let place = make_session::with_its_files(core, &source.project, made, &start).await?;
@@ -106,20 +109,21 @@ async fn fork(ctx: Ctx, params: ForkParams) -> Result<Thread, RpcError> {
 }
 
 /// At the commit the first session was at with that reply, or else where it is now.
-async fn worktree(
-    core: &Core,
-    source: &Source,
-    point: &ForkPoint,
-    start: &Start,
-) -> anyhow::Result<Made> {
+async fn worktree(source: &Source, point: &ForkPoint, start: &Start) -> anyhow::Result<Made> {
     let head = point.files.as_ref().and_then(|files| files.head.clone());
     let commit = match head {
         Some(commit) => commit,
         None => worktrees::rev(Path::new(&source.session.workdir), "HEAD").await?,
     };
-    let waiting = crate::outside::code::waiting(core, &source.session.id).await;
-    let is_strangers = waiting.is_none_or(|waiting| !waiting.is_empty());
-    worktrees::create_at(&source.project, now_ms(), &commit, is_strangers, start).await
+    worktrees::create_at(&source.project, now_ms(), &commit, start).await
+}
+
+async fn hooks(core: &Core, source: &Source) -> Hooks {
+    let workdir = Path::new(&source.session.workdir);
+    match hooks_in(core, &source.session.id, workdir).await {
+        Hooks::On => project_hooks(core, Path::new(&source.project.path), false).await,
+        Hooks::Off => Hooks::Off,
+    }
 }
 
 async fn put_files(

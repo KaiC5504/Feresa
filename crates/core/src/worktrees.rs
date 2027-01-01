@@ -13,7 +13,7 @@ use feresa_protocol::{
 };
 
 use crate::copied;
-use crate::git;
+use crate::git::{self, Hooks};
 use crate::meanwhile::{Moment, reached};
 use crate::moves::exchange::gone;
 use crate::router::{conflict, unavailable};
@@ -66,7 +66,7 @@ pub async fn create(
     };
     let start = if from_own { "HEAD" } else { &base };
     let _turn = going.adding().await;
-    add_dated(repo, &[], now_ms, base.clone(), start).await
+    add_dated(repo, going.hooks, now_ms, base.clone(), start).await
 }
 
 /// `create` from the default branch, but with the branch starting at `commit`.
@@ -74,14 +74,12 @@ pub async fn create_at(
     project: &Project,
     now_ms: i64,
     commit: &str,
-    is_strangers: bool,
     going: &Start,
 ) -> anyhow::Result<Made> {
-    let options = if is_strangers { NO_HOOKS } else { &[] };
     let repo = Path::new(&project.path);
     let base = base(repo, going).await?;
     let _turn = going.adding().await;
-    add_dated(repo, options, now_ms, base, commit).await
+    add_dated(repo, going.hooks, now_ms, base, commit).await
 }
 
 /// A checkout of `commit` with no branch and no session, in the folder `name` beside the project's
@@ -106,13 +104,19 @@ pub(crate) async fn create_detached(
     let _turn = going.adding().await;
     let add = ["worktree", "add", "--force", "--detach"];
     let add = [&add[..], &[path_text(&made.path)?, commit]].concat();
-    git::run_within(repo, &add, ADD_TIMEOUT).await?;
+    check_out(repo, going.hooks, &add).await?;
     Ok(made)
+}
+
+/// `git worktree add`, which runs a hook for the files it checks out.
+async fn check_out(repo: &Path, hooks: Hooks, add: &[&str]) -> anyhow::Result<()> {
+    git::with_hooks(hooks, git::run_within(repo, add, ADD_TIMEOUT)).await?;
+    Ok(())
 }
 
 async fn add_dated(
     repo: &Path,
-    options: &[&str],
+    hooks: Hooks,
     now_ms: i64,
     base: String,
     start: &str,
@@ -124,7 +128,7 @@ async fn add_dated(
         if path.exists() || branch_exists(repo, &branch).await? {
             continue;
         }
-        return add_new(repo, options, NO_TRACK, (branch, path), start, base).await;
+        return add_new(repo, hooks, NO_TRACK, (branch, path), start, base).await;
     }
     unreachable!("the numbered names never run out")
 }
@@ -136,15 +140,15 @@ const NO_TRACK: &str = "--no-track";
 /// Adds a worktree on a new branch that begins at `start`.
 async fn add_new(
     repo: &Path,
-    options: &[&str],
+    hooks: Hooks,
     track: &str,
     (branch, path): (String, PathBuf),
     start: &str,
     base: String,
 ) -> anyhow::Result<Made> {
     let folder = path_text(&path)?;
-    let args = ["worktree", "add", track, "-b", &branch, folder, start];
-    git::run_within(repo, &[options, &args].concat(), ADD_TIMEOUT).await?;
+    let add = ["worktree", "add", track, "-b", &branch, folder, start];
+    check_out(repo, hooks, &add).await?;
     Ok(Made {
         path,
         branch,
@@ -152,10 +156,6 @@ async fn add_new(
         made_branch: true,
     })
 }
-
-/// For a worktree with a stranger's code: a project can keep its hooks among its files, and Git
-/// would run them as it checks them out.
-const NO_HOOKS: &[&str] = &["-c", "core.hooksPath=/dev/null"];
 
 /// Where a pull request's head lives, as GitHub tells it.
 pub struct PullHead {
@@ -172,11 +172,11 @@ pub struct PullHead {
 }
 
 impl PullHead {
-    /// Git's options for a worktree with its code.
-    fn options(&self) -> &'static [&'static str] {
+    /// What may run as its code is checked out.
+    fn hooks(&self, going: &Start) -> Hooks {
         match self.by {
-            Some(_) => NO_HOOKS,
-            None => &[],
+            Some(_) => Hooks::Off,
+            None => going.hooks,
         }
     }
 }
@@ -236,12 +236,12 @@ pub async fn create_for(
     let _turn = going.adding().await;
     if !branch_exists(repo, &head.branch).await? {
         let new = (head.branch.clone(), free_folder(&root, &head.branch));
-        return add_new(repo, head.options(), "--track", new, &remote, base).await;
+        return add_new(repo, head.hooks(going), "--track", new, &remote, base).await;
     }
     if !checked_out(repo, &head.branch).await? && catch_up(repo, &head.branch).await? {
         let path = free_folder(&root, &head.branch);
         let add = ["worktree", "add", path_text(&path)?, &head.branch];
-        git::run_within(repo, &[head.options(), &add].concat(), ADD_TIMEOUT).await?;
+        check_out(repo, head.hooks(going), &add).await?;
         return Ok(Made {
             path,
             branch: head.branch.clone(),
@@ -250,7 +250,7 @@ pub async fn create_for(
         });
     }
     let new = free_branch(repo, &root, &format!("pr-{n}")).await?;
-    add_new(repo, head.options(), "--track", new, &remote, base).await
+    add_new(repo, head.hooks(going), "--track", new, &remote, base).await
 }
 
 /// Issues a branch name lists before the rest are only counted, since the name is also the
@@ -296,7 +296,7 @@ async fn from_default_branch(
     let base = base(repo, going).await?;
     let _turn = going.adding().await;
     let new = free_branch(repo, root, name).await?;
-    add_new(repo, &[], NO_TRACK, new, &base.clone(), base).await
+    add_new(repo, going.hooks, NO_TRACK, new, &base.clone(), base).await
 }
 
 /// A new `pr-<n>` at the pull request's head as GitHub keeps it, `refs/pull/<n>/head`.
@@ -319,7 +319,7 @@ async fn from_pull_ref(
     }
     turn.goes_on();
     let add = ["worktree", "add", path_text(&path)?, &branch];
-    git::run_within(repo, &[head.options(), &add].concat(), ADD_TIMEOUT).await?;
+    check_out(repo, head.hooks(going), &add).await?;
     Ok(Made {
         path,
         branch,
@@ -1798,6 +1798,31 @@ mod tests {
         let mut theirs = worktree_session(&project).await;
         theirs.worktree.as_mut().unwrap().made_by_feresa = false;
         assert_eq!(follow_title(&theirs, "Fix it").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_follows_the_title_runs_no_hook() {
+        let folders = tempfile::tempdir().unwrap();
+        let project = project_in(folders.path());
+        let session = worktree_session(&project).await;
+        let hooks = folders.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let its_hooks = ["config", "core.hooksPath", hooks.to_str().unwrap()];
+        git_in(Path::new(&project.path), &its_hooks);
+        let hook = hooks.join("reference-transaction");
+        let ran = folders.path().join("ran");
+        let to = ran.to_str().unwrap().replace('\\', "/");
+        std::fs::write(&hook, format!("#!/bin/sh\necho x >> '{to}'\n")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        git_in(Path::new(&session.workdir), &["branch", "another"]);
+        assert!(ran.exists(), "the hook works");
+        std::fs::remove_file(&ran).unwrap();
+
+        let renamed = follow_title(&session, "Fix the login bug").await.unwrap();
+        assert!(renamed.is_some());
+        assert!(!ran.exists());
     }
 
     #[tokio::test]

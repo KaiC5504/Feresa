@@ -102,6 +102,7 @@ fn answer(output: anyhow::Result<Output>) -> Option<String> {
 
 tokio::task_local! {
     static LIMIT: Duration;
+    static HOOKS: Hooks;
 }
 
 /// Gives every git that `work` runs another time limit than the usual one.
@@ -112,6 +113,29 @@ pub(crate) async fn with_limit<T>(limit: Duration, work: impl Future<Output = T>
 fn usual_limit() -> Duration {
     LIMIT.try_with(|limit| *limit).unwrap_or(GIT_TIMEOUT)
 }
+
+/// Whether git runs the hooks of the repository it works in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hooks {
+    /// The owner may count on them here, and no stranger's code is there that they have not allowed.
+    On,
+    Off,
+}
+
+/// Lets every git that `work` runs start hooks, or not. Any other git of Feresa's starts none: a
+/// project can keep them among its files, so in a session with a stranger's code they can be
+/// theirs, and even a refreshed index or a moved branch runs one.
+pub(crate) async fn with_hooks<T>(hooks: Hooks, work: impl Future<Output = T>) -> T {
+    HOOKS.scope(hooks, work).await
+}
+
+/// The second can name a program of the project too, which git starts as it looks for changes.
+const NO_HOOKS: [&str; 4] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+];
 
 /// Runs git in `folder` with a time limit and no console window. Fails when git cannot start
 /// or runs too long; whether git itself succeeded is in the output's status.
@@ -177,6 +201,9 @@ fn start(folder: &Path, args: &[&str]) -> anyhow::Result<Child> {
 
 fn command(folder: &Path, args: &[&str]) -> tokio::process::Command {
     let mut git = tokio::process::Command::new("git");
+    if HOOKS.try_with(|hooks| *hooks) != Ok(Hooks::On) {
+        git.args(NO_HOOKS);
+    }
     git.arg("-C")
         .arg(folder)
         .args(args)
@@ -385,6 +412,30 @@ mod tests {
         ];
         let said = too_slow(&args, Duration::from_secs(10)).to_string();
         assert_eq!(said, "git config took longer than 10s");
+    }
+
+    #[tokio::test]
+    async fn a_look_for_changes_starts_no_program_of_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let to = ran.to_str().unwrap().replace('\\', "/");
+        let program = dir.path().join("monitor");
+        std::fs::write(&program, format!("#!/bin/sh\n: > '{to}'\nexit 1\n")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        run(dir.path(), &["init", "-q"]).await.unwrap();
+        let set = ["config", "core.fsmonitor", "./monitor"];
+        run(dir.path(), &set).await.unwrap();
+        let status = async || run(dir.path(), &["status"]).await.unwrap();
+        with_hooks(Hooks::On, status()).await;
+        assert!(ran.exists(), "the program works");
+        std::fs::remove_file(&ran).unwrap();
+        status().await;
+        assert!(!ran.exists());
     }
 
     #[tokio::test]

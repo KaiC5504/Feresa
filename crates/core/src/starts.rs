@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use feresa_protocol::MakingStep;
 
+use crate::git::Hooks;
 use crate::lock;
 
 /// A row of starts that goes on for longer fetches again.
@@ -38,6 +39,8 @@ pub(crate) struct Start {
     tell: Tell,
     /// Names it in the log.
     name: String,
+    /// What may run as its files are checked out.
+    pub(crate) hooks: Hooks,
 }
 
 /// Logs how long its step took.
@@ -77,11 +80,16 @@ impl Starts {
             copying: self.copying.clone(),
             tell,
             name,
+            hooks: Hooks::Off,
         }
     }
 }
 
 impl Start {
+    pub(crate) fn with_hooks(self, hooks: Hooks) -> Self {
+        Self { hooks, ..self }
+    }
+
     #[cfg(test)]
     pub(crate) fn alone() -> Self {
         Starts::default().begin(Path::new(""), String::new(), Box::new(|_| {}))

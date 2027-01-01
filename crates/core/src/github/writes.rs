@@ -17,16 +17,20 @@ use super::{
     GH_LIMIT, GhError, NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest,
     unreadable,
 };
+use crate::git::{self, Hooks};
 use crate::issue_rules::{follows, is_priority, matching, untitled, with_priority};
 use crate::local_issues::{self, is_local};
+use crate::outside::code::{LOOK_AROUND, hooks_in};
 use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
 use crate::store::sessions;
 use crate::worktrees::PullHead;
-use crate::{Core, copied, git};
+use crate::{Core, copied};
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
-/// The longest `create_pr` can take: the push, the post, and the four git reads before them.
+/// About the longest `create_pr` can take: the push, the post, and before them the look at whose code it
+/// is and four git reads.
 pub(crate) const CREATE_PR_MAX: Duration = PUSH_TIMEOUT
+    .saturating_add(LOOK_AROUND)
     .saturating_add(GH_LIMIT)
     .saturating_add(git::GIT_TIMEOUT.saturating_mul(4));
 /// More than the form shows; the count of the rest is in `ahead`.
@@ -340,7 +344,12 @@ pub async fn create_pr(core: &Core, params: &GithubCreatePrParams) -> Result<Git
             params.base
         )));
     }
-    let push = git::output_within(folder, &["push", "-u", "origin", &branch], PUSH_TIMEOUT)
+    let hooks = hooks_in(core, &session.id, folder).await;
+    if hooks == Hooks::Off {
+        tracing::info!(session = %session.id.0, "no hook runs as its branch is pushed");
+    }
+    let push = ["push", "-u", "origin", &branch];
+    let push = git::with_hooks(hooks, git::output_within(folder, &push, PUSH_TIMEOUT))
         .await
         .map_err(|err| unavailable(format!("git push failed: {err:#}")))?;
     if !push.status.success() {

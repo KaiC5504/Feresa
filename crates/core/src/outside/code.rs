@@ -14,10 +14,11 @@ use super::commits::Brought;
 use super::risky::is_invisible;
 use super::{commits, listed, merged, repo_key, risky};
 use crate::commands::Shell;
+use crate::git::{self, Hooks};
 use crate::guard::{self, By, Code, Named, Runs, Taken, github_repo, repo_at};
 use crate::store::outside::{self as store, Coming, How, Printed, Pull, Whose};
 use crate::worktrees::{PullHead, path_key};
-use crate::{Core, git, github};
+use crate::{Core, github};
 
 /// Files that a build, a test run or an install runs or takes its commands from.
 const BUILDS: &str = "
@@ -56,7 +57,7 @@ const HOOK_FOLDERS: [&str; 4] = [".husky", ".githooks", ".git-hooks", "githooks"
 /// Claude Code waits 30 s for a word on a command, and runs none that got none.
 pub(crate) const LOOK_UP: Duration = Duration::from_secs(14);
 /// The same for who pushed what is in the folder, which is asked after that.
-const LOOK_AROUND: Duration = Duration::from_secs(8);
+pub(crate) const LOOK_AROUND: Duration = Duration::from_secs(8);
 const MOST_NAMED: usize = 6;
 const LONGEST_NAME: usize = 80;
 /// How much of what a session read one card names.
@@ -1222,7 +1223,8 @@ async fn has_hooks(folder: &Path) -> bool {
         "--git-path",
         "hooks",
     ];
-    let Ok(said) = git::text(folder, &ask).await else {
+    // With hooks off, Git would name the folder that stands in for theirs.
+    let Ok(said) = git::with_hooks(Hooks::On, git::text(folder, &ask)).await else {
         return false;
     };
     let [top, common, hooks] = said.lines().collect::<Vec<_>>()[..] else {
@@ -1409,14 +1411,62 @@ pub(crate) fn changes_agents_in(code: &[Pull]) -> bool {
 }
 
 /// The code in the session that the owner has not let run; `None` when that is not known.
-pub(crate) async fn waiting(core: &Core, id: &SessionId) -> Option<Vec<Pull>> {
+async fn waiting(core: &Core, id: &SessionId) -> Option<Vec<Pull>> {
+    let home = async { waiting_at(core, id, &home(core, id).await?).await };
+    known(id, home.await)
+}
+
+async fn waiting_at(core: &Core, id: &SessionId, folder: &Path) -> anyhow::Result<Vec<Pull>> {
     let until = Instant::now() + LOOK_AROUND;
-    let waiting = async { waiting_in(core, id, &[home(core, id).await?], None, until).await };
-    let waiting = waiting.await;
+    waiting_in(core, id, &[folder.to_owned()], None, until).await
+}
+
+fn known(id: &SessionId, waiting: anyhow::Result<Vec<Pull>>) -> Option<Vec<Pull>> {
     if let Err(err) = &waiting {
         tracing::error!(session = %id.0, "whose code a session has is not known: {err:#}");
     }
     waiting.ok()
+}
+
+/// What Git may run as Feresa checks out or pushes what the session has in `folder`. Hooks there
+/// can be a stranger's, and the owner's own can start what a stranger changed.
+pub(crate) async fn hooks_in(core: &Core, id: &SessionId, folder: &Path) -> Hooks {
+    match known(id, waiting_at(core, id, folder).await) {
+        Some(waiting) if waiting.is_empty() => Hooks::On,
+        _ => Hooks::Off,
+    }
+}
+
+/// Whether the repository is set to take its hooks from a folder inside it.
+async fn keeps_hooks(folder: &Path) -> anyhow::Result<bool> {
+    let ask = ["config", "--type=path", "--get", "core.hooksPath"];
+    let set = git::with_hooks(Hooks::On, git::run_unless(folder, &ask, 1)).await?;
+    Ok(set.is_some_and(|set| {
+        let at = String::from_utf8_lossy(&set);
+        folder.join(at.trim()).starts_with(folder)
+    }))
+}
+
+/// What Git may run as Feresa adds a worktree to the project. It takes a hook that is among the
+/// project's files from the project's own folder, where a stranger's code can be checked out. With
+/// `from_own` the worktree gets that code too.
+pub(crate) async fn project_hooks(core: &Core, folder: &Path, from_own: bool) -> Hooks {
+    let until = Instant::now() + LOOK_AROUND;
+    let whose = async {
+        if !from_own && !keeps_hooks(folder).await? {
+            return Ok(Vec::new());
+        }
+        commits::whose(core, folder, "HEAD", Some(until)).await
+    };
+    match whose.await {
+        Ok(whose) if whose.is_empty() => Hooks::On,
+        Ok(_) => Hooks::Off,
+        Err(err) => {
+            let folder = folder.display();
+            tracing::error!("whose code {folder} has is not known: {err:#}");
+            Hooks::Off
+        }
+    }
 }
 
 pub(crate) async fn changes_agents(core: &Core, id: &SessionId) -> bool {
