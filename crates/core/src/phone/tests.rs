@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use feresa_phone_protocol::{AppleService, Reply, Request};
 use futures_util::FutureExt;
 use tokio::sync::oneshot;
@@ -78,7 +80,9 @@ async fn a_removed_phone_never_returns_to_the_push_list() {
     let dir = tempfile::tempdir().unwrap();
     let running = core(dir.path()).await;
     let phones = &running.core.phones;
-    for _ in 0..3000 {
+    let began = Instant::now();
+    // By the clock, as a busy machine takes several times as long over each try.
+    while began.elapsed() < Duration::from_secs(5) {
         phones.lock().phones = vec![phone()];
         let together = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {

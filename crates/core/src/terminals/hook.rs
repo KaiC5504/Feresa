@@ -16,6 +16,8 @@ use crate::moves::wire::hex;
 pub(super) const MARK: &str = "\x1b]133;";
 pub(super) const MARK_END: char = '\x07';
 const POWERSHELL: &str = include_str!("hook.ps1");
+/// Windows PowerShell can come without the module that keeps the history.
+const KEEP_NO_HISTORY: &str = "try { Set-PSReadLineOption -HistorySaveStyle SaveNothing } catch {}";
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Mark {
@@ -48,8 +50,14 @@ pub(super) fn nonce(id: &TerminalId) -> String {
 }
 
 /// What the shell runs before anything else, or `None` for one this has no words for. With `file`
-/// that is what it runs next.
-pub(super) fn script(shell: &str, nonce: &str, file: Option<&Path>) -> Option<String> {
+/// that is what it runs next. Without `keeps_history` what is typed there does not come up in the
+/// owner's other shells.
+pub(super) fn script(
+    shell: &str,
+    nonce: &str,
+    file: Option<&Path>,
+    keeps_history: bool,
+) -> Option<String> {
     let name = Path::new(shell).file_stem()?.to_str()?;
     if !["pwsh", "powershell"].contains(&name.to_ascii_lowercase().as_str()) {
         return None;
@@ -59,7 +67,11 @@ pub(super) fn script(shell: &str, nonce: &str, file: Option<&Path>) -> Option<St
         .map_or(String::new(), |name| {
             BASE64.encode(format!(".\\{}", name.to_string_lossy()))
         });
-    Some(format!("{} '{nonce}' '{first}'", POWERSHELL.trim_end()))
+    let hook = format!("{} '{nonce}' '{first}'", POWERSHELL.trim_end());
+    Some(match keeps_history {
+        true => hook,
+        false => format!("{KEEP_NO_HISTORY}\n{hook}"),
+    })
 }
 
 /// The marks for a command that ended with its shell.
@@ -140,6 +152,14 @@ pub(super) fn still_count(output: &str, nonce: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_of_the_owners_keeps_its_history() {
+        let script = |keeps| script("pwsh.exe", "word", None, keeps).unwrap();
+        assert!(!script(true).contains("HistorySaveStyle"));
+        assert!(script(false).ends_with(&script(true)));
+        assert!(script(false).starts_with(KEEP_NO_HISTORY));
+    }
 
     #[test]
     fn only_marks_with_the_terminals_own_word_count() {

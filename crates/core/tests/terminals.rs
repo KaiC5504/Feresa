@@ -398,6 +398,16 @@ async fn a_terminal_runs_a_command_in_the_session_folder() {
     client
         .wait_for_text(&terminal.id, &format!("cwd={}", folder.display()))
         .await;
+    // Or what the tests type comes up in the shells of whoever runs them.
+    client
+        .type_line(
+            &terminal.id,
+            "'saves=' + (Get-PSReadLineOption).HistorySaveStyle",
+        )
+        .await;
+    client
+        .wait_for_text(&terminal.id, "saves=SaveNothing")
+        .await;
 
     let second = client.create(&session).await;
     assert_eq!(second.title, "Terminal 2");

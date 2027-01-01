@@ -488,6 +488,7 @@ impl Follower {
         };
         match heard {
             Ok(()) => follower.heard.store(true, Ordering::Relaxed),
+            Err(_) if follower.family.ended() => {}
             Err(err) => tracing::warn!("Windows tells of no programs: {err}"),
         }
         follower.find_older(earlier);

@@ -11,7 +11,7 @@ import { makeBusy } from "./busy.mjs";
 import { cargo } from "./cargo.mjs";
 import { changedTests } from "./changed-tests.mjs";
 
-// Both chat shards take a half of each: the `core` shard has no room for them beside the window tests.
+// Both chat shards take a half of each.
 const CHATS = ["threads", "work_through", "works_in", "rewind", "device_files"].map((it) => `feresa-core:${it}`);
 
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
@@ -31,6 +31,8 @@ const SHARDS = {
   "carry-1": { claims: ["feresa-core:carry_work"], part: "1/3", threads: 8 },
   "carry-2": { claims: ["feresa-core:carry_work"], part: "2/3", threads: 8 },
   "carry-3": { claims: ["feresa-core:carry_work"], part: "3/3", threads: 8 },
+  // Kept out of `core`, which has the core's own tests and is the longest without them.
+  landing: { claims: ["landing", "trips", "chats", "devices", "device_parts", "device_screen", "device_window", "instructions", "local_issues", "updates"].map((it) => `feresa-core:${it}`), threads: 8 },
   core: { claims: ["feresa-core:*"], threads: 8 },
   crates: { claims: ["*"], threads: 8, optimised: ["feresa-agents", "memchr", "serde_core", "serde_json"] },
 };
@@ -39,7 +41,9 @@ const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-hel
 // Fills every core by itself, and others have time limits, so it runs after them.
 const ALONE = ["feresa-agents:replay"];
 // Tests that wait for one another, as there is one screen. Among the program's others they would hold
-// every thread while one of them runs, so they run beside those, as a program of their own.
+// every thread while one of them runs, so they run beside those, as a program of their own. Feresa
+// puts what a chat starts below normal priority, where it gets no CPU beside tests that fill every
+// core at normal. So the rest of the shard runs below normal too.
 const APART = { "feresa-core:feresa_core": "programs::" };
 // Twice what the slowest program needs. A test that hangs would otherwise use up the job's own
 // limit, which ends it without the output that names the test.
@@ -101,6 +105,11 @@ console.log(`rust-tests: ${name} built ${tests.length} test programs in ${second
 const documented = new Set(mine.filter((t) => t.doctest).map((t) => t.pkg));
 const logFolder = mkdtempSync(path.join(tmpdir(), "rust-tests-"));
 const env = { ...process.env, CARGO: process.env.CARGO ?? "cargo" };
+// As `cargo test` tells them, or a Cargo they run in a temp folder is the PC's default one. CI has
+// only the right one.
+if (!process.env.CI_BUILD_DIGEST) {
+  env.RUSTUP_TOOLCHAIN ??= execFileSync("rustup", ["show", "active-toolchain"], { encoding: "utf8" }).split(" ")[0];
+}
 if (buildOnly) {
   // Cargo can't build doctests without running them, and builds some dependencies again for them.
   // Those must be in the cache too: trim.mjs leaves no code to build them from later.
@@ -131,7 +140,8 @@ if (failed.length) fail(`failed: ${failed.map((r) => r.label).join(", ")}`);
 
 async function runAll(tests, others = []) {
   const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
-  const jobs = [...tests.filter((t) => !alone(t)).flatMap(runsOf), ...others];
+  const yields = tests.some(apartOf);
+  const jobs = [...tests.filter((t) => !alone(t)).flatMap((t) => runsOf(t, yields)), ...others];
   // Most of a test's time is spent waiting for the programs it starts, so whole test programs
   // side by side keep the runner's four cores busy.
   const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
@@ -139,15 +149,19 @@ async function runAll(tests, others = []) {
   return results;
 }
 
-function runsOf(test) {
-  const apart = !repeated && APART[programOf(test)];
-  if (!apart) return [() => runTest(test)];
+function apartOf(test) {
+  return !repeated && APART[programOf(test)];
+}
+
+function runsOf(test, yields) {
+  const apart = apartOf(test);
+  if (!apart) return [() => runTest(test, [], yields)];
   const own = async () => {
     const result = await runTest(test, [apart]);
     if (result.ok && !result.passed) fail(`${programOf(test)} has no ${apart} to run apart`);
     return result;
   };
-  return [own, () => runTest(test, ["--skip", apart])];
+  return [own, () => runTest(test, ["--skip", apart], yields)];
 }
 
 async function repeat() {
@@ -218,13 +232,22 @@ function ownersOf(target) {
   return fail(`no shard takes ${target.pkg} ${target.name}`);
 }
 
-/** A shard missing from the workflow, or a claimed test that was renamed, would go unrun. */
+/** A shard missing from the workflow, or a claimed test that was renamed, would go unrun. One
+ *  without a cache would be built from nothing each time. */
 function checkWorkflow() {
+  const read = (file) => readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8");
+  const listed = (text, key) => new RegExp(`${key}: \\[(.*)\\]`).exec(text)?.[1].split(",").map((s) => s.trim()) ?? [];
+  const cached = listed(read("ci-cache.yml"), "part");
   for (const file of ["ci.yml", "nightly.yml"]) {
-    const workflow = readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8");
-    const listed = /rust-shards: \[(.*)\]/.exec(workflow)?.[1].split(",").map((s) => s.trim()) ?? [];
-    const missing = Object.keys(SHARDS).filter((s) => !listed.includes(s));
+    const workflow = read(file);
+    const missing = Object.keys(SHARDS).filter((s) => !listed(workflow, "rust-shards").includes(s));
     if (missing.length) fail(`${file} does not run ${missing.join(", ")}`);
+    const shared = Object.fromEntries([...workflow.matchAll(/rust-shards: ([\w-]+), cache: ([\w-]+)/g)].map((it) => it.slice(1)));
+    for (const s of Object.keys(SHARDS)) {
+      const from = shared[s] ?? s;
+      if (!cached.includes(`rust-${from}`)) fail(`${file} takes a cache for ${s} that ci-cache.yml does not make`);
+      if (SHARDS[from].claims.join() !== SHARDS[s].claims.join()) fail(`${s} does not build what ${from} does, whose cache it takes`);
+    }
   }
   for (const claim of Object.values(SHARDS).flatMap((s) => s.claims)) {
     const [pkg, target] = claim.split(":");
@@ -274,7 +297,7 @@ function config() {
   return (shard.optimised ?? []).flatMap((p) => ["--config", `profile.dev.package.${p}.opt-level=1`]);
 }
 
-function runTest(test, which = []) {
+function runTest(test, which = [], yields = false) {
   const pkg = packages.find((p) => p.name === test.pkg);
   const args = ["-Z", "unstable-options", "--format=json", "--report-time", ...which];
   if (shuffle) args.push("--shuffle");
@@ -289,7 +312,7 @@ function runTest(test, which = []) {
     CARGO_MANIFEST_PATH: pkg.manifest_path,
     CARGO_PKG_NAME: pkg.name,
     CARGO_PKG_VERSION: pkg.version,
-  });
+  }, { yields });
 }
 
 /** This shard's share of the tests one program lists. */
@@ -314,17 +337,18 @@ function listed(test) {
 /** Names every package of the shard, as the build does: with fewer, cargo builds most dependencies again. */
 function runDoctests() {
   const names = [...new Set(mine.map((t) => t.pkg))];
-  return run(`${[...documented].join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...config(), ...names.flatMap((n) => ["-p", n])], process.cwd(), env, documented.size);
+  return run(`${[...documented].join(", ")} doctests`, "cargo", ["test", "--locked", "--doc", ...config(), ...names.flatMap((n) => ["-p", n])], process.cwd(), env, { summaries: documented.size });
 }
 
 /** Output goes to files: a pipe stays open for as long as any program a test left behind. */
-function run(label, exe, args, cwd, childEnv, summaries = 1) {
+function run(label, exe, args, cwd, childEnv, { summaries = 1, yields = false } = {}) {
   const from = Date.now();
   // Apart, or what the programs of a test say would come in the middle of a line about another.
   const logs = ["out", "err"].map((it) => path.join(logFolder, `${label.replace(/\W+/g, "-")}.${it}.txt`));
   const files = logs.map((it) => openSync(it, "w"));
   const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", ...files] });
   files.forEach(closeSync);
+  if (yields && child.pid) setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
   return new Promise((resolve) => {
     let sizes = null;
     const limit = setTimeout(() => {
