@@ -12,19 +12,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use feresa_protocol::{
-    APP_ACT_TOOL, APP_LOOK_TOOL, APP_OPEN_TOOL, ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL,
-    Choice, Compacted, Compacting, Completed, ContextReport, ContextUse, DRAFT_TOOL, Decision,
-    DeltaField, DiffLine, FINISH_TOOL, FileChange, FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody,
-    ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, OPEN_FILE_TOOL,
-    PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PAGE_RUN_TOOL,
-    PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL, PROJECT_TOOL, Question,
+    AFTER_MERGE_TOOL, APP_ACT_TOOL, APP_LOOK_TOOL, APP_OPEN_TOOL, ASK_DELETE_TOOL, AccountKind,
+    Approval, BATCH_TOOL, Choice, Compacted, Compacting, Completed, ContextReport, ContextUse,
+    DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange, FileDiff, GUIDE_TOOL,
+    Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind,
+    OPEN_FILE_TOOL, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL,
+    PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL, PROJECT_TOOL, Question,
     QuestionOption, QuestionPrompt, READ_ISSUE_TOOL, READ_LOCAL_ISSUES_TOOL, RateLimit,
     RemoteControl, SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL,
     SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand,
     StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind,
     ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL, Usage,
-    asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in, project_proposal_id_in,
-    skill_id_in,
+    after_merge_id_in, asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in,
+    project_proposal_id_in, skill_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -987,6 +987,14 @@ impl Mapper {
                     *made = answer.and_then(project_proposal_id_in).map(String::from);
                     *status = done(made.is_some());
                 }
+                ItemBody::AfterMergeCard {
+                    suggestion_id: made,
+                    status,
+                    ..
+                } => {
+                    *made = answer.and_then(after_merge_id_in).map(String::from);
+                    *status = done(made.is_some());
+                }
                 ItemBody::IssueBatch { status, .. } => *status = done(!is_error),
                 ItemBody::SafeToRemove {
                     facts,
@@ -1931,6 +1939,7 @@ fn close_open(body: &mut ItemBody) {
         | ItemBody::DeleteAsk { status, .. }
         | ItemBody::SkillCard { status, .. }
         | ItemBody::ProjectCard { status, .. }
+        | ItemBody::AfterMergeCard { status, .. }
             if is_open(*status) =>
         {
             *status = StepStatus::Stopped
@@ -2189,6 +2198,11 @@ fn call_body(name: &str, input: &Value) -> ItemBody {
         PROJECT_TOOL => ItemBody::ProjectCard {
             proposal_id: None,
             name: said("name"),
+            status,
+        },
+        AFTER_MERGE_TOOL => ItemBody::AfterMergeCard {
+            suggestion_id: None,
+            command: said("command"),
             status,
         },
         _ => {

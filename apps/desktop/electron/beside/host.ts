@@ -59,6 +59,8 @@ export class PagesHost {
   private laying: Promise<void> | undefined;
   private scale = 1;
   private isSeen = true;
+  /** The interface here was zoomed after it was laid. */
+  private isZoomed = false;
   private isEnding = false;
   private again: ReturnType<typeof setTimeout> | undefined;
   private typedAt = 0;
@@ -166,7 +168,8 @@ export class PagesHost {
         return this.show(args);
       case "call": {
         const { method, args: given }: Call = args;
-        return this.call(method, given);
+        const done = this.call(method, given);
+        return method === "zoomWindow" ? done.then(() => this.layAnew()) : done;
       }
       case "focus":
         return this.focus(args);
@@ -255,6 +258,11 @@ export class PagesHost {
     return this.lay();
   }
 
+  private layAnew() {
+    this.isZoomed = true;
+    return this.show({ ...this.wanted });
+  }
+
   private lay(): Promise<void> {
     this.laying ??= this.layAll().finally(() => {
       this.laying = undefined;
@@ -277,7 +285,8 @@ export class PagesHost {
       await this.call("place", [null]);
       return;
     }
-    if (to.id !== from?.id || !isAlike(area, from.area)) {
+    if (to.id !== from?.id || !isAlike(area, from.area) || this.isZoomed) {
+      this.isZoomed = false;
       // What is no part of the page any more goes first, and what is new comes once the page is drawn there.
       if (from?.area !== undefined && from.id !== null) this.cut(common(from.area, area), to.holes);
       this.scale = await this.inside<number>(`feresaInterface.pages("place", ${JSON.stringify([to.id, area])}).then(() => new Promise((done) => {

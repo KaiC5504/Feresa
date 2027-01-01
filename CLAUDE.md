@@ -10,7 +10,7 @@ Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), sp
 
 - Debug builds of the core run the fake `claude` (`target\debug\feresa-fake-claude.exe`), never Claude Code. Build it with `cargo build -p feresa-agents --bin feresa-fake-claude`. It answers `ok` to any message, and `count to N slowly` streams a turn with a question, a command and a background agent.
 - **Important:** use the real Claude Code (`FERESA_CLAUDE_EXE=real`, or the ignored tests in `crates/agents/tests/claude_real.rs`) only for your own check, and only when it is truly needed: when the check is about how Claude Code itself behaves and the fake cannot answer it. Otherwise use the fake. Say in your report that you made a real run and why. Every real run costs the owner's tokens and leaves a session in their Claude Code history.
-- The window's own tests (`npm test`, `npm run measure`) use the fake connection in `apps/desktop/src/client/fake.ts`; they need no core.
+- Run every `npm` command in `apps/desktop`: it has the only `package.json`, and the root is just the Cargo workspace. The window's own tests (`npm test`, `npm run measure`) use the fake connection in `apps/desktop/src/client/fake.ts`; they need no core.
 
 ## Never touch the owner's running Feresa
 
@@ -20,13 +20,13 @@ Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), sp
 
 ## Getting a change into main
 
-Judge each change yourself. A big or risky one (a feature, core or protocol changes, many files) goes through a pull request: before pushing, have a fresh agent review it (a subagent that did not write it, given the diff rather than your conclusions) and fix what holds up, then push once, open the PR (`Fixes #n` for an issue) and merge when CI passes. A small, simple one (a few lines, a doc, a style tweak) goes straight to `main` with no PR. The `ship` skill (`.claude/skills/ship`) walks through every step from here to the staged build.
+Judge each change yourself. A big or risky one (a feature, core or protocol changes, many files) goes through a pull request: before pushing, have a fresh agent review it (a subagent that did not write it, given the diff rather than your conclusions) and fix what holds up, then push once, open the PR (`Fixes #n` for an issue), call `merge_when_passed` and end your turn: Feresa merges it when CI passes. A small, simple one (a few lines, a doc, a style tweak) goes straight to `main` with no PR. The `ship` skill (`.claude/skills/ship`) walks through every step from here to the staged build.
 
 ## Passing CI
 
 **CI stays fast (the owner's rule).** When it fails, make the change pass; never slow CI down to get there: no going back to one plain `cargo test` job, no dropped shards or caches. Never skip a test to pass either.
 
-**A test that fails at random is a bug to fix (the owner's choice, `docs/decisions.md` §2).** `tools/ci/wait.ps1` runs failed jobs once more and names those that then passed. Read their log and fix the cause, in the same change when it is small, or name the test in the report. Usually the test counts on a busy machine being quick: make it wait for the state it needs, not for a time.
+**A test that fails at random is a bug to fix (the owner's choice, `docs/decisions.md` §2).** `tools/ci/wait.ps1`, which staging runs, runs failed jobs once more and names those that then passed; on a pull request Feresa tells you what failed. Read their log and fix the cause, in the same change when it is small, or name the test in the report. Usually the test counts on a busy machine being quick: make it wait for the state it needs, not for a time.
 
 CI enforces it:
 
@@ -47,4 +47,4 @@ CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into
 
 ## Build every finished change for the owner
 
-Once a change is merged into `main`, fast-forward the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and run `tools\update.ps1 -AfterCI` there, in the background: it builds while CI runs and stages only once CI has passed on that commit. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. Say in the report that it is staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": an update that stops nothing goes in by itself, one with a new core too; one that restarts the core waits for the owner's click on Update).
+After each merge into `main` Feresa runs this project's command, which fast-forwards the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and runs `tools\update.ps1 -AfterCI` there. Do not run either yourself; call `merge_when_passed` after a push straight to `main` too, which starts it. It builds while CI runs and stages only once CI has passed on that commit. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. Say in the report that it will be staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": an update that stops nothing goes in by itself, one with a new core too; one that restarts the core waits for the owner's click on Update).

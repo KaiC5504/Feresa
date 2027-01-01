@@ -70,6 +70,19 @@ pub fn in_project(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec
     )
 }
 
+/// The project's chat last used, of the sessions on this device.
+pub fn newest_in(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Option<ThreadId>> {
+    let found = rows(
+        db,
+        "SELECT threads.id FROM threads JOIN sessions ON threads.session_id = sessions.id
+         WHERE sessions.project_id = ?1 AND sessions.place_json IS NULL
+         ORDER BY threads.updated_ms DESC LIMIT 1",
+        [&project_id.0],
+        id_from_row,
+    )?;
+    Ok(found.into_iter().next())
+}
+
 /// Threads whose status is one of [`UNDER_WAY`], or that were saved with work running in the
 /// background, in sessions that run on this device, longest untouched first.
 pub fn under_way(db: &Connection) -> anyhow::Result<Vec<ThreadId>> {

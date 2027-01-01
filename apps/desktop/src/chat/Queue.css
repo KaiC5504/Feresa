@@ -65,7 +65,7 @@
   gap: 2px;
   min-height: 28px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: calc(var(--fs) - 1.5px);
 }
 
 .queue-note {
@@ -142,7 +142,7 @@
   padding: 0 8px;
   border-radius: 8px;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: calc(var(--fs) - 1.5px);
   font-weight: 500;
 }
 

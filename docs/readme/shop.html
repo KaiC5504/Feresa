@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kite Shop</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; color: #17324a; background: #eaf4fb; height: 100vh; overflow: hidden; }
+  header { display: flex; align-items: center; gap: 26px; padding: 18px 34px; }
+  header b { font-size: 19px; margin-right: auto; }
+  header span { opacity: .7; }
+  .cart { opacity: 1; background: #17324a; color: #fff; border-radius: 99px; padding: 6px 16px; font-weight: 600; }
+  h1 { font-size: 30px; letter-spacing: -.02em; padding: 8px 34px 18px; }
+  main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; padding: 0 34px; }
+  article { background: #fff; border-radius: 18px; padding: 16px 18px 18px; }
+  svg { display: block; width: 100%; height: 178px; border-radius: 12px; margin-bottom: 14px; }
+  article b { display: block; font-size: 16px; }
+  article p { display: flex; justify-content: space-between; opacity: .75; }
+</style>
+<header><b>Kite Shop</b><span>Deltas</span><span>Stunt</span><span>For kids</span><span class="cart">Cart · 2</span></header>
+<h1>Good wind today</h1>
+<main>
+  <article><svg viewBox="0 0 240 150" preserveAspectRatio="xMidYMid slice"><rect width="240" height="150" fill="#bfe0f5"/><path d="M120 22 190 92 120 80 50 92Z" fill="#ff7a59"/><path d="M120 22 120 80 50 92Z" fill="#e95f3e"/><path d="M120 80q18 24-4 40t6 30" stroke="#17324a" stroke-width="1.5" fill="none"/></svg><b>Delta 180</b><p><span>8 to 24 km/h</span><span>€ 39</span></p></article>
+  <article><svg viewBox="0 0 240 150" preserveAspectRatio="xMidYMid slice"><rect width="240" height="150" fill="#d9ecd2"/><path d="M120 16 162 62 120 124 78 62Z" fill="#ffc94d"/><path d="M120 16 120 124 78 62Z" fill="#f2b21f"/><path d="M120 124q-16 10 0 18t0 14" stroke="#17324a" stroke-width="1.5" fill="none"/></svg><b>Diamond</b><p><span>10 to 30 km/h</span><span>€ 24</span></p></article>
+  <article><svg viewBox="0 0 240 150" preserveAspectRatio="xMidYMid slice"><rect width="240" height="150" fill="#e3dcf6"/><path d="M28 92Q120 4 212 92 120 52 28 92Z" fill="#6a5acd"/><path d="M84 52Q120 34 156 52L120 62Z" fill="#8f82e6"/><path d="M50 84 120 150 190 84" stroke="#17324a" stroke-width="1" fill="none"/></svg><b>Parafoil 2.0</b><p><span>12 to 40 km/h</span><span>€ 89</span></p></article>
+</main>

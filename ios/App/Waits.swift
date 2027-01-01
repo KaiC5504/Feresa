@@ -51,8 +51,19 @@ extension Model {
     func putOff(_ ask: Ask) { later.insert(ask.itemId) }
 }
 
-/// A session's name, what it wants and the command or question, on the card and in the sheet.
+/// A session's name, what it wants and the command or question.
 private struct WaitWords: View {
+    let ask: Ask
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            WaitName(ask: ask)
+            WaitMatter(ask: ask)
+        }
+    }
+}
+
+private struct WaitName: View {
     let ask: Ask
     @Environment(Model.self) private var model
 
@@ -69,17 +80,27 @@ private struct WaitWords: View {
             .type(16)
             .foregroundStyle(Color(hex: 0xc4c4c4))
             .padding(.top, 3)
-            if let matter = ask.matter {
-                // What is allowed here is never cut.
-                if ask.hasOwnPage {
-                    Text(matter).type(17).lineLimit(4).padding(.top, 12)
-                } else {
-                    CommandText(text: matter).padding(.top, 12)
-                }
-            }
         }
         .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct WaitMatter: View {
+    let ask: Ask
+
+    var body: some View {
+        if let matter = ask.matter {
+            // What is allowed here is never cut.
+            if ask.hasOwnPage {
+                Text(matter).type(17).lineLimit(4)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+            } else {
+                CommandText(text: matter)
+            }
+        }
     }
 }
 
@@ -124,9 +145,11 @@ private struct WaitCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { model.path.append(.chat(thread: ask.threadId)) } label: { WaitWords(ask: ask) }
+            Button(action: open) { WaitName(ask: ask) }
                 .buttonStyle(SurfaceButton())
                 .accessibilityHint("Opens the chat")
+            // Not in the button, where a long command could not be scrolled.
+            WaitMatter(ask: ask).padding(.top, 12).onTapGesture(perform: open)
             Spacer(minLength: 14)
             if case .permission = ask.kind {
                 PermissionButtons(ask: ask, withSession: false)
@@ -148,6 +171,8 @@ private struct WaitCard: View {
             RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(.white.opacity(0.1))
         }
     }
+
+    private func open() { model.path.append(.chat(thread: ask.threadId)) }
 }
 
 /// What waits while the owner is anywhere else in the app. Not one of iOS's sheets, as those can't open over another.

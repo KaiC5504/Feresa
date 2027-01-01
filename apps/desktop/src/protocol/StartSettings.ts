@@ -17,4 +17,8 @@ skill_ready: boolean,
  * The files and folders a new worktree gets, as far as git does not track them. Named from
  * the project's folder, with `/` between the parts and after a folder.
  */
-files: Array<string>, };
+files: Array<string>, 
+/**
+ * What Feresa runs in the project's folder, in Git Bash, after it has merged a pull request.
+ */
+after_merge?: string, };

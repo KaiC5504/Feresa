@@ -29,6 +29,9 @@ pub struct SavedMessage {
     pub text: String,
     #[serde(default)]
     pub pictures: Vec<SentPicture>,
+    /// The videos the PC has from earlier messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub again: Vec<String>,
     /// By name; the files are those of the transfer with this `send_id`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub videos: Vec<String>,
@@ -47,6 +50,12 @@ pub struct SavedMessage {
     /// Why the PC would not take it. It then waits for the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+}
+
+impl SavedMessage {
+    fn videos_in_all(&self) -> usize {
+        self.again.len() + self.videos.len()
+    }
 }
 
 /// Messages kept before `tried_ms` was may all have been sent, as soon as they were written.
@@ -128,10 +137,12 @@ impl Outgoing {
                     thread_id,
                     text,
                     pictures,
+                    again,
                     videos,
                     start,
                     ..
                 } = self.saved.clone();
+                let videos = [again, videos].concat();
                 match start {
                     Some(session) => Request::Start {
                         send_id,
@@ -175,7 +186,7 @@ impl State {
         let (tx, rx) = oneshot::channel();
         let thread_id = saved.thread_id.clone();
         let send_id = saved.send_id.clone();
-        let (pictures_kept, videos) = (saved.pictures.len(), saved.videos.len());
+        let (pictures_kept, videos) = (saved.pictures.len(), saved.videos_in_all());
         let text = format!("kept {send_id}, {pictures_kept} pictures, {videos} videos");
         self.note(LogLevel::Info, "message", &text);
         let mut message = Outgoing::new(saved, Some(pictures));
@@ -205,6 +216,7 @@ impl State {
 
     fn waiting(&self, message: &Outgoing) -> WaitingMessage {
         let saved = message.saved.clone();
+        let videos = saved.videos_in_all() as u32;
         WaitingMessage {
             send_id: saved.send_id,
             device: self.device_id(),
@@ -213,7 +225,7 @@ impl State {
             project: saved.project,
             text: saved.text,
             pictures: saved.pictures.len() as u32,
-            videos: saved.videos.len() as u32,
+            videos,
             at_ms: saved.at_ms,
             starts: saved.start.is_some(),
             can_change: self.can_change(message),
@@ -289,6 +301,7 @@ impl State {
         Some(TakenBack {
             text: message.saved.text,
             picks,
+            again: message.saved.again,
             videos,
             pictures: pictures
                 .map(|(sent, bytes)| NewPicture {

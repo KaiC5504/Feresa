@@ -24,6 +24,10 @@ attachments?: Array<FileAttachment>, queued: boolean,
  */
 held_back?: boolean, 
 /**
+ * Queued, but the agent has it already and reads it after its next step.
+ */
+given?: boolean, 
+/**
  * Missing until a turn has started on it.
  */
 worked?: Worked, } | { "type": "assistant_text", text: string, streaming: boolean, } | { "type": "thinking", text: string, streaming: boolean, } | { "type": "tool_step" } & ToolStep | { "type": "approval" } & Approval | { "type": "question" } & Question | { "type": "plan_proposal", markdown: string, state: Decision, } | { "type": "todo", entries: Array<TodoEntry>, } | { "type": "subagent", label: string, prompt: string, 
@@ -59,4 +63,4 @@ facts: Array<string>,
 /**
  * Folders Claude was stopped from deleting that are still there.
  */
-still_here?: Array<string>, completed?: Array<Completed>, how_to_test?: Array<string>, status: StepStatus, } | { "type": "delete_ask", folders: Array<string>, status: StepStatus, } | { "type": "skill_card", skill_id?: string, name: string, status: StepStatus, } | { "type": "project_card", proposal_id?: string, name: string, status: StepStatus, } | { "type": "other", label: string, raw: JsonValue, };
+still_here?: Array<string>, completed?: Array<Completed>, how_to_test?: Array<string>, status: StepStatus, } | { "type": "delete_ask", folders: Array<string>, status: StepStatus, } | { "type": "skill_card", skill_id?: string, name: string, status: StepStatus, } | { "type": "project_card", proposal_id?: string, name: string, status: StepStatus, } | { "type": "after_merge_card", suggestion_id?: string, command: string, status: StepStatus, } | { "type": "other", label: string, raw: JsonValue, };

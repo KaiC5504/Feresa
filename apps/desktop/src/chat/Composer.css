@@ -61,7 +61,7 @@
   background: none;
   color: var(--text);
   font: inherit;
-  font-size: 15px;
+  font-size: calc(var(--fs-chat) + 1px);
   field-sizing: content;
   resize: none;
 }
@@ -317,6 +317,8 @@ button.composer-quiet:hover,
   border-radius: var(--r-card);
   background: var(--surface);
   box-shadow: var(--sh-focal);
+  /* A menu keeps the window's size in a chat with larger text. */
+  font-size: 14px;
 }
 
 .suggestions {

@@ -131,6 +131,12 @@ import UserNotifications
         return Array(newest.values)
     }
 
+    /// A card draws an icon only from a file, which it did not have before.
+    func iconCame() {
+        shown = [:]
+        homeChanged()
+    }
+
     func cameToFront() {
         homeChanged()
         Task { await Model.shared.sendPush() }
@@ -270,8 +276,8 @@ private extension Card {
     var state: FeresaCard.ContentState? {
         let words = CardWords(
             title: text.title, detail: text.detail,
-            sessions: text.sessions.map { .init(title: $0.title, line: $0.line) }, more: Int(text.more),
-            device: text.device)
+            sessions: text.sessions.map(CardWords.Line.init), more: Int(text.more), device: text.device,
+            asks: text.asks.map(CardWords.Line.init))
         guard let sealed = Secrets.seal(words) else { return nil }
         let kind: FeresaCard.Kind = switch self.kind {
         case .permission: .permission
@@ -282,6 +288,16 @@ private extension Card {
             kind: kind, thread: threadId, item: itemId, waiting: Int(waiting), working: Int(working), cut: cut,
             sealed: sealed)
     }
+}
+
+private extension CardWords.Line {
+    init(_ line: CardLine) {
+        self.init(title: line.title, project: line.project, icon: line.icon, plan: line.plan.map(Steps.init))
+    }
+}
+
+extension Steps {
+    init(_ plan: PlanProgress) { self.init(done: Int(plan.done), steps: Int(plan.steps)) }
 }
 
 private extension Data {

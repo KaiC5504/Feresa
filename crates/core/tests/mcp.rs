@@ -138,6 +138,8 @@ async fn initialize_lists_the_tools_with_instructions() {
             "change_issue",
             "propose_issue_batch",
             "finish_session",
+            "merge_when_passed",
+            "propose_after_merge",
             "ask_to_delete",
             "open_file",
             "set_progress",
@@ -188,15 +190,17 @@ async fn initialize_lists_the_tools_with_instructions() {
         ],
         "Claude names no folder"
     );
-    assert_eq!(required(&tools[9]), ["folders"]);
-    assert_eq!(required(&tools[10]), ["path", "message"]);
+    assert_eq!(required(&tools[9]), ["subject", "body"]);
+    assert_eq!(required(&tools[10]), ["command", "why"]);
+    assert_eq!(required(&tools[11]), ["folders"]);
+    assert_eq!(required(&tools[12]), ["path", "message"]);
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
     let line = INSTRUCTIONS.len();
-    let whole: usize = tools[14..].iter().map(|tool| tool.to_string().len()).sum();
-    let deferred: usize = names[13..].iter().map(|name| name.len() + 13).sum();
+    let whole: usize = tools[16..].iter().map(|tool| tool.to_string().len()).sum();
+    let deferred: usize = names[15..].iter().map(|name| name.len() + 13).sum();
     println!(
         "tokens of the instructions, the browser's tools and the guide: {} whole, {} deferred",
         (whole + line).div_ceil(4),
@@ -225,7 +229,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 31);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 33);
 }
 
 #[tokio::test]

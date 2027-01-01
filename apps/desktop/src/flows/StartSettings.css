@@ -165,3 +165,28 @@
   color: var(--text-3);
   font-size: 0.93em;
 }
+
+.start-settings-after {
+  display: block;
+  margin: 18px 0 6px;
+}
+
+.start-settings-command {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  max-height: 160px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-row);
+  background: var(--page);
+  color: var(--text);
+  font: 400 12.5px / 1.6 var(--font-code);
+  field-sizing: content;
+  resize: none;
+}
+
+.start-settings-command:focus-visible {
+  outline: 1px solid var(--text-3);
+  outline-offset: -1px;
+}

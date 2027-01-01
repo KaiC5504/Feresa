@@ -10,6 +10,7 @@ import { createFakeDisk } from "./dev/fakeDisk";
 import { createFakeScreens } from "./dev/fakeScreens";
 import { createFakeUpdates } from "./dev/fakeUpdates";
 import { checkUps, fixtures, startPicks } from "./dev/fixtures";
+import { withLanding } from "./dev/landing";
 import type { Dial } from "./devices/hub";
 import { pick } from "./picker/request";
 import { restCaret } from "./shell/caret";
@@ -18,7 +19,7 @@ import { askForPages, hostPages } from "./shell/electronHost";
 import { begin } from "./shell/inPlace";
 import { hidePointerWhileTyping } from "./shell/typing";
 import { WindowContext } from "./shell/window";
-import { loadFonts } from "./styles/loadFonts";
+import { createAppearance } from "./state/appearance";
 import { applyStars } from "./styles/stars";
 import { themeTooltips } from "./ui/tooltip";
 import "./styles/fonts.css";
@@ -62,7 +63,8 @@ async function show(ends: (() => void)[]) {
     const asked = new URLSearchParams(location.search);
     const afar = asked.has("afar");
     const seed = { ...fixtures, ...startPicks, checkUps, ...(afar ? besideAfar : {}) };
-    const fake = createFakeConnection(asked.has("chats") ? withChats(seed) : seed);
+    const told = asked.has("landing") ? withLanding(seed) : seed;
+    const fake = createFakeConnection(asked.has("chats") ? withChats(told) : told);
     // The measured checks change what the fakes hold from the page, without mouse or keyboard.
     Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser, feresaUpdates: updates, feresaScreens: screens });
     connection = fake;
@@ -85,6 +87,8 @@ async function show(ends: (() => void)[]) {
   const disk = host ?? createFakeDisk();
   const pickFolder = async () => (await pick("folder"))[0];
 
+  const appearance = createAppearance(host?.zoom);
+
   const app = () => (
     <ConnectionContext.Provider value={connection}>
       <App
@@ -98,11 +102,12 @@ async function show(ends: (() => void)[]) {
         simulators={host?.simulators}
         screens={screens}
         apps={host?.apps}
+        appearance={appearance}
       />
     </ConnectionContext.Provider>
   );
 
-  await loadFonts();
+  await appearance.begin();
   ends.push(
     render(
       () => (host === undefined ? app() : <WindowContext.Provider value={host.window}>{app()}</WindowContext.Provider>),

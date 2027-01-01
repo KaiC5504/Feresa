@@ -835,6 +835,7 @@ fn is_brief(request: &Request) -> bool {
             thread_id, videos, ..
         } => videos.len() <= MOST_VIDEOS && are_short([thread_id].into_iter().chain(videos)),
         Request::PicturePart { picture_id, .. } => are_short([picture_id]),
+        Request::ProjectIcon { icon } => are_short([icon]),
         Request::SendNow { thread_id, item_id }
         | Request::RewindCheck { thread_id, item_id }
         | Request::ForkCheck { thread_id, item_id }

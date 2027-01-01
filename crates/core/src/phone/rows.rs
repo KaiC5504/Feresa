@@ -68,6 +68,7 @@ fn single(item: &Item, place: &Place) -> Row {
             images,
             attachments,
             queued,
+            given,
             worked,
             ..
         } => {
@@ -84,6 +85,7 @@ fn single(item: &Item, place: &Place) -> Row {
                 picture_ids: images.iter().map(|image| image.id.clone()).collect(),
                 files: attachments.iter().map(|file| file.path.clone()).collect(),
                 queued: *queued,
+                given: *given,
                 worked: worked.map(time_of),
             };
             (title, body)
@@ -287,6 +289,12 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             title: name.clone(),
             note: format!("Create the project on {pc}"),
             ..bare(PcCardKind::Other, "New project")
+        },
+        ItemBody::AfterMergeCard { command, .. } => PcCard {
+            title: "Run this after a merge?".into(),
+            text: command.clone(),
+            note: format!("Approve or decline it on {pc}"),
+            ..bare(PcCardKind::Other, "After a merge")
         },
         _ => return None,
     };
@@ -707,7 +715,7 @@ pub(super) fn ending(items: &[Item], failed: bool) -> Option<String> {
 }
 
 /// The message without the references its attachments were sent as, which follow it.
-fn typed<'a>(text: &'a str, attachments: &[FileAttachment]) -> &'a str {
+pub(super) fn typed<'a>(text: &'a str, attachments: &[FileAttachment]) -> &'a str {
     if attachments.is_empty() {
         return text;
     }

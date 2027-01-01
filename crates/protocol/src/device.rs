@@ -213,7 +213,7 @@ pub struct AtWork {
     /// Sessions on their way to or from another device.
     #[serde(default)]
     pub moves: u32,
-    /// Commands run for another device, or by one for this device.
+    /// Commands run for another device, or by one for this device, and those that follow a merge.
     #[serde(default)]
     pub commands: u32,
     /// Batches of files on their way to or from another device, and files to or from an SSH host.

@@ -4,6 +4,7 @@ import { useIsHere, useMoves } from "../devices/context";
 import { DeviceStrip } from "../devices/DeviceStrip";
 import { MovedBar } from "../devices/MovedBar";
 import { OffBar } from "../devices/OffBar";
+import { LandingBar } from "../landing/LandingBar";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { AgentView } from "./AgentView";
@@ -201,7 +202,14 @@ function OneChat(
   });
   const [sends, setSends] = createSignal(0);
   const here = useIsHere(store);
-  const waitingCards = createWaitingCards(store, conn, (threadId) => moves.placeOf(threadId) !== undefined, () => agent() !== undefined);
+  const [below, setBelow] = createSignal<string[]>([]);
+  const waitingCards = createWaitingCards(
+    store,
+    conn,
+    (threadId) => moves.placeOf(threadId) !== undefined,
+    () => agent() !== undefined,
+    below,
+  );
   const [goTo, setGoTo] = createSignal<GoTo>();
   async function goToCard(itemId: string) {
     try {
@@ -351,6 +359,7 @@ function OneChat(
               onFork={props.onFork && ((itemId, newSession) => props.onFork!(props.threadId, itemId, newSession))}
               sends={sends()}
               goTo={goTo()}
+              onAsksBelow={setBelow}
             />
           </div>
           <Show when={agent()} keyed>
@@ -366,6 +375,7 @@ function OneChat(
               <Show when={asked()} keyed>
                 {(id) => <QuestionCard store={store} id={id} />}
               </Show>
+              <LandingBar session={store.thread()?.session_id} />
               <DeviceStrip session={store.thread()?.session_id} />
               <Show when={afar()?.away} keyed>
                 {(why) => <OffBar why={why} kind={afar()?.kind ?? "desktop"} where={<Where />} />}
@@ -383,6 +393,7 @@ function OneChat(
         >
           {(place) => (
             <>
+              <LandingBar session={store.thread()?.session_id} />
               <DeviceStrip session={store.thread()?.session_id} />
               <MovedBar
                 device={place().device}

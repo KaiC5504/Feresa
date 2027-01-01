@@ -545,6 +545,7 @@ impl ThreadTask {
     /// Nothing the chat shows as going on outlived its agent; a turn that was under way carries
     /// on.
     async fn pick_up(&mut self, cut: Cut<'_>) {
+        self.show_given().await;
         let status = self.state.status;
         let was_left = std::mem::take(&mut self.left_in_background);
         let lost = if was_left {
@@ -2007,6 +2008,7 @@ impl ThreadTask {
                 ItemBody::IssueDraft { .. }
                     | ItemBody::SkillCard { .. }
                     | ItemBody::ProjectCard { .. }
+                    | ItemBody::AfterMergeCard { .. }
                     | ItemBody::Approval(_)
             )
         };
@@ -2041,6 +2043,7 @@ impl ThreadTask {
                 attachments,
                 queued: behind,
                 held_back: false,
+                given: false,
                 worked: None,
             },
         };

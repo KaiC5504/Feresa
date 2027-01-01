@@ -13,6 +13,7 @@ pub mod records;
 mod recover;
 mod send;
 mod undo;
+pub mod videos;
 pub mod wire;
 pub mod work;
 

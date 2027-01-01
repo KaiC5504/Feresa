@@ -2,6 +2,7 @@ import { type Component, createMemo } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { ItemBody } from "../../protocol/ItemBody";
 import type { ThreadStore } from "../threadStore";
+import { AfterMergeSuggested } from "./AfterMergeSuggested";
 import { Approval, PlanProposal } from "./Asks";
 import { AssistantText } from "./AssistantText";
 import { DeleteAsk } from "./DeleteAsk";
@@ -36,6 +37,7 @@ const views: Record<ItemBody["type"], Component<ItemProps>> = {
   issue_batch: IssueBatch,
   skill_card: SkillProposed,
   project_card: ProjectProposed,
+  after_merge_card: AfterMergeSuggested,
   safe_to_remove: SafeToRemove,
   delete_ask: DeleteAsk,
   other: Other,

@@ -5,6 +5,7 @@ import type { ImageInput } from "../protocol/ImageInput";
 import { carriesTyped, carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import { parseTabKey } from "../state/tabs";
+import { screenRatio } from "../ui/pixelRatio";
 import type { Pages } from "./pages";
 import type { BrowserShell } from "./shell";
 import { plain, shownAddress } from "./site";
@@ -134,7 +135,7 @@ export function createSending(
   const addressOf = (page: string) => cut(shownAddress((pages.of(page)?.url ?? "").split(/[?#]/, 1)[0]!), MOST_ADDRESS);
 
   function scaleOf(page: string, { width, height }: { width: number; height: number }) {
-    const density = tools.screenOf(page)?.density ?? devicePixelRatio;
+    const density = tools.screenOf(page)?.density ?? screenRatio();
     return Math.min(1, MOST_PIXELS / (Math.max(width, height) * density));
   }
 

@@ -154,10 +154,18 @@ private struct ProjectLine: View {
     let group: ProjectGroup
     let isOpen: Bool
     let isFirst: Bool
+    @Environment(Model.self) private var model
 
     var body: some View {
         HStack(spacing: 14) {
-            Icon(.folder, size: 20).frame(width: 34)
+            Group {
+                if group.id.isEmpty {
+                    Icon(.folder, size: 20)
+                } else {
+                    ProjectFace(project: group.name, icon: group.icon.flatMap { model.icons.here.contains($0) ? $0 : nil }, size: 26)
+                }
+            }
+            .frame(width: 34)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(group.name).type(17, .medium).lineLimit(1)
                 Text("\(group.sessions.count)").type(14).foregroundStyle(Color.text3).contentTransition(.numericText())
@@ -222,6 +230,7 @@ struct ProjectGroup: Identifiable {
     let id: String
     let name: String
     let sessions: [HomeSession]
+    var icon: String? { sessions.lazy.compactMap(\.icon).first }
 }
 
 extension Model {

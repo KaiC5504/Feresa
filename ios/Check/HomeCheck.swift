@@ -121,6 +121,41 @@ final class HomeCheck: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' working'")).firstMatch.exists)
     }
 
+    /// The real card and island, which only iOS draws, as pictures to look at.
+    @MainActor
+    func testTheCardIsOnTheLockScreenAndInTheIsland() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        @MainActor func shoot(_ name: String) throws {
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: name + ".png"))
+        }
+        for screen in ["cardworking", "card"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-Screen", screen]
+            app.launch()
+            XCTAssert(app.buttons["Home"].firstMatch.waitForExistence(timeout: 20), "Home did not show")
+            sleep(2)
+            XCUIDevice.shared.press(.home)
+            sleep(3)
+            try shoot("\(screen)-island")
+            system.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.033)).press(forDuration: 1.2)
+            sleep(2)
+            try shoot("\(screen)-open")
+            XCUIDevice.shared.press(.home)
+            sleep(2)
+            XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+            sleep(2)
+            XCUIDevice.shared.press(.home)
+            sleep(3)
+            try shoot("\(screen)-lock")
+            let words = screen == "card" ? "Allow once" : "Faster search"
+            let there = system.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+            XCTAssert(there.waitForExistence(timeout: 5), "\(screen): the lock screen has no card that says \(words)")
+            XCUIDevice.shared.press(.home)
+            sleep(2)
+        }
+    }
+
     @MainActor
     func testWhatWaitsComesUpOnce() throws {
         let app = XCUIApplication()
@@ -144,6 +179,39 @@ final class HomeCheck: XCTestCase {
         app.buttons["Devices"].firstMatch.tap()
         XCTAssertFalse(sheet.waitForExistence(timeout: 2), "it came back")
         XCTAssertEqual(app.buttons["Home"].firstMatch.value as? String, "2 waiting for you", "the count went")
+    }
+
+    @MainActor
+    func testALongCommandScrollsAboveItsButtons() throws {
+        for screen in ["held", "heldhome", "heldwaits"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-Screen", screen]
+            app.launch()
+            let command = app.scrollViews["command"].firstMatch
+            XCTAssert(command.waitForExistence(timeout: 20), "no command in \(screen)")
+            sleep(2)
+            let button = app.buttons["Allow"].firstMatch
+            XCTAssert(button.isHittable, "the buttons are out of sight in \(screen)")
+            XCTAssertLessThanOrEqual(command.frame.height, 241, "the command is too high in \(screen)")
+            let words = command.staticTexts.firstMatch
+            XCTAssertGreaterThan(words.frame.height, 500, "the command is cut in \(screen)")
+            let (wordsAt, buttonAt) = (words.frame.minY, button.frame.minY)
+            XCTAssertGreaterThanOrEqual(wordsAt, command.frame.minY, "the risky part is not in sight in \(screen)")
+            @MainActor func drag(from: Double, to: Double) {
+                command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: from)).press(
+                    forDuration: 0.02, thenDragTo: command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: to)))
+                sleep(1)
+            }
+            drag(from: 0.8, to: 0.2)
+            XCTAssertLessThan(words.frame.minY, wordsAt - 100, "the command did not scroll in \(screen)")
+            XCTAssertEqual(button.frame.minY, buttonAt, accuracy: 1, "the page scrolled along in \(screen)")
+            drag(from: 0.1, to: 0.9)
+            // At its top a further pull moves the chat, as any list in a list does.
+            if screen != "held" { drag(from: 0.1, to: 0.9) }
+            XCTAssertEqual(words.frame.minY, wordsAt, accuracy: 1, "the command did not go back to its top in \(screen)")
+            XCTAssert(button.isHittable, "going back to the top of the command put it off in \(screen)")
+            app.terminate()
+        }
     }
 
     @MainActor

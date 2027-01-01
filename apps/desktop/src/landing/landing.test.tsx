@@ -1,0 +1,133 @@
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { settle, stubLayout } from "../chat/testing";
+import { ConnectionContext } from "../client/connection";
+import { createFakeConnection } from "../client/fake";
+import { fixtures } from "../dev/fixtures";
+import { called, open } from "../devices/testing";
+import type { AfterMerge } from "../protocol/AfterMerge";
+import type { Landing } from "../protocol/Landing";
+import { AfterMergeCard } from "./AfterMergeCard";
+
+beforeAll(stubLayout);
+beforeEach(() => localStorage.clear());
+afterEach(cleanup);
+
+const landing = (over: Partial<Landing> = {}): Landing => ({ session_id: "toast", pull: 521, done: 18, total: 23, ...over });
+const bar = () => document.querySelector<HTMLElement>(".landing");
+
+describe("the bar of a pull request that merges by itself", () => {
+  it("shows in its own session's chat alone", async () => {
+    await open({ landings: [landing()] });
+    expect(bar()?.textContent).toContain("Merges #521 when checks pass");
+    cleanup();
+    await open({ landings: [landing({ session_id: "resume" })] });
+    expect(document.querySelector(".composer")).not.toBeNull();
+    expect(bar()).toBeNull();
+  });
+
+  it("counts the checks once GitHub lists them", async () => {
+    const { conn } = await open();
+    expect(bar()).toBeNull();
+    conn.emit("landing.changed", { session_id: "toast", now: landing({ done: 0, total: 0 }) });
+    await settle();
+    expect(bar()!.textContent).toContain("Waiting for the checks to start");
+    expect(bar()!.querySelector(".landing-track")).toBeNull();
+    conn.emit("landing.changed", { session_id: "toast", now: landing() });
+    await settle();
+    expect(bar()!.querySelector(".landing-count")!.textContent).toBe("18 of 23");
+    expect(bar()!.querySelector<HTMLElement>(".landing-track i")!.style.transform).toMatch(/^scaleX\(0\.7826/);
+  });
+
+  it("goes once it is merged", async () => {
+    const { conn } = await open({ landings: [landing()] });
+    conn.emit("landing.changed", { session_id: "toast" });
+    await settle();
+    expect(document.querySelector(".landing-fold")!.classList.contains("landing-gone")).toBe(true);
+    await waitFor(() => expect(bar()).toBeNull());
+  });
+
+  it("is called off with Cancel, and says when that failed", async () => {
+    const { conn } = await open({ landings: [landing()] });
+    const cancel = () => within(bar()!).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    const request = conn.request;
+    conn.request = (() => Promise.reject(new Error("The core is busy."))) as typeof conn.request;
+    fireEvent.click(cancel());
+    expect(cancel().disabled).toBe(true);
+    await settle();
+    expect(within(bar()!).getByRole("alert").textContent).toContain("The core is busy.");
+    expect(cancel().disabled).toBe(false);
+    conn.request = request;
+    fireEvent.click(cancel());
+    await settle();
+    expect(called(conn, "landing.cancel").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
+    await waitFor(() => expect(bar()).toBeNull());
+  });
+});
+
+describe("the card of a command after a merge", () => {
+  const suggestion: AfterMerge = {
+    id: "a-1",
+    revision: 1,
+    thread_id: "toast-claude",
+    project_id: "feresa",
+    project: "Feresa",
+    command: "pwsh tools/stage.ps1 -AfterCI",
+    why: "The script was renamed.",
+    before: "pwsh tools/update.ps1 -AfterCI",
+    state: "open",
+  };
+
+  async function show(over: Partial<AfterMerge> = {}) {
+    const conn = createFakeConnection({ ...fixtures, afterMerges: [{ ...suggestion, ...over }] });
+    const view = render(() => (
+      <ConnectionContext.Provider value={conn}>
+        <AfterMergeCard
+          suggestionId="a-1"
+          command={suggestion.command}
+          status="done"
+          keep={(_key, initial) => {
+            const [get, set] = createSignal(initial);
+            return [get, set];
+          }}
+        />
+      </ConnectionContext.Provider>
+    ));
+    await settle();
+    return { conn, view };
+  }
+  const settings = (conn: ReturnType<typeof createFakeConnection>) => conn.request("project.start_settings", { project_id: "feresa" });
+
+  it("says what would run and what runs until then, and is approved there", async () => {
+    const { conn, view } = await show();
+    const card = within(view.getByRole("group", { name: "Run this after a merge in Feresa?" }));
+    card.getByText("The script was renamed.");
+    expect(view.container.querySelector("pre")!.textContent).toBe(suggestion.command);
+    expect(view.container.querySelector(".after-merge-before")!.textContent).toBe(
+      "Until you approve, the command you approved before keeps running: pwsh tools/update.ps1 -AfterCI",
+    );
+    fireEvent.click(card.getByRole("button", { name: "Approve" }));
+    await settle();
+    expect(called(conn, "after_merge.decide").map((c) => c.params)).toEqual([{ id: "a-1", approve: true }]);
+    view.getByText("Runs after every merge");
+    expect((await settings(conn)).after_merge).toBe(suggestion.command);
+  });
+
+  it("is declined without changing anything", async () => {
+    const { conn, view } = await show({ before: undefined });
+    expect(view.container.querySelector(".after-merge-before")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Decline" }));
+    await settle();
+    view.getByText("Declined");
+    expect((await settings(conn)).after_merge).toBeUndefined();
+  });
+
+  it("closes when a newer one takes its place", async () => {
+    const { conn, view } = await show();
+    conn.emit("after_merge.changed", { ...suggestion, revision: 2, state: "replaced" });
+    await settle();
+    view.getByText("A newer card has the latest command");
+    expect(view.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+});

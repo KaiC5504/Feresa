@@ -39,6 +39,9 @@ pub enum ItemBody {
         /// Queued for a session that does not run here, and sent by itself once it does.
         #[serde(default, skip_serializing_if = "is_false")]
         held_back: bool,
+        /// Queued, but the agent has it already and reads it after its next step.
+        #[serde(default, skip_serializing_if = "is_false")]
+        given: bool,
         /// Missing until a turn has started on it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -147,6 +150,15 @@ pub enum ItemBody {
         #[ts(optional)]
         proposal_id: Option<String>,
         name: String,
+        status: StepStatus,
+    },
+    /// Claude's `propose_after_merge` call; the core keeps the suggestion under `suggestion_id`,
+    /// which is known once the call has answered.
+    AfterMergeCard {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        suggestion_id: Option<String>,
+        command: String,
         status: StepStatus,
     },
     /// Something an agent sent that had no item of its own, kept as it arrived. Stored chats

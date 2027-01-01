@@ -12,7 +12,7 @@
     mac.py sim --live [TEST]  types, taps, drags and swipes in a session's terminal and browser
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos;
                               favourite folders stay, and the list is searched and cleared
-    mac.py sim --video        a video from Photos is picked for a message
+    mac.py sim --video        a video from Photos is picked for a message, and one loses where it was filmed
     mac.py sim --pc-files CODE FOLDER
                               the debug app against a PC: a picture comes from it and goes back into its folder
     mac.py phone              the development app, installed on the iPhone
@@ -48,7 +48,7 @@ CHECK_FAILED = 9
 LOCKED = 75
 SCREENS = ["home", "calm", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
-           "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "videos",
+           "held", "heldhome", "heldwaits", "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "videos",
            "files", "send", "sendgone", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",
            "new", "issues", "pair", "joined", "share", "sharecopying", "shareunpaired"]
 
@@ -246,6 +246,7 @@ sleep 2
 kill -INT $film
 wait $film || true
 xcrun simctl addmedia "$udid" "$HERE/shots/picked.mov"
+check PlaceCheck "a video loses where it was filmed"
 check VideoCheck "a video was picked for a message"
 """
 

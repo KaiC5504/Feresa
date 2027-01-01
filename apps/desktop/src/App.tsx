@@ -1,5 +1,6 @@
 import { batch, createEffect, createMemo, createSignal, type JSX, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
 import "./App.css";
+import { AppearancePage } from "./appearance/AppearancePage";
 import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
 import { createLooks } from "./browser/looks";
@@ -104,6 +105,7 @@ import { createClaudeSimulators } from "./simulator/claude";
 import { createSimulators } from "./simulator/simulators";
 import { SimulatorTab } from "./simulator/SimulatorTab";
 import { createAppState, type DeleteOptions, holdSends, type Loading, messageOf, StartFailed, type TabRef } from "./state/app";
+import { type Appearance, createAppearance } from "./state/appearance";
 import { createDevices, underWay } from "./state/devices";
 import { createActivity, quiet } from "./state/idle";
 import { createNotifier } from "./state/notify";
@@ -134,8 +136,8 @@ function threadTabStatus(thread: Thread): TabStatus | undefined {
 
 const TAB_ICONS: Partial<Record<TabRef["kind"], IconName>> = { simulator: "phone", screen: "laptop", app: "gamepad", file: "file", agent: "agents", host: "server" };
 
-/** A page over the chats: the start page of a project, or the devices. */
-type Page = { startIn: string } | "devices";
+/** A page over the chats: the start page of a project, the devices, or the fonts and sizes. */
+type Page = { startIn: string } | "devices" | "appearance";
 
 const PANEL_KEY = "feresa.panel";
 const FILES_KEY = "feresa.panel.files";
@@ -172,7 +174,9 @@ export function App(props: {
   simulators?: SimulatorShell;
   screens?: ScreenShell;
   apps?: AppsShell;
+  appearance?: Appearance;
 }) {
+  const appearance = props.appearance ?? createAppearance();
   const local = useConnection();
   const hub = createHub(local, props.dial);
   const conn = hub.conn;
@@ -580,6 +584,12 @@ export function App(props: {
       setPage("devices");
     });
   const toggleDevices = () => (page() === "devices" ? leavePage() : showDevices());
+  const toggleAppearance = () =>
+    batch(() => {
+      if (page() === "appearance") return leavePage();
+      state.showPhone(false);
+      setPage("appearance");
+    });
   const addProject = async (path: string) => {
     await state.addProject(path);
     leavePage();
@@ -1211,8 +1221,8 @@ export function App(props: {
           settings={settings}
           commands={commands}
           pickFiles={() => pickUntracked(project, (folder) => conn.request("project.untracked", { project_id: project.id, folder }))}
-          onSave={async (skill, files) => {
-            await conn.request("project.set_start_settings", { project_id: project.id, skill, files });
+          onSave={async (skill, files, after_merge) => {
+            await conn.request("project.set_start_settings", { project_id: project.id, skill, files, after_merge });
             setSettingsSaved((times) => times + 1);
           }}
           onClose={onClose}
@@ -1295,6 +1305,14 @@ export function App(props: {
 
   const pageShown = () => state.github() !== undefined || state.phone();
 
+  /** Ctrl with plus, minus or 0, where no web page is in front to take it. */
+  function zoomed(key: Omit<PageKey, "page">): boolean {
+    const asked = pages.front() === undefined ? pageKey(key) : undefined;
+    if (asked !== "zoom_in" && asked !== "zoom_out" && asked !== "zoom_reset") return false;
+    appearance.zoom(asked === "zoom_in" ? "in" : asked === "zoom_out" ? "out" : "usual");
+    return true;
+  }
+
   // `code` names the key's place, so the shortcuts stay put on any keyboard layout.
   function shortcut(key: Omit<PageKey, "page">): boolean {
     if (asking() !== undefined || pickRequest() !== undefined || browsing?.question() !== undefined) return false;
@@ -1342,7 +1360,7 @@ export function App(props: {
     if (event.metaKey) return;
     const key = { code: event.code, ctrl: event.ctrlKey, shift: event.shiftKey, alt: event.altKey };
     // Held down, F5 meant for the page would reload Feresa's own.
-    const handled = event.repeat ? pages.front() !== undefined && pageKey(key) !== undefined : shortcut(key);
+    const handled = zoomed(key) || (event.repeat ? pages.front() !== undefined && pageKey(key) !== undefined : shortcut(key));
     if (handled) event.preventDefault();
   };
   listen(window, "keydown", onKeyDown);
@@ -1358,7 +1376,7 @@ export function App(props: {
             projects={state.listedProjects()}
             sessions={state.sessions()}
             selected={
-              page() !== "devices" && (!pageShown() || startProject() !== undefined)
+              page() !== "devices" && page() !== "appearance" && (!pageShown() || startProject() !== undefined)
                 ? state.selectedSession()?.id
                 : undefined
             }
@@ -1367,6 +1385,7 @@ export function App(props: {
             github={{ selected: state.github() !== undefined && page() === undefined, onOpen: showGithub }}
             chats={{ selected: startProject()?.chats === true, onOpen: () => void newLooseChat() }}
             devices={{ selected: page() === "devices" || state.phone(), onOpen: toggleDevices }}
+            appearance={{ selected: page() === "appearance", onOpen: toggleAppearance }}
             deviceKind={devices.kindOf}
             deviceOf={hub.deviceOf}
             afar={{
@@ -1504,9 +1523,12 @@ export function App(props: {
               </Show>
               <div class="app-float" />
               <Switch>
-                {/* Before the lists: it needs none of them. */}
+                {/* Before the lists: these need none of them. */}
                 <Match when={state.phone()}>
                   <PhonePage store={phoneStore} onBack={showDevices} />
+                </Match>
+                <Match when={page() === "appearance"}>
+                  <AppearancePage appearance={appearance} onLeave={leavePage} />
                 </Match>
                 <Match when={state.lists().state === "loading"}>
                   <LoadingState />

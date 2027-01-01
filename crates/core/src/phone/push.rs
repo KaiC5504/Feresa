@@ -412,6 +412,7 @@ impl Push {
                 sessions: Vec::new(),
                 more: 0,
                 device: None,
+                asks: None,
             },
         };
         let mut aps = card_body("end", &nothing, key, now_ms);
@@ -516,20 +517,18 @@ impl Push {
 }
 
 fn card_body(event: &str, card: &Card, key: &[u8; 32], now_ms: i64) -> Value {
+    let line = |session: &CardLine| CardLine {
+        title: visible(&session.title),
+        project: session.project.as_deref().map(visible),
+        ..session.clone()
+    };
     let text = CardText {
         title: visible(&card.text.title),
         detail: visible(&card.text.detail),
-        sessions: card
-            .text
-            .sessions
-            .iter()
-            .map(|session| CardLine {
-                title: visible(&session.title),
-                line: visible(&session.line),
-            })
-            .collect(),
+        sessions: card.text.sessions.iter().map(line).collect(),
         more: card.text.more,
         device: card.text.device.clone(),
+        asks: card.text.asks.as_ref().map(line),
     };
     json!({
         "event": event,
@@ -600,7 +599,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use feresa_phone_protocol::card::CardState;
-    use feresa_phone_protocol::{AskKind, Group};
+    use feresa_phone_protocol::{AskKind, Group, PlanProgress};
     use ring::signature::{ECDSA_P256_SHA256_FIXED, KeyPair, UnparsedPublicKey};
     use ureq::http::{HeaderMap, Response};
 
@@ -982,17 +981,32 @@ mod tests {
             let mut ask = permission(&"i".repeat(80), 1, &filler.repeat(5000));
             ask.session_title = filler.repeat(200);
             let mut home = vec![session(Group::NeedsYou, vec![ask.clone()])];
-            for _ in 0..5 {
+            for _ in 0..12 {
                 let mut working = session(Group::Working, vec![]);
                 working.title = filler.repeat(200);
-                working.line = Some(filler.repeat(200));
+                working.project = filler.repeat(200);
+                working.icon = Some("0123456789abcdef".into());
+                working.plan = Some(PlanProgress {
+                    done: 1000,
+                    steps: 1000,
+                });
                 home.push(working);
             }
-            let card = card::content(&home, None).unwrap();
+            let device = Some("A laptop with quite a long name of its own");
+            let card = card::content(&home, device).unwrap();
+            let working = card::content(&home[1..], device).unwrap();
             let alert = Alert::BannerAndSound;
             for push in [
                 Push::start("card-1800000000000", &card, alert, &sender(), &KEY, NOW_MS),
                 Push::update(&card, Some(alert), &KEY, NOW_MS),
+                Push::start(
+                    "card-1800000000000",
+                    &working,
+                    alert,
+                    &sender(),
+                    &KEY,
+                    NOW_MS,
+                ),
                 Push::note(&ask, alert, &sender(), &KEY),
             ] {
                 assert!(

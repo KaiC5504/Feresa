@@ -36,6 +36,10 @@ export class Browser {
       ...this.signIns.commands,
       ...this.fromChrome.commands,
       ...this.signIns.around(this.pages.commands),
+      window_zoom: ({ factor }: { factor: number }) => {
+        this.pages.zoomWindow(factor);
+        this.tools.drawAgain();
+      },
     };
     // Chromium writes these a few seconds late, and may not get those.
     shell.beforeExit(() => session.fromPartition(PARTITION).flushStorageData());

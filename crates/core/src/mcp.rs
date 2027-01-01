@@ -1,7 +1,8 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id> [--no-project]`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, two for the issues Feresa keeps itself, one that proposes issues
-//! to work on together, one that proposes a skill on a PC with a skill lock, one that proposes to make a
+//! to work on together, one that has the chat's pull request merged, one that proposes what runs after
+//! a merge, one that proposes a skill on a PC with a skill lock, one that proposes to make a
 //! chat without a project one, one that reads a
 //! paired iPhone's log, one that finishes the session, one that sets the steps of its work, one
 //! that opens a file for the owner, two for the programs the session started, one that moves it to
@@ -21,16 +22,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AgentCall, AppUse, BrowserUse, Device, DeviceList, DraftCreate, DraftCreateParams, DraftGet,
-    DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate, DraftUpdateParams, Empty,
-    FileAsk, FileAskParams, FolderAsk, GithubChangeIssue, GithubChangeIssueParams, GithubRead,
-    IssueDraft, LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, MAYBE_DONE, MCP_SERVER,
-    MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
+    AfterMergePropose, AgentCall, AppUse, BrowserUse, Device, DeviceList, DraftCreate,
+    DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate,
+    DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, GithubChangeIssue,
+    GithubChangeIssueParams, GithubRead, IssueDraft, LandingAsk, LandingAskParams,
+    LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, MAYBE_DONE, MCP_SERVER, MoveCheck,
+    MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
     ProgramStopParams, ProgramsList, ProgramsListParams, ProjectPropose, RunningKind, RunningThing,
     ScreenUse, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
     SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SkillPropose, ThreadGet,
-    ThreadGetParams, ThreadId, draft_result_text, drafted_text, project_result_text,
-    skill_result_text,
+    ThreadGetParams, ThreadId, after_merge_result_text, draft_result_text, drafted_text,
+    project_result_text, skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -177,6 +179,8 @@ impl Server {
             "propose_skill" => self.propose_skill(arguments),
             "propose_project" => self.propose_project(arguments),
             "finish_session" => self.finish(arguments),
+            "merge_when_passed" => self.merge_when_passed(arguments),
+            "propose_after_merge" => self.propose_after_merge(arguments),
             "ask_to_delete" => self.ask_to_delete(arguments),
             "move_session" => self.move_session(arguments),
             "open_file" => self.open_file(arguments),
@@ -365,6 +369,24 @@ impl Server {
         };
         let report = self.call_within::<SessionFinish>(params, FINISH_TIMEOUT)?;
         Ok(report.text())
+    }
+
+    fn merge_when_passed(&self, arguments: Value) -> Result<String, String> {
+        let args: MergeArgs = parse("merge_when_passed", arguments)?;
+        let params = LandingAskParams {
+            thread_id: self.thread_id.clone(),
+            subject: args.subject,
+            body: args.body,
+            cancel: args.cancel,
+        };
+        Ok(self.call::<LandingAsk>(params)?.text)
+    }
+
+    /// Changes nothing: the owner approves the command, on the card.
+    fn propose_after_merge(&self, arguments: Value) -> Result<String, String> {
+        let params = self.of_this_chat("propose_after_merge", arguments)?;
+        let made = self.call::<AfterMergePropose>(params)?;
+        Ok(after_merge_result_text(&made.id))
     }
 
     /// Installs nothing: the owner approves it, on the card.
@@ -644,6 +666,14 @@ enum IssueState {
 struct BatchArgs {
     issues: Vec<u64>,
     reason: String,
+}
+
+#[derive(Deserialize)]
+struct MergeArgs {
+    subject: String,
+    body: String,
+    #[serde(default)]
+    cancel: bool,
 }
 
 #[derive(Deserialize)]
@@ -1050,6 +1080,25 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
                 "scratch_repositories": text("Only when Feresa's answer asks for it, once you have checked that the repositories it tells of are leftovers of your own commands: the code it gave. It deletes them."),
             }),
             &["summary", "completed", "how_to_test"],
+        ),
+        tool(
+            "merge_when_passed",
+            "Hand this session's pull request to Feresa, which merges it with a merge commit once all of its checks have passed. Call it right after the push and the pull request, where the project's rules or the owner let you merge, instead of waiting for the checks and merging yourself; then end your turn. Feresa writes in this chat only if a check fails or the merge does not work. Call it again after another push. Work that is on the main branch already, such as a small change pushed straight there: call it too, and what the project runs after a merge runs. That command runs once for the newest of several merges.",
+            json!({
+                "subject": text("The merge commit's first line, by the project's own rules for it."),
+                "body": text("What the merge brings, in a line or two."),
+                "cancel": {"type": "boolean", "description": "true calls off a merge that still waits. The texts are then not used."},
+            }),
+            &["subject", "body"],
+        ),
+        tool(
+            "propose_after_merge",
+            "Suggest the command that Feresa runs after every merge in this project, such as a build of the newest version, or a new one when the one that runs now is out of date. It shows in the chat as a card with the command; the one the owner approved before keeps running until they approve this.",
+            json!({
+                "command": text("For Git Bash, run in the project's own folder, not in this session's worktree. It has to end by itself and fail with an exit code."),
+                "why": text("One line for the owner: what it does, and what is new about it."),
+            }),
+            &["command", "why"],
         ),
         tool(
             "ask_to_delete",

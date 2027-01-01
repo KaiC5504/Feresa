@@ -843,6 +843,12 @@ fn method_names_are_unique_and_match_the_table() {
         "simulator.use",
         "screen.use",
         "app.use",
+        "landing.ask",
+        "landing.list",
+        "landing.cancel",
+        "after_merge.propose",
+        "after_merge.get",
+        "after_merge.decide",
         "mac.closed",
         "phone.log",
         "phone.status",
@@ -891,6 +897,8 @@ fn event_names_are_unique_and_match_the_table() {
         "files.asked",
         "skill.changed",
         "project.proposal_changed",
+        "landing.changed",
+        "after_merge.changed",
         "devices.changed",
         "device.run_output",
         "device.tasks_changed",
@@ -1434,6 +1442,15 @@ fn item_project_card() {
         panic!("not a new project's card");
     };
     assert_eq!(proposal_id.as_deref(), Some("p-k3x9qa"));
+}
+
+#[test]
+fn item_after_merge_card() {
+    let item: Item = golden("item_after_merge_card.json");
+    let ItemBody::AfterMergeCard { suggestion_id, .. } = item.body else {
+        panic!("not the card of a command after a merge");
+    };
+    assert_eq!(suggestion_id.as_deref(), Some("a-k3x9qa"));
 }
 
 #[test]

@@ -60,6 +60,9 @@ pub enum RowBody {
         /// Not yet taken by the agent.
         #[serde(default)]
         queued: bool,
+        /// Queued, but the agent has it already and reads it after its next step.
+        #[serde(default)]
+        given: bool,
         /// Missing until a turn has started on it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worked: Option<Worked>,
