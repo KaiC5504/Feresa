@@ -332,7 +332,7 @@ const AREAS: &[Area] = &[
             about: "running heavy commands on another of the owner's devices",
             text: include_str!("guides/devices.md"),
         }),
-        refuses: &["This PC is full", "Whole test runs go to the owner's"],
+        refuses: &["This PC is full", "Whole test runs go to the"],
     },
     Area {
         name: "progress",

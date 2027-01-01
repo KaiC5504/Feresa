@@ -143,7 +143,7 @@ pub(super) fn whole_tests(line: &str, shell: Shell, learned: &[String]) -> Optio
 /// Whether it is `cargo test` or `cargo nextest run` without the name of a test, for more than one
 /// test file.
 fn all_of_cargos(words: &[Word]) -> bool {
-    const VALUED: [&str; 19] = [
+    const VALUED: [&str; 22] = [
         "-p",
         "--package",
         "--exclude",
@@ -163,6 +163,9 @@ fn all_of_cargos(words: &[Word]) -> bool {
         "--color",
         "--config",
         "-z",
+        "--test-threads",
+        "--retries",
+        "--cargo-profile",
     ];
     /// Of the test programs, behind `--`.
     const THEIRS: [&str; 4] = ["--test-threads", "--color", "--format", "-z"];

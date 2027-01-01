@@ -232,3 +232,14 @@ async fn copy(
     }
     timeout(STANDSTILL, to.flush()).await?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_from_an_older_feresa_is_read() {
+        let run: Run = serde_json::from_str(r#"{"project":"a"}"#).unwrap();
+        assert_eq!((run.project.as_str(), run.worktree.as_str()), ("a", ""));
+    }
+}

@@ -1,4 +1,5 @@
-//! The room other devices' commands take on this one's disk: little, and not for long.
+//! The room other devices' commands take on this one's disk: up to a limit, for a day, and only while
+//! the disk has enough of it.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -32,7 +33,7 @@ const COUNTING: Duration = Duration::from_secs(5 * 60);
 const BUSY_CPU: u8 = 50;
 const BUSY_RAM: u8 = 80;
 
-/// Where one project of another device is kept.
+/// One folder of another device's project.
 pub(super) struct Place {
     pub files: PathBuf,
     pub bundle: PathBuf,
@@ -209,7 +210,7 @@ fn kept(core: &Core) -> Vec<(SystemTime, String)> {
     kept
 }
 
-/// Only for a caller that holds the project's lock.
+/// Only for a caller that holds the folder's lock.
 async fn remove(core: &Core, key: &str) {
     let place = Place::of(core, key);
     // Without it the project counts as unused for ever, so `keep_small` soon tries again what
@@ -354,7 +355,8 @@ pub(super) async fn tidy(core: &Core, key: &str, clear: bool) {
 }
 
 /// Deletes what no command has used for a while, also what an earlier core left, and what could
-/// not be deleted before.
+/// not be deleted before. With too little free for the next command the rest goes too, or `spare`
+/// would say no for as long as it stays.
 pub(crate) async fn keep_small(core: Arc<Core>) {
     let limits = &core.config.run_limits;
     let mut every = tokio::time::interval(limits.look_every);
@@ -368,10 +370,10 @@ pub(crate) async fn keep_small(core: Arc<Core>) {
         }
         for (used, key) in kept(&core) {
             // A clock set back must not keep them for ever.
-            if used
+            let old = used
                 .elapsed()
-                .map_or(true, |since| since >= limits.kept_for)
-            {
+                .map_or(true, |since| since >= limits.kept_for);
+            if old || free(&core) < limits.free_to_start {
                 remove_idle(&core, &key).await;
             }
         }

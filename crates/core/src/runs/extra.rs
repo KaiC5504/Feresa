@@ -29,9 +29,9 @@ const LEARNED: usize = 100;
 /// threads it kept busy on average, which a server that runs for hours does not.
 const HEAVY: u64 = 2 * 60 * 10_000_000;
 const HEAVY_THREADS: u64 = 2;
-/// A whole test run this short gains nothing elsewhere: with getting it there and back, here in
-/// ticks of 100 ns, and there, where it went at most this long in all.
-const SHORT: u64 = 45 * 10_000_000;
+/// A whole test run that took this long here, in ticks of 100 ns, gains from going elsewhere.
+const LONG: u64 = 45 * 10_000_000;
+/// One that took less there, with getting it there and back, is better off here.
 const SHORT_THERE: Duration = Duration::from_secs(25);
 
 /// A device and the project whose command it would run.
@@ -146,16 +146,18 @@ fn told(data_dir: &Path, full: Option<&str>, device: &str) -> Option<String> {
     let run = spelled(data_dir, &quoted(device))?;
     let why = match full {
         Some(full) => format!(
-            "This PC is full ({full}) and the owner's {device} has room, so run it there, in Bash:"
+            "Feresa held this command; nothing is wrong with it. This PC is full ({full}) and the \
+             owner's {device} has room, so run it there, in Bash:"
         ),
         None => format!(
-            "Whole test runs go to the owner's {device} first, which is faster at them and has \
-             room. Run the tests there and the rest of the line here, in Bash:"
+            "Feresa held this command; nothing is wrong with it. Whole test runs go to the \
+             owner's {device} first, which is faster at them and has room. Run the tests there, \
+             with what they need from the rest of the line, in Bash:"
         ),
     };
     Some(format!(
-        "Feresa held this command; nothing is wrong with it. {why} `{run} '<command>'`. Describe it \
-         and put it in the background as you would here. It runs on the files of the folder you start \
+        "{why} `{run} '<command>'`. Describe it and put it in the background as you would here. It \
+         runs on the files of the folder you start \
          it in, as they are now: change to another folder before it, as in `cd <folder> && {run} \
          '<command>'`, and have no full paths in the quotes. What git ignores, such as \
          node_modules, is not there: install that in the same command. Only the output and the exit code come back. If it \
@@ -206,20 +208,21 @@ fn was_heavy(ran: &Ran) -> bool {
     ran.cpu >= HEAVY && ran.cpu >= ran.took.saturating_mul(HEAVY_THREADS)
 }
 
-/// Notes how long a whole test run took on another device, once it passed there.
-pub(super) fn passed_there(core: &Core, project: &ProjectId, command: &str, took: Duration) {
-    // A script is only timed here: whether it is heavy is not asked for a command that ran there.
-    if let Some(tests) = whole_tests(command, Shell::Bash, &[]) {
+/// Notes how long a whole test run took on another device, once its tests passed there.
+pub(super) async fn passed_there(core: &Core, project: &ProjectId, command: &str, took: Duration) {
+    let learned = learned(core, project).await;
+    if let Some(tests) = whole_tests(command, Shell::Bash, &learned) {
         core.runs.timed(project, tests, took < SHORT_THERE);
     }
 }
 
-/// Remembers a command that kept this PC busy, and how long a whole test run took.
+/// Remembers a command that kept this PC busy, and that a whole test run took long here. One that was
+/// over soon may only not have compiled.
 pub(crate) async fn learn(core: Arc<Core>, project: ProjectId, ran: Ran) {
-    if ran.command.contains("test") {
+    if ran.took >= LONG && ran.command.contains("test") {
         let learned = learned(&core, &project).await;
         if let Some(tests) = whole_tests(&ran.command, ran.shell, &learned) {
-            core.runs.timed(&project, tests, ran.took < SHORT);
+            core.runs.timed(&project, tests, false);
         }
     }
     if !was_heavy(&ran) {
@@ -329,15 +332,17 @@ mod tests {
             };
             learn(running.core.clone(), app.clone(), ran).await;
         };
-        assert!(!short());
-        here(SHORT - 1).await;
-        assert!(short());
-        here(SHORT).await;
-        assert!(!short());
         let there = |took| passed_there(&running.core, &app, "cargo test -p small", took);
-        there(Duration::from_secs(5));
+        here(LONG - 1).await;
+        assert!(!short(), "it may not have compiled");
+        there(Duration::from_secs(5)).await;
         assert!(short());
-        there(SHORT_THERE);
+        here(LONG - 1).await;
+        assert!(short());
+        here(LONG).await;
+        assert!(!short());
+        there(Duration::from_secs(5)).await;
+        there(SHORT_THERE).await;
         assert!(!short());
         running.stop(crate::Stop::Quit).await;
     }
