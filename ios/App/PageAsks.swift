@@ -1,3 +1,4 @@
+import AVFoundation
 import FeresaLink
 import PhotosUI
 import SwiftUI
@@ -24,17 +25,26 @@ private struct PageAsks: ViewModifier {
     @State private var answered: String?
     @State private var sheet: PageAsk?
     @State private var box: PageAsk?
+    /// What putting the sheet away comes to, where that is not No.
+    @State private var left: PageReply?
 
     private var open: PageAsk? { covered ? nil : ask.flatMap { $0.id == answered ? nil : $0 } }
 
     func body(content: Content) -> some View {
         content
             // iOS sets it only when the owner puts the sheet away.
-            .sheet(item: Binding { sheet } set: { if $0 == nil, let sheet { answer(sheet, .no) } }) { ask in
+            .sheet(item: Binding { sheet } set: { if $0 == nil, let sheet { answer(sheet, left ?? .no) } }) { ask in
                 switch ask.what {
-                case .list(let title, let options): ListAsk(title: title, options: options) { answer(ask, .pick(at: $0)) }
-                case .files(let several, let accepts):
-                    FilesAsk(thread: thread, several: several, accepts: accepts) { answer(ask, .files(files: $0)) }
+                case .list(let title, let options, let several):
+                    ListAsk(title: title, options: options, several: several) { answer(ask, $0) }
+                case .files(let several, let accepts, let folder):
+                    FilesAsk(thread: thread, several: several, accepts: accepts, folder: folder) { answer(ask, .files(files: $0)) }
+                case .moment(let title, let of, let value, let min, let max, let step, let from, let required):
+                    MomentAsk(title: title, field: Moment(of: of, min: min, max: max, step: step, from: from), value: value, required: required) {
+                        answer(ask, .text(text: $0))
+                    }
+                case .color(let title, let value):
+                    ColorAsk(title: title, value: value) { left = $0.map { .text(text: $0) } } close: { answer(ask, left ?? .no) }
                 default: EmptyView()
                 }
             }
@@ -49,7 +59,9 @@ private struct PageAsks: ViewModifier {
                 if open == nil, shown != nil, !covered, shown != answered {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
-                sheet = open.flatMap { $0.isSheet ? $0 : nil }
+                let next = open.flatMap { $0.isSheet ? $0 : nil }
+                if next?.id != sheet?.id { left = nil }
+                sheet = next
                 // It would slide in from below; the box comes in by itself.
                 var at = Transaction()
                 at.disablesAnimations = true
@@ -66,7 +78,7 @@ private struct PageAsks: ViewModifier {
 
     private func answer(_ ask: PageAsk, _ given: PageReply) {
         answered = ask.id
-        sheet = nil
+        (sheet, left) = (nil, nil)
         Task {
             // It comes up again, unless another has come meanwhile.
             if await !reply(ask, given), answered == ask.id { answered = nil }
@@ -77,7 +89,7 @@ private struct PageAsks: ViewModifier {
 private extension PageAsk {
     var isSheet: Bool {
         switch what {
-        case .list, .files: true
+        case .list, .files, .moment, .color: true
         case .words, .signIn, .unknown: false
         }
     }
@@ -226,13 +238,20 @@ private struct QuestionBox: View {
     }
 }
 
-/// A drop-down list. One tap picks.
+/// A drop-down list, where one tap picks, or a list to tick several in.
 private struct ListAsk: View {
     let title: String
     let options: [PageOption]
-    let pick: (UInt32) -> Void
+    let several: Bool
+    let give: (PageReply) -> Void
+    @State private var ticked: Set<Int>
     @State private var query = ""
     @State private var height: CGFloat = 0
+
+    init(title: String, options: [PageOption], several: Bool, give: @escaping (PageReply) -> Void) {
+        (self.title, self.options, self.several, self.give) = (title, options, several, give)
+        _ticked = State(initialValue: Set(options.indices.filter { options[$0].chosen }))
+    }
 
     private static let long = 12
     private var isLong: Bool { options.count > Self.long }
@@ -242,7 +261,7 @@ private struct ListAsk: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title.isEmpty ? "Choose one" : title).type(20, .semibold).tracking(-0.3)
+            Text(title.isEmpty ? several ? "Choose some" : "Choose one" : title).type(20, .semibold).tracking(-0.3)
                 .lineLimit(2)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.init(top: 28, leading: 20, bottom: 10, trailing: 20))
@@ -268,11 +287,21 @@ private struct ListAsk: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollDismissesKeyboard(.immediately)
-                .onAppear { if isLong, let chosen = options.firstIndex(where: \.chosen) { scroll.scrollTo(chosen, anchor: .center) } }
+                .onAppear { if isLong, query.isEmpty, let chosen = options.firstIndex(where: \.chosen) { scroll.scrollTo(chosen, anchor: .center) } }
+                // Scrolled down, it could stay below the few that a search leaves and show nothing.
+                .id(query)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if several {
+                Button("Done") { give(.picks(at: ticked.sorted().map(UInt32.init))) }
+                    .buttonStyle(WideButton(white: true))
+                    .padding(.init(top: 8, leading: 20, bottom: 12, trailing: 20))
+                    .background(Color.sheet)
             }
         }
         .foregroundStyle(Color.text1)
-        .presentationDetents(isLong || height == 0 ? [.medium, .large] : [.height(min(height + 72, 560)), .large])
+        .presentationDetents(isLong || height == 0 ? [.medium, .large] : [.height(min(height + (several ? 144 : 72), 560)), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Color.sheet)
     }
@@ -290,11 +319,14 @@ private struct ListAsk: View {
 
     private func row(_ at: Int) -> some View {
         let option = options[at]
-        return Button { pick(UInt32(at)) } label: {
+        let on = ticked.contains(at)
+        return Button {
+            if several { ticked.formSymmetricDifference([at]) } else { give(.pick(at: UInt32(at))) }
+        } label: {
             HStack(spacing: 12) {
                 Text(option.text.isEmpty ? "None" : option.text).type(17).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                if option.chosen { Icon(.check, size: 20) }
+                if several || on { Icon(.check, size: 20).opacity(on ? 1 : 0) }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
@@ -303,38 +335,43 @@ private struct ListAsk: View {
         .buttonStyle(SurfaceButton())
         .disabled(option.disabled)
         .opacity(option.disabled ? 0.4 : 1)
-        .accessibilityAddTraits(option.chosen ? .isSelected : [])
+        .accessibilityAddTraits(on ? .isSelected : [])
         .id(at)
     }
 }
 
-/// The phone's photos and files for a page that wants some.
+/// The phone's photos and files, or a whole folder, for a page that wants some.
 private struct FilesAsk: View {
     let thread: String
     let several: Bool
     let accepts: PageAccepts
+    let folder: Bool
     let give: ([String]) -> Void
     @Environment(Model.self) private var model
+    @Environment(\.openURL) private var openURL
     @State private var pickingPhotos = false
     @State private var pickingFiles = false
+    @State private var shooting = false
+    /// iOS keeps the camera from Feresa.
+    @State private var isCameraOff = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var sending: (done: Int, of: Int)?
     @State private var trouble: String?
     @State private var work: Task<Void, Never>?
 
-    init(thread: String, several: Bool, accepts: [String], give: @escaping ([String]) -> Void) {
-        (self.thread, self.several, self.accepts, self.give) = (thread, several, PageAccepts(accepts), give)
+    init(thread: String, several: Bool, accepts: [String], folder: Bool, give: @escaping ([String]) -> Void) {
+        (self.thread, self.several, self.accepts, self.folder, self.give) = (thread, several, PageAccepts(accepts), folder, give)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(several ? "Choose files" : "Choose a file").type(20, .semibold).tracking(-0.3)
+            Text(folder ? "Choose a folder" : several ? "Choose files" : "Choose a file").type(20, .semibold).tracking(-0.3)
                 .accessibilityAddTraits(.isHeader)
             Group {
                 if let trouble {
                     Text(trouble).foregroundStyle(Color.failed)
                 } else {
-                    Text("The page gets a copy of what you pick.").foregroundStyle(Color.text2)
+                    Text(folder ? "The page gets a copy of all that is in it." : "The page gets a copy of what you pick.").foregroundStyle(Color.text2)
                 }
             }
             .type(16)
@@ -346,13 +383,27 @@ private struct FilesAsk: View {
                     Text(sending.of == 1 ? "Sending it to the page…" : "Sending \(sending.done + 1) of \(sending.of) to the page…").type(17, .medium)
                 }
                 .frame(maxWidth: .infinity, minHeight: 114)
+            } else if folder {
+                Button("Files") { pickingFiles = true }.buttonStyle(WideButton(white: true))
+                    .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.folder]) {
+                        if case .success(let url) = $0 { send(folder: url) }
+                    }
             } else {
                 VStack(spacing: 10) {
                     if let photos = accepts.photos {
-                        Button("Photos") { pickingPhotos = true }.buttonStyle(WideButton(white: true))
-                            .photosPicker(
-                                isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: several ? 100 : 1,
-                                matching: photos, preferredItemEncoding: .compatible)
+                        HStack(spacing: 10) {
+                            Button("Photos") { pickingPhotos = true }.buttonStyle(WideButton(white: true))
+                                .photosPicker(
+                                    isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: several ? 100 : 1,
+                                    matching: photos, preferredItemEncoding: .compatible)
+                            if hasCamera { Button("Camera") { shoot() }.buttonStyle(WideButton(white: true)) }
+                        }
+                    }
+                    if isCameraOff {
+                        Button("Allow the camera in Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }
+                        .buttonStyle(WideButton())
                     }
                     Button("Files") { pickingFiles = true }.buttonStyle(WideButton(white: accepts.photos == nil))
                         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: accepts.types, allowsMultipleSelection: several) {
@@ -364,7 +415,7 @@ private struct FilesAsk: View {
         .foregroundStyle(Color.text1)
         .padding(.init(top: 28, leading: 20, bottom: 12, trailing: 20))
         .frame(maxHeight: .infinity, alignment: .top)
-        .presentationDetents([.height(270), .large])
+        .presentationDetents([.height(height), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Color.sheet)
         .onChange(of: picked) { _, items in
@@ -372,24 +423,82 @@ private struct FilesAsk: View {
             picked = []
             send(items) { try await Files.taken($0) }
         }
+        .fullScreenCover(isPresented: $shooting) {
+            CameraPage { photo in
+                shooting = false
+                if let photo { send([photo]) { try await Files.taken($0) } }
+            }
+            .ignoresSafeArea()
+        }
         .onDisappear { work?.cancel() }
+    }
+
+    @ScaledMetric(relativeTo: .body) private var scale = 1.0
+    private var height: CGFloat {
+        (folder && sending == nil ? 208 : isCameraOff ? 332 : 270) + 60 * (min(scale, 2) - 1)
+    }
+
+    private var hasCamera: Bool {
+        #if DEBUG
+        if model.demo != nil { return accepts.images }
+        #endif
+        return accepts.images && CameraPage.isThere
+    }
+
+    private func shoot() {
+        #if DEBUG
+        if model.demo != nil { return send([DemoLive.photo]) { try await Files.taken($0) } }
+        #endif
+        Task {
+            if await AVCaptureDevice.requestAccess(for: .video) {
+                shooting = true
+            } else {
+                (trouble, isCameraOff) = ("iOS keeps the camera from Feresa.", true)
+            }
+        }
     }
 
     private func send<Source: Sendable>(_ sources: [Source], _ take: @escaping (Source) async throws -> Shares.Item) {
         guard !sources.isEmpty else { return }
-        (sending, trouble) = ((0, sources.count), nil)
+        works(on: sources.count) {
+            var given: [String] = []
+            for source in sources {
+                let id = try await model.givePageFile(take(source), in: thread)
+                try Task.checkCancellation()
+                given.append(id)
+                sending = (min(given.count, sources.count - 1), sources.count)
+            }
+            give(given)
+        }
+    }
+
+    /// One after another, so that there is never a second copy of the whole folder on the phone.
+    private func send(folder: URL) {
+        works(on: 1) {
+            let lent = folder.startAccessingSecurityScopedResource()
+            defer { if lent { folder.stopAccessingSecurityScopedResource() } }
+            let entries = try await GivenFolder.read(folder).entries
+            if entries.isEmpty {
+                (sending, trouble) = (nil, "“\(folder.lastPathComponent)” has no files in it.")
+                return
+            }
+            let id = UUID().uuidString.lowercased()
+            for (at, entry) in entries.enumerated() {
+                sending = (at, entries.count)
+                _ = try await model.givePageFile(Files.taken(entry.file), in: thread, folder: id, folders: entry.folders)
+                try Task.checkCancellation()
+            }
+            give([id])
+        }
+    }
+
+    private func works(on count: Int, _ job: @escaping () async throws -> Void) {
+        (sending, trouble) = ((0, count), nil)
         work = Task {
             let time = MoreTime()
             defer { time.end() }
             do {
-                var given: [String] = []
-                for source in sources {
-                    let id = try await model.givePageFile(take(source), in: thread)
-                    try Task.checkCancellation()
-                    given.append(id)
-                    sending = (min(given.count, sources.count - 1), sources.count)
-                }
-                give(given)
+                try await job()
             } catch {
                 guard !Task.isCancelled else { return }
                 (sending, trouble) = (nil, error.localizedDescription)
@@ -403,6 +512,7 @@ struct PageAccepts {
     let types: [UTType]
     /// Nil when it takes neither photos nor videos.
     let photos: PHPickerFilter?
+    let images: Bool
 
     init(_ accepts: [String]) {
         let known = accepts.map { one -> UTType? in
@@ -419,7 +529,7 @@ struct PageAccepts {
         let types = known.isEmpty || known.contains { $0 == nil || $0?.isDynamic == true } ? [.item] : known.compactMap(\.self)
         let images = types.contains { $0 == .item || $0.conforms(to: .image) }
         let videos = types.contains { $0 == .item || $0.conforms(to: .movie) }
-        self.types = types
+        (self.types, self.images) = (types, images)
         photos = images && videos ? .any(of: [.images, .videos]) : images ? .images : videos ? .videos : nil
     }
 }
