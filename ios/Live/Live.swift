@@ -79,14 +79,6 @@ struct Shown {
         guard let asks else { return title }
         return [asks.title, asks.project, "needs you"].compactMap(\.self).joined(separator: ", ")
     }
-
-    /// Nothing is allowed unseen: only a permission whose whole text is on the card.
-    var canAnswer: Bool { state.kind == .permission && !state.cut && words != nil }
-    /// A permission comes in the lines it is drawn in, broken by `card.rs`; iOS breaks anything else.
-    var fitsOneLine: Bool {
-        guard let detail = words?.detail, !detail.contains("\n") else { return false }
-        return state.kind == .permission || detail.utf8.count <= 38
-    }
 }
 
 /// One side of the small island: a session at work in its ring, else how the agents stand.
@@ -188,10 +180,10 @@ private struct LockCard: View {
     let shown: Shown
 
     var body: some View {
-        VStack(alignment: .leading, spacing: shown.fitsOneLine ? 12 : 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if shown.waits {
-                question
-                Actions(shown: shown, answerable: shown.canAnswer)
+                CardTitle(shown: shown)
+                Ask(shown: shown)
             } else if shown.rings.isEmpty {
                 CardTitle(shown: shown)
             } else {
@@ -206,58 +198,15 @@ private struct LockCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .widgetURL(shown.link)
     }
-
-    /// iOS cuts a card at 160 points: only what fits one line leaves room for a large icon beside it. A command has to fit
-    /// there at its full size, as Allow is shown only for one that is wholly in view.
-    @ViewBuilder private var question: some View {
-        let detail = shown.words?.detail ?? ""
-        if shown.fitsOneLine, let asks = shown.asks, let project = asks.project {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    ProjectFace(project: project, icon: asks.icon, size: 46, isRound: true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        title {
-                            Text(shown.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.text1).lineLimit(1)
-                                .accessibilityLabel(shown.spoken)
-                        }
-                        .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
-                        Detail(text: detail, lines: 1, shown: shown)
-                    }
-                }
-                stacked(detail)
-            }
-        } else {
-            stacked(detail)
-        }
-    }
-
-    private func stacked(_ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            title { CardTitle(shown: shown) }
-            if !detail.isEmpty { Detail(text: detail, lines: 3, shown: shown) }
-        }
-    }
-
-    private func title(@ViewBuilder _ text: () -> some View) -> some View {
-        HStack(spacing: 10) {
-            text().frame(maxWidth: .infinity, alignment: .leading)
-            if let device = shown.words?.device {
-                Text(device).font(.system(size: 14)).foregroundStyle(Color.text3).lineLimit(1)
-                    .frame(maxWidth: 120, alignment: .trailing)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-        }
-    }
 }
 
 private struct IslandBody: View {
     let shown: Shown
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if shown.waits {
-                if let detail = shown.words?.detail, !detail.isEmpty { Detail(text: detail, lines: 1, shown: shown) }
-                Actions(shown: shown, answerable: shown.canAnswer && shown.fitsOneLine)
+                Ask(shown: shown)
             } else if !shown.rings.isEmpty {
                 Rings(sessions: shown.rings, size: 42)
             }
@@ -266,51 +215,23 @@ private struct IslandBody: View {
     }
 }
 
-private struct Detail: View {
-    let text: String
-    let lines: Int
+/// What it wants, in a few words, and the way to it.
+private struct Ask: View {
     let shown: Shown
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 13.5, design: shown.state.kind == .permission ? .monospaced : .default))
-            .foregroundStyle(Color(hex: 0xdddddd))
-            .lineLimit(lines)
-            .minimumScaleFactor(0.85)
-    }
-}
-
-private struct Actions: View {
-    let shown: Shown
-    let answerable: Bool
-
-    var body: some View {
-        if let answer = shown.state.answer {
-            Text(answer.words(on: shown.words?.device))
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(answer == .unsent ? Color.failed : .text2)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-        } else if answerable {
-            HStack(spacing: 10) {
-                Button(intent: DenyIntent(thread: shown.state.thread, item: shown.state.item, device: shown.device)) {
-                    label("Deny", .raised)
-                }
-                Button(intent: AllowIntent(thread: shown.state.thread, item: shown.state.item, device: shown.device)) {
-                    label("Allow once", .text1, text: Color(hex: 0x111111))
-                }
-            }
-            .buttonStyle(.plain)
-        } else if let link = shown.link {
-            Link(destination: link) { label("Open", Color(hex: 0x3d3d3d)) }
+        if let wants = shown.words?.detail, !wants.isEmpty {
+            Text(wants).font(.system(size: 15)).foregroundStyle(Color(hex: 0xdddddd)).lineLimit(1).minimumScaleFactor(0.85)
         }
-    }
-
-    private func label(_ words: String, _ fill: Color, text: Color = .text1) -> some View {
-        Text(words)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(text)
-            .frame(maxWidth: .infinity, minHeight: 36)
-            .background(fill, in: .capsule)
-            .overlay(Capsule().strokeBorder(Color.hair2))
+        if let link = shown.link {
+            Link(destination: link) {
+                Text("Open")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.text1)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .background(Color(hex: 0x3d3d3d), in: .capsule)
+                    .overlay(Capsule().strokeBorder(Color.hair2))
+            }
+        }
     }
 }

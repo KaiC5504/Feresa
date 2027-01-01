@@ -148,9 +148,14 @@ final class HomeCheck: XCTestCase {
             XCUIDevice.shared.press(.home)
             sleep(3)
             try shoot("\(screen)-lock")
-            let words = screen == "card" ? "Allow once" : "Faster search"
+            let words = screen == "card" ? "Wants to run a command" : "Faster search"
             let there = system.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
             XCTAssert(there.waitForExistence(timeout: 5), "\(screen): the lock screen has no card that says \(words)")
+            for hidden in ["cargo test", "Allow once"] {
+                XCTAssertFalse(
+                    system.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", hidden)).firstMatch.exists,
+                    "\(screen): the lock screen says \(hidden)")
+            }
             XCUIDevice.shared.press(.home)
             sleep(2)
         }

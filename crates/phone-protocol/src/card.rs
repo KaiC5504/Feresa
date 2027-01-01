@@ -7,10 +7,6 @@ use crate::{Ask, AskKind, Group, HomeSession, PlanProgress};
 
 /// The `ActivityAttributes` type's name in the app.
 pub const ATTRIBUTES: &str = "FeresaCard";
-/// What the lock screen shows of an ask in full, on the narrowest iPhone: past this it is cut, and
-/// cannot be allowed from the card.
-const DETAIL_COLUMNS: usize = 38;
-const DETAIL_LINES: usize = 3;
 const TITLE_CHARS: usize = 60;
 /// What fits under a ring, and a little more for the wider iPhones.
 const RING_CHARS: usize = 24;
@@ -21,14 +17,11 @@ const WORKING_SHOWN: usize = 7;
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Card {
     pub kind: CardKind,
-    /// The chat a tap opens, and the item its buttons answer; the item is empty when nothing
-    /// waits.
+    /// The chat a tap opens, and the item that waits there; empty when nothing waits.
     pub thread_id: String,
     pub item_id: String,
     pub waiting: u32,
     pub working: u32,
-    /// The text leaves out part of what is asked.
-    pub cut: bool,
     pub text: CardText,
 }
 
@@ -36,8 +29,7 @@ pub struct Card {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum CardKind {
-    Permission,
-    /// A question, a plan, or anything else the card can only open.
+    /// Something waits for the owner, which the card opens.
     Open,
     Working,
 }
@@ -51,7 +43,7 @@ pub struct CardText {
     pub sessions: Vec<CardLine>,
     /// Working sessions left out of `sessions`.
     pub more: u32,
-    /// The device it speaks for, when the phone has more than one.
+    /// The device it speaks for, when the phone has more than one. Only beside what works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     /// The session that waits.
@@ -96,7 +88,6 @@ pub struct CardState {
     pub item: String,
     pub waiting: u32,
     pub working: u32,
-    pub cut: bool,
     /// A `CardText` as JSON, scrambled.
     pub sealed: String,
 }
@@ -109,7 +100,6 @@ impl Card {
             item: self.item_id.clone(),
             waiting: self.waiting,
             working: self.working,
-            cut: self.cut,
             sealed,
         }
     }
@@ -143,9 +133,10 @@ pub fn content(home: &[HomeSession], device: Option<&str>) -> Option<Card> {
     let more = counts.1 - sessions.len() as u32;
     let (kind, thread_id, item_id, title, detail) = match (asks.first(), working.first()) {
         (Some(ask), _) => {
-            let (kind, detail) = asked(ask, device);
-            let title = format!("{} needs you", cut(&ask.session_title, TITLE_CHARS, 1).0);
-            (kind, &ask.thread_id, ask.item_id.clone(), title, detail)
+            let title = cut(&ask.session_title, TITLE_CHARS, 1).0;
+            let item_id = ask.item_id.clone();
+            let detail = wants(ask, device);
+            (CardKind::Open, &ask.thread_id, item_id, title, detail)
         }
         (None, Some(first)) => {
             let title = match counts.1 {
@@ -163,143 +154,33 @@ pub fn content(home: &[HomeSession], device: Option<&str>) -> Option<Card> {
         }
         (None, None) => return None,
     };
-    let (lines, left_out) = shown(&detail);
-    let (detail, cut) = match kind {
-        CardKind::Permission => (lines, left_out),
-        // Only opened from the card, so iOS may break and cut it.
-        CardKind::Open | CardKind::Working => {
-            cut(&detail, DETAIL_COLUMNS * DETAIL_LINES, DETAIL_LINES)
-        }
-    };
     Some(Card {
         kind,
         thread_id: thread_id.clone(),
         item_id,
         waiting: counts.0,
         working: counts.1,
-        cut,
         text: CardText {
             title,
             detail,
             sessions,
             more,
-            device: device.map(str::to_owned),
+            device: device.filter(|_| asks.is_empty()).map(str::to_owned),
             asks: asking.map(|session| CardLine::of(session, TITLE_CHARS)),
         },
     })
 }
 
-/// How the card treats an ask, and what it says in full.
-pub fn asked(ask: &Ask, device: Option<&str>) -> (CardKind, String) {
-    match &ask.kind {
-        AskKind::Permission {
-            title,
-            detail,
-            command,
-            ..
-        } => {
-            let text = match detail {
-                Some(detail) if *command => detail.clone(),
-                Some(detail) => titled(title, detail),
-                None => title.clone(),
-            };
-            (CardKind::Permission, text)
-        }
-        AskKind::Question { prompts, .. } => (
-            CardKind::Open,
-            prompts
-                .first()
-                .map(|prompt| prompt.question.clone())
-                .unwrap_or_default(),
-        ),
-        AskKind::Plan { .. } => (CardKind::Open, "Plan ready for review".to_owned()),
-        AskKind::Unknown => (
-            CardKind::Open,
-            format!("Open Feresa on {} to answer", called(device)),
-        ),
-    }
-}
-
-/// "Edit main.rs" over "src/main.rs" is one line, "Edit src/main.rs"; anything else is two.
-fn titled(title: &str, detail: &str) -> String {
-    let name = detail.rsplit(['\\', '/']).next().unwrap_or(detail);
-    match title.split_once(' ') {
-        Some((verb @ ("Read" | "Edit" | "Write"), file)) if file == name => {
-            format!("{verb} {detail}")
-        }
-        _ => format!("{title}\n{detail}"),
-    }
-}
-
-/// What is asked in the lines the lock screen draws, and whether anything is left out or may not
-/// be seen. The lines are broken here, since text the card breaks or cuts by itself could be
-/// allowed unseen.
-pub fn shown(text: &str) -> (String, bool) {
-    let text = visible(text.trim()).replace('\t', "    ");
-    let unsure = text.chars().any(|c| c != '\n' && columns(c).is_none());
-    let mut lines: Vec<String> = text.lines().flat_map(broken).collect();
-    let cut = lines.len() > DETAIL_LINES;
-    if cut {
-        lines.truncate(DETAIL_LINES);
-        if let Some(last) = lines.last_mut() {
-            while width(last) >= DETAIL_COLUMNS {
-                last.pop();
-            }
-            last.push('…');
-        }
-    }
-    (lines.join("\n"), cut || unsure)
-}
-
-/// The line in pieces that fit, broken between words where it can be.
-fn broken(line: &str) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in line.split_inclusive(' ') {
-        let mut last = lines.len() - 1;
-        if !lines[last].is_empty() && width(&lines[last]) + width(word.trim_end()) > DETAIL_COLUMNS
-        {
-            lines.push(String::new());
-            last += 1;
-        }
-        for c in word.chars() {
-            if c != ' ' && width(&lines[last]) + columns(c).unwrap_or(2) > DETAIL_COLUMNS {
-                lines.push(String::new());
-                last += 1;
-            }
-            lines[last].push(c);
-        }
-    }
-    for line in &mut lines {
-        line.truncate(line.trim_end().len());
-    }
-    lines
-}
-
-fn width(text: &str) -> usize {
-    text.chars().map(|c| columns(c).unwrap_or(2)).sum()
-}
-
-/// How wide the card draws a character at most; `None` for one that may be drawn otherwise, not
-/// at all, or as part of another.
-fn columns(c: char) -> Option<usize> {
-    match c {
-        ' '..='~' => Some(1),
-        // Latin, Greek and Cyrillic, then quotes, dashes and the like.
-        '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{24f}' => Some(1),
-        '\u{386}'..='\u{3ff}' | '\u{400}'..='\u{481}' | '\u{48a}'..='\u{52f}' => Some(1),
-        '\u{2010}'..='\u{2026}' | '\u{2030}'..='\u{205e}' => Some(1),
-        // Arrows, mathematics and boxes come from whichever font has them.
-        '\u{20a0}'..='\u{20bf}' | '\u{2190}'..='\u{22ff}' | '\u{2500}'..='\u{25ff}' => Some(2),
-        // Chinese, Japanese and Korean.
-        '\u{3001}'..='\u{3029}' | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30ff}' => Some(2),
-        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => Some(2),
-        '\u{ff01}'..='\u{ff60}' | '\u{fffd}' => Some(2),
-        '\u{1f300}'..='\u{1f3fa}' | '\u{1f400}'..='\u{1f64f}' | '\u{1f680}'..='\u{1f6ff}' => {
-            Some(3)
-        }
-        '\u{1f900}'..='\u{1f9ff}' => Some(3),
-        _ => None,
-    }
+/// What a card and a notification say of an ask. The rest is read where it is answered, in the app.
+pub fn wants(ask: &Ask, device: Option<&str>) -> String {
+    let words = match &ask.kind {
+        AskKind::Permission { command: true, .. } => "Wants to run a command",
+        AskKind::Permission { .. } => "Asks for permission",
+        AskKind::Question { .. } => "Has a question",
+        AskKind::Plan { .. } => "Plan ready",
+        AskKind::Unknown => return format!("Open Feresa on {} to answer", called(device)),
+    };
+    words.to_owned()
 }
 
 /// Shows characters that would hide text, break its lines or draw it in another order.
@@ -368,82 +249,49 @@ mod tests {
     }
 
     #[test]
-    fn a_long_command_is_cut_and_says_so() {
-        let room = DETAIL_COLUMNS * DETAIL_LINES;
-        // Three words of 30 leave no room beside each other, so a fourth starts a fourth line.
-        let words = |n: usize| vec!["x".repeat(30); n].join(" ");
-        for long in [
-            "x".repeat(room + 1),
-            "字".repeat(room / 2 + 1),
-            "a\nb\nc\nd".to_owned(),
-            words(4),
-            format!("{}\nrm -rf /", "x".repeat(room - DETAIL_COLUMNS + 1)),
-        ] {
-            let card =
-                content(&[session(Group::NeedsYou, vec![ask("i", 1, &long)])], None).unwrap();
-            assert!(card.cut, "{long}");
-            assert!(card.text.detail.ends_with('…'));
-        }
-        for fits in ["x".repeat(room), "字".repeat(room / 2), words(3)] {
-            let card =
-                content(&[session(Group::NeedsYou, vec![ask("i", 1, &fits)])], None).unwrap();
-            assert!(!card.cut, "{fits}");
-            let lines: Vec<&str> = card.text.detail.lines().collect();
-            assert_eq!(lines.len(), DETAIL_LINES);
-            assert_eq!(lines.concat(), fits.replace(' ', ""));
-        }
-        let path = "src/docker-compose.yml/installer/user-settings/production-build -y";
-        let (text, cut) = shown(path);
-        assert!(!cut && text.lines().all(|line| width(line) <= DETAIL_COLUMNS));
-    }
-
-    #[test]
-    fn a_permission_says_all_that_is_asked() {
-        let text = |title: &str, detail: Option<&str>, command| {
-            let kind = AskKind::Permission {
-                title: title.into(),
-                detail: detail.map(String::from),
-                command,
-                can_allow_for_session: false,
-            };
+    fn an_ask_says_who_and_what_kind_and_never_what() {
+        let text = |kind| {
             let ask = Ask {
                 kind,
                 ..ask("i", 1, "")
             };
-            asked(&ask, None).1
+            content(&[session(Group::NeedsYou, vec![ask])], Some("Laptop"))
+                .unwrap()
+                .text
         };
-        assert_eq!(
-            text("Run the tests", Some("cargo test"), true),
-            "cargo test"
-        );
-        assert_eq!(text("github: merge", None, false), "github: merge");
-        assert_eq!(
-            text("Edit main.rs", Some("D:\\app\\main.rs"), false),
-            "Edit D:\\app\\main.rs"
-        );
-        assert_eq!(
-            text("Open https://a.b", Some("Sum it up"), false),
-            "Open https://a.b\nSum it up"
-        );
-        assert_eq!(
-            text("Open https://a.b", Some("https://c.d/https://a.b"), false),
-            "Open https://a.b\nhttps://c.d/https://a.b"
-        );
+        let permission = |command| AskKind::Permission {
+            title: "SECRET".into(),
+            detail: Some("SECRET".into()),
+            command,
+            can_allow_for_session: false,
+        };
+        let question = AskKind::Question {
+            prompts: vec![],
+            answers: None,
+        };
+        let plan = AskKind::Plan {
+            markdown: "SECRET".into(),
+        };
+        for (kind, says) in [
+            (permission(true), "Wants to run a command"),
+            (permission(false), "Asks for permission"),
+            (question, "Has a question"),
+            (plan, "Plan ready"),
+            (AskKind::Unknown, "Open Feresa on Laptop to answer"),
+        ] {
+            let text = text(kind);
+            assert_eq!((&*text.title, &*text.detail), ("Queue", says));
+            assert_eq!(text.device, None);
+        }
     }
 
     #[test]
     fn nothing_hides_in_what_is_shown() {
         assert_eq!(
-            shown("a\u{202e}b\u{200b}c\u{1b}").0,
+            visible("a\u{202e}b\u{200b}c\u{1b}"),
             "a\u{fffd}b\u{fffd}c\u{fffd}"
         );
-        assert_eq!(shown("echo a\u{2028}rm").0, "echo a\u{fffd}rm");
-        for unsure in ["\u{ba4}\u{bae}", "a\u{200d}b", "a\u{301}", "\u{fdfd}"] {
-            assert!(shown(unsure).1, "{unsure:?}");
-        }
-        for sure in ["naïve", "Привет", "日本", "a → b", "\u{fffd}"] {
-            assert!(!shown(sure).1, "{sure}");
-        }
+        assert_eq!(visible("echo a\u{2028}rm"), "echo a\u{fffd}rm");
     }
 
     #[test]
@@ -460,7 +308,7 @@ mod tests {
         let card = content(&home, None).unwrap();
         assert_eq!(
             (card.item_id.as_str(), card.kind),
-            ("older", CardKind::Permission)
+            ("older", CardKind::Open)
         );
         assert_eq!((card.waiting, card.working), (2, 3));
         assert!(card.text.sessions.is_empty(), "only what waits shows");
@@ -492,18 +340,11 @@ mod tests {
     }
 
     #[test]
-    fn what_only_the_device_can_answer_names_it_when_there_are_several() {
-        let unknown = Ask {
-            kind: AskKind::Unknown,
-            ..ask("i", 1, "")
-        };
-        let home = [session(Group::NeedsYou, vec![unknown])];
-        let text = |device| content(&home, device).unwrap().text;
-        assert_eq!(text(None).detail, "Open Feresa on your PC to answer");
-        assert_eq!(text(None).device, None);
-        let named = text(Some("Laptop"));
-        assert_eq!(named.detail, "Open Feresa on Laptop to answer");
-        assert_eq!(named.device.as_deref(), Some("Laptop"));
+    fn what_works_names_its_device_when_there_are_several() {
+        let home = [session(Group::Working, vec![])];
+        let device = |device| content(&home, device).unwrap().text.device;
+        assert_eq!(device(None), None);
+        assert_eq!(device(Some("Laptop")).as_deref(), Some("Laptop"));
     }
 
     #[test]

@@ -169,8 +169,7 @@ import UserNotifications
     }
 
     func show(_ card: Card, of device: String) {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled, var state = card.state else { return }
-        state.answer = Model.shared.cardAnswer(card.itemId)
+        guard ActivityAuthorizationInfo().areActivitiesEnabled, let state = card.state else { return }
         let content = ActivityContent(state: state, staleDate: nil)
         var there = live(device)
         if Model.shared.isInFront, there.contains(where: isOld) {
@@ -231,45 +230,10 @@ import UserNotifications
         cardTokens = [:]
         endAll()
     }
-
-    fileprivate func say(_ answer: CardAnswer, about item: String) async {
-        for activity in Activity<FeresaCard>.activities where activity.content.state.item == item {
-            var state = activity.content.state
-            state.answer = answer
-            await activity.update(.init(state: state, staleDate: nil))
-        }
-        // So that the next change of Home is drawn even if it is the same card.
-        shown = [:]
-    }
-}
-
-/// What a button on the card does, in the app, which iOS may have started for it.
-func answerFromCard(thread: String, item: String, device: String?, allow: Bool) async {
-    let cards = Model.shared.cards
-    logLine("card", "button pressed for \(item)")
-    await cards.say(allow ? .allowing : .denying, about: item)
-    let outcome = await Model.shared.answer(thread: thread, item: item, on: device, allow ? .allow : .deny)
-    await cards.say(CardAnswer(outcome), about: item)
 }
 
 private extension Activity {
     var isLive: Bool { activityState == .active || activityState == .stale }
-}
-
-private extension CardAnswer {
-    init(_ outcome: Model.Outcome) {
-        guard case .answered(let answered) = outcome else {
-            self = .unsent
-            return
-        }
-        self = switch answered.state {
-        case .pending: .unsent
-        case .expired: .gone
-        case _ where !answered.yours: .elsewhere
-        case .allowed, .allowedForSession: .allowed
-        case .denied: .denied
-        }
-    }
 }
 
 private extension Card {
@@ -280,13 +244,11 @@ private extension Card {
             asks: text.asks.map(CardWords.Line.init))
         guard let sealed = Secrets.seal(words) else { return nil }
         let kind: FeresaCard.Kind = switch self.kind {
-        case .permission: .permission
         case .open: .open
         case .working: .working
         }
         return .init(
-            kind: kind, thread: threadId, item: itemId, waiting: Int(waiting), working: Int(working), cut: cut,
-            sealed: sealed)
+            kind: kind, thread: threadId, item: itemId, waiting: Int(waiting), working: Int(working), sealed: sealed)
     }
 }
 

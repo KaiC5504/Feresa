@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use feresa_phone_protocol::card::{self, ATTRIBUTES, Card, CardKind, CardLine, CardText, visible};
-use feresa_phone_protocol::{AppInfo, AppleService, Ask, NOTE_ASK, NOTE_OPEN, Note};
+use feresa_phone_protocol::{AppInfo, AppleService, Ask, Note};
 use reqwest::{Client, StatusCode, redirect};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::digest::{SHA256, digest};
@@ -33,8 +33,6 @@ const PING: Duration = Duration::from_secs(5);
 const WAKE_FOR_S: i64 = 24 * 60 * 60;
 const EXPIRED: &str = "ExpiredProviderToken";
 /// How much of an ask a notification carries, which leaves room for its ids in `MAX_BODY`.
-const NOTE_CHARS: usize = 500;
-const NOTE_LINES: usize = 12;
 const NOTE_TITLE_CHARS: usize = 60;
 /// What shows when the phone cannot read the scrambled text.
 const NEEDS_YOU: (&str, &str) = ("Feresa needs you", "Open Feresa to read it");
@@ -405,7 +403,6 @@ impl Push {
             item_id: String::new(),
             waiting: 0,
             working: 0,
-            cut: false,
             text: CardText {
                 title: String::new(),
                 detail: String::new(),
@@ -422,22 +419,12 @@ impl Push {
 
     /// An ordinary notification. A repeat takes the place of the one before it.
     pub fn note(ask: &Ask, alert: Alert, from: &Sender, key: &[u8; 32]) -> Push {
-        let (kind, asked) = card::asked(ask, from.name.as_deref());
-        let whole = !card::shown(&asked).1;
-        let category = match kind {
-            CardKind::Permission if whole => NOTE_ASK,
-            _ => NOTE_OPEN,
-        };
-        let title = card::cut(&ask.session_title, NOTE_TITLE_CHARS, 1).0;
         let note = Note {
-            title: visible(&format!("{title} needs you")),
-            body: visible(&card::cut(&asked, NOTE_CHARS, NOTE_LINES).0),
-            device: from.name.clone(),
+            title: visible(&card::cut(&ask.session_title, NOTE_TITLE_CHARS, 1).0),
+            body: card::wants(ask, from.name.as_deref()),
         };
-        let mut aps = banner(NEEDS_YOU, alert == Alert::BannerAndSound);
-        aps["category"] = category.into();
         let body = json!({
-            "aps": aps,
+            "aps": banner(NEEDS_YOU, alert == Alert::BannerAndSound),
             "thread": ask.thread_id,
             "session": ask.session_id,
             "item": ask.item_id,
@@ -452,7 +439,6 @@ impl Push {
         let note = Note {
             title: "Feresa".to_owned(),
             body: format!("Notifications from {} arrive here.", from.called()),
-            device: None,
         };
         let body = json!({
             "aps": banner(("Feresa", "Notifications arrive"), true),
@@ -470,7 +456,6 @@ impl Push {
         let note = Note {
             title: format!("{what} on {}", from.called()),
             body: format!("Open Feresa to get {them}."),
-            device: None,
         };
         let body = json!({
             "aps": banner(("Files wait for you", "Open Feresa to get them"), sound),
@@ -540,7 +525,6 @@ fn card_body(event: &str, card: &Card, key: &[u8; 32], now_ms: i64) -> Value {
 fn banner((title, body): (&str, &str), sound: bool) -> Value {
     let mut aps = json!({
         "alert": { "title": title, "body": body },
-        "category": NOTE_OPEN,
         "mutable-content": 1,
     });
     if sound {
@@ -599,11 +583,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use feresa_phone_protocol::card::CardState;
-    use feresa_phone_protocol::{AskKind, Group, PlanProgress};
+    use feresa_phone_protocol::{Group, PlanProgress};
     use ring::signature::{ECDSA_P256_SHA256_FIXED, KeyPair, UnparsedPublicKey};
     use ureq::http::{HeaderMap, Response};
 
-    use super::super::cards::samples::{ask, permission, session};
+    use super::super::cards::samples::{permission, session};
     use super::*;
 
     const KEY: [u8; 32] = [7; 32];
@@ -879,39 +863,14 @@ mod tests {
         assert_eq!(seen.headers["apns-push-type"], "alert");
         assert_eq!(seen.headers["apns-collapse-id"], "item-1");
         assert!(!seen.headers.contains_key("apns-expiration"));
-        assert_eq!(seen.body["aps"]["category"], "ASK");
         assert_eq!(seen.body["aps"]["mutable-content"], 1);
         assert_eq!(seen.body["thread"], "t");
         assert_eq!(seen.body["session"], "s");
         assert_eq!(seen.body["item"], "item-1");
         let text = opened(KEY, seen.body["sealed"].as_str().unwrap()).unwrap();
         let note: Note = serde_json::from_str(&text).unwrap();
-        assert_eq!(note.title, "Queue needs you");
-        assert_eq!(note.body, "cargo test");
-    }
-
-    #[test]
-    fn only_a_command_in_full_view_can_be_allowed() {
-        let category = |ask: &Ask| {
-            body(&Push::note(ask, Alert::Banner, &sender(), &KEY))["aps"]["category"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        };
-        assert_eq!(category(&permission("i", 1, "cargo test")), "ASK");
-        let long = "x".repeat(200);
-        assert_eq!(category(&permission("i", 1, &long)), "OPEN");
-        assert_eq!(category(&permission("i", 1, "a\nb\nc\nd")), "OPEN");
-        let question = AskKind::Question {
-            prompts: vec![],
-            answers: None,
-        };
-        let plan = AskKind::Plan {
-            markdown: "# Plan".into(),
-        };
-        for kind in [question, plan, AskKind::Unknown] {
-            assert_eq!(category(&ask("i", 1, kind)), "OPEN");
-        }
+        assert_eq!(note.title, "Queue");
+        assert_eq!(note.body, "Wants to run a command");
     }
 
     #[test]
