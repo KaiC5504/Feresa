@@ -25,6 +25,7 @@ pub mod instance;
 pub mod issue_picker;
 mod issue_rules;
 pub mod issue_writer;
+mod landing;
 mod leftovers;
 pub mod live;
 pub mod load;
@@ -98,6 +99,8 @@ use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_picker::{IssuePicker, NoIssuePicker};
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
+pub use crate::landing::LandingTimes;
+use crate::landing::Landings;
 use crate::live::{LiveChildren, TakingBack};
 use crate::load::{LoadMonitor, LoadSource};
 use crate::moves::Moving;
@@ -191,6 +194,7 @@ pub struct CoreConfig {
     pub install_dir: Option<PathBuf>,
     pub update_times: UpdateTimes,
     pub work_through: WorkThroughTimes,
+    pub landing: LandingTimes,
     /// Where paired phones reach this core from.
     pub phone_net: PhoneNet,
     /// How long a code to pair a phone with may be used.
@@ -271,6 +275,7 @@ impl CoreConfig {
             install_dir: None,
             update_times: UpdateTimes::default(),
             work_through: WorkThroughTimes::default(),
+            landing: LandingTimes::default(),
             phone_net: PhoneNet::Off,
             phone_code_life: PHONE_CODE_LIFE,
             phone_waits: PhoneWaits::default(),
@@ -350,6 +355,7 @@ pub struct Core {
     pub(crate) commands: made::Commands,
     pub(crate) programs: programs::Programs,
     pub(crate) work_throughs: WorkThroughs,
+    pub(crate) landings: Landings,
     pub(crate) once: Once,
     pub(crate) files_listed: FilesListed,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
@@ -429,6 +435,7 @@ pub struct RunningCore {
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
     background: Vec<JoinHandle<()>>,
+    /// What writes in chats by itself: the work through issues, and the merges.
     work_throughs: JoinHandle<()>,
     load: JoinHandle<()>,
     lock: InstanceLock,
@@ -736,6 +743,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         commands: made::Commands::default(),
         programs: programs::Programs::default(),
         work_throughs: WorkThroughs::default(),
+        landings: Landings::default(),
         once: Once::default(),
         files_listed: FilesListed::default(),
         shutdown: Notify::new(),
@@ -793,7 +801,13 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         tokio::spawn(updates::keep_sending(core.clone())),
     ];
     background.extend(backups);
-    let work_throughs = tokio::spawn(work_through::keep_going(core.clone()));
+    let of_work = core.clone();
+    let work_throughs = tokio::spawn(async move {
+        tokio::join!(
+            work_through::keep_going(of_work.clone()),
+            landing::keep_going(of_work)
+        );
+    });
     let load = core.load.start(&core);
     let of_browser = Arc::downgrade(&core);
     core.events.on_disconnect(move |conn| {

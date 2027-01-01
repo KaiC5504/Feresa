@@ -5,6 +5,7 @@ mod by_priority;
 mod changes;
 mod gh;
 pub(crate) mod images;
+mod landing;
 mod links;
 mod parse;
 mod queries;
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 pub(crate) use self::changes::{change, relink, retitle, unchanged_since};
 pub use self::gh::{FakeGh, GhCall, GhError, GhOutput, GhRunner, SystemGh};
 pub use self::images::Images;
+pub(crate) use self::landing::{PullNow, merge, pull_now, workflow_runs};
 pub use self::links::link_session_pull;
 pub(crate) use self::links::{
     PullLookups, link_listed_pulls, link_session_pull_or_log, session_pull_now,
@@ -189,6 +191,12 @@ pub(crate) async fn rest(
         return Ok(Value::Null);
     }
     serde_json::from_slice(&stdout).map_err(|err| unreadable(anyhow::Error::new(err)))
+}
+
+/// Whether pushes to the repository can start anything on GitHub.
+pub(crate) fn has_workflows(folder: &Path) -> bool {
+    std::fs::read_dir(folder.join(".github/workflows"))
+        .is_ok_and(|mut files| files.next().is_some())
 }
 
 fn repo_vars(repo: &GithubRepo) -> Value {

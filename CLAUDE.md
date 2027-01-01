@@ -20,7 +20,7 @@ Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), sp
 
 ## Getting a change into main
 
-Judge each change yourself. A big or risky one (a feature, core or protocol changes, many files) goes through a pull request: before pushing, have a fresh agent review it (a subagent that did not write it, given the diff rather than your conclusions) and fix what holds up, then push once, open the PR (`Fixes #n` for an issue) and merge when CI passes. A small, simple one (a few lines, a doc, a style tweak) goes straight to `main` with no PR. The `ship` skill (`.claude/skills/ship`) walks through every step from here to the staged build.
+Judge each change yourself. A big or risky one (a feature, core or protocol changes, many files) goes through a pull request: before pushing, have a fresh agent review it (a subagent that did not write it, given the diff rather than your conclusions) and fix what holds up, then push once, open the PR (`Fixes #n` for an issue), call `merge_when_passed` and end your turn: Feresa merges it when CI passes. A small, simple one (a few lines, a doc, a style tweak) goes straight to `main` with no PR. The `ship` skill (`.claude/skills/ship`) walks through every step from here to the staged build.
 
 ## Passing CI
 
@@ -47,4 +47,4 @@ CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into
 
 ## Build every finished change for the owner
 
-Once a change is merged into `main`, fast-forward the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and run `tools\update.ps1 -AfterCI` there, in the background: it builds while CI runs and stages only once CI has passed on that commit. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. Say in the report that it is staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": an update that stops nothing goes in by itself, one with a new core too; one that restarts the core waits for the owner's click on Update).
+After each merge into `main` Feresa runs this project's command, which fast-forwards the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and runs `tools\update.ps1 -AfterCI` there. Do not run either yourself; call `merge_when_passed` after a push straight to `main` too, which starts it. It builds while CI runs and stages only once CI has passed on that commit. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. Say in the report that it will be staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": an update that stops nothing goes in by itself, one with a new core too; one that restarts the core waits for the owner's click on Update).

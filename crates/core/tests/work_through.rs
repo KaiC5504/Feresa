@@ -6,6 +6,7 @@ mod lab;
 
 use std::cell::RefCell;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use feresa_core::WorkThroughTimes;
 use feresa_core::github::FakeGh;
 use feresa_core::issue_picker::{IssuePicker, PickAsk, PickedIssue, PickedSession, Picks};
 use feresa_protocol::*;
-use feresa_testing::look_again;
+use feresa_testing::{look_again, pause};
 use futures_util::future::BoxFuture;
 use lab::{Agent, Client, Lab};
 use serde_json::{Value, json};
@@ -178,6 +179,7 @@ impl Run {
             let (sender, asked) = mpsc::unbounded_channel();
             ASKED.set(Some(asked));
             config.issue_picker = Arc::new(ScriptedPicker(sender));
+            config.landing.look_every = Duration::from_millis(20);
             config.work_through = WorkThroughTimes {
                 look_every: Duration::from_millis(20),
                 quiet: Duration::from_millis(60),
@@ -475,7 +477,7 @@ async fn an_issue_is_merged_with_passed_checks_and_the_next_one_starts() {
     let report = run.finish(5).await.unwrap();
     assert_eq!(
         report.left,
-        ["Pull request #12 is not merged yet. Merge it once all of its checks have passed."]
+        ["Pull request #12 is not merged yet. Hand it to merge_when_passed."]
     );
     pull_is("MERGED");
     let report = run.finish(5).await.unwrap();
@@ -541,6 +543,68 @@ async fn a_chat_that_ends_early_is_asked_once_to_go_on() {
         Some("Stopped without finishing")
     );
     assert_eq!(now.state, WorkState::On);
+    run.lab.stop().await;
+}
+
+/// What GitHub says of pull request 12 and its only check while Feresa waits to merge it.
+fn landing_is(state: &str, head: &str, conclusion: Option<&str>) {
+    pull_is(state);
+    let status = conclusion.map_or("IN_PROGRESS", |_| "COMPLETED");
+    let contexts = json!({
+        "checkRunCountsByState": [{"state": conclusion.unwrap_or(status), "count": 1}],
+        "statusContextCountsByState": [],
+        "pageInfo": {"hasNextPage": false},
+        "nodes": [{
+            "__typename": "CheckRun",
+            "name": "build",
+            "status": status,
+            "conclusion": conclusion,
+            "startedAt": "2026-12-01T00:00:00Z",
+            "completedAt": null,
+            "detailsUrl": null,
+            "checkSuite": null,
+        }],
+    });
+    let commit = json!({"commit": {"statusCheckRollup": {"contexts": contexts}}});
+    let now = json!({"pullRequest": {
+        "state": state,
+        "headRefOid": head,
+        "isCrossRepository": false,
+        "lastCommit": {"nodes": [commit]},
+    }});
+    gh().reply("query Landing(", answer(&now));
+}
+
+#[tokio::test]
+async fn a_chat_whose_merge_waits_is_at_work_and_hears_when_it_is_merged() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[])]);
+    gh().reply("actions/runs", r#"{"workflow_runs": []}"#);
+    gh().reply("pr merge 12", "");
+    run.start(&[3], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    let session = run.session(3).await;
+    let head = lab::git(Path::new(&session.workdir), &["rev-parse", "HEAD"]);
+    let head = head.trim();
+    landing_is("OPEN", head, None);
+    let params = LandingAskParams {
+        thread_id: run.chat(3).await,
+        subject: "Merge: it works (#12)".into(),
+        body: "It did not before.".into(),
+        cancel: false,
+    };
+    run.client.call::<LandingAsk>(params).await.unwrap();
+    ends(&agent).await;
+    let why = "a slow machine only asks it to go on later, which the message below shows";
+    pause(Duration::from_millis(400), why).await;
+    assert!(!was_sent_something(&mut agent));
+    assert_eq!(run.now().await.issues[0].state, Working);
+
+    landing_is("OPEN", head, Some("SUCCESS"));
+    let text = takes_message(&mut agent).await;
+    assert!(text.starts_with("From Feresa: #12 is merged"), "{text}");
+    run.merges(3, &agent).await;
+    run.until(&[Done]).await;
     run.lab.stop().await;
 }
 

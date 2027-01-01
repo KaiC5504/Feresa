@@ -94,6 +94,11 @@ impl PullLookups {
             .is_some_and(|default| default == branch)
     }
 
+    /// As far as GitHub was asked, which a lookup of any other branch does.
+    pub(crate) fn default_of(&self, project_id: &ProjectId) -> Option<String> {
+        self.defaults.lock().unwrap().get(project_id).cloned()
+    }
+
     fn set_default(&self, project_id: &ProjectId, default: Option<String>) {
         let mut defaults = self.defaults.lock().unwrap();
         match default {

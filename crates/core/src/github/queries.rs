@@ -69,6 +69,11 @@ pub(super) const PULL_CHECKS: &str = concat!(
     include_str!("queries/last_checks.graphql"),
 );
 
+pub(super) const LANDING: &str = concat!(
+    include_str!("queries/landing.graphql"),
+    include_str!("queries/last_checks.graphql"),
+);
+
 pub(super) const PULL_SIZE: &str = include_str!("queries/pull_size.graphql");
 
 pub(super) const HEAD: &str = include_str!("queries/head.graphql");

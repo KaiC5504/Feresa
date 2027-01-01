@@ -33,7 +33,7 @@ const COMMAND: &str = "FERESA_COMMAND";
 /// Once this Bash runs, `/tmp` is settled, and Windows programs can have the command's own `TMP`.
 const RUN_IT: &str = r#"c=$FERESA_COMMAND; unset FERESA_COMMAND; export TMP="$TEMP"; eval "$c""#;
 
-pub(super) struct Shell {
+pub(crate) struct Shell {
     job: Job,
     /// `None` when Windows does not let it be followed.
     follower: Option<Arc<Follower>>,

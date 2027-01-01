@@ -63,7 +63,7 @@ describe("start settings", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Remove CLAUDE.local.md" }));
     fireEvent.click(dialog.getByRole("button", { name: "Save" }));
     await settle();
-    expect(saved()).toEqual([{ project_id: "feresa", skill: "running-a-slice", files: ["CLAUDE.md", ".claude/"] }]);
+    expect(saved()).toEqual([{ project_id: "feresa", skill: "running-a-slice", files: ["CLAUDE.md", ".claude/"], after_merge: "" }]);
     expect(view.queryByRole("dialog")).toBeNull();
 
     const again = await show();
@@ -72,7 +72,25 @@ describe("start settings", () => {
     fireEvent.click(again.getByRole("option", { name: /^None/ }));
     fireEvent.click(again.getByRole("button", { name: "Save" }));
     await settle();
-    expect(saved()[1]).toEqual({ project_id: "feresa", files: ["CLAUDE.md", ".claude/"] });
+    expect(saved()[1]).toEqual({ project_id: "feresa", files: ["CLAUDE.md", ".claude/"], after_merge: "" });
+  });
+
+  it("keeps_the_command_for_after_a_merge_and_clears_it", async () => {
+    const { dialog, show, saved } = await open();
+    const field = (of: typeof dialog) => of.getByRole("textbox", { name: "Run after a merge" }) as HTMLTextAreaElement;
+    expect(field(dialog).value).toBe("");
+    fireEvent.input(field(dialog), { target: { value: "git fetch\nnpm run deploy\n" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(saved()[0]).toMatchObject({ after_merge: "git fetch\nnpm run deploy" });
+
+    const again = await show();
+    expect(field(again).value).toBe("git fetch\nnpm run deploy");
+    fireEvent.input(field(again), { target: { value: " " } });
+    fireEvent.click(again.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(saved()[1]).toMatchObject({ after_merge: "" });
+    expect(field(await show()).value).toBe("");
   });
 
   it("a_folder_without_git_has_only_the_skill_and_keeps_its_files", async () => {
@@ -80,6 +98,7 @@ describe("start settings", () => {
     const { dialog, saved } = await open("Feresa", plain);
     expect(dialog.queryByText("Copy into new worktrees")).toBeNull();
     expect(dialog.queryByRole("button", { name: "Add files" })).toBeNull();
+    expect(dialog.queryByRole("textbox", { name: "Run after a merge" })).toBeNull();
     fireEvent.click(dialog.getByRole("button", { name: "Skill to start issues with /efficient" }));
     fireEvent.click(dialog.getByRole("option", { name: /^\/ship/ }));
     fireEvent.click(dialog.getByRole("button", { name: "Save" }));
@@ -131,6 +150,7 @@ describe("start settings", () => {
         project_id: "feresa",
         skill: "efficient",
         files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/", "certs/", ".env", "config/local.json"],
+        after_merge: "",
       },
     ]);
   });

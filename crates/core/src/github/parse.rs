@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{Changed, KeptPage, Merge};
+use super::{Changed, KeptPage, Merge, PullNow};
 use crate::backup::days_from_civil;
 use crate::changes;
 use crate::outside::{self, RowTexts, Text};
@@ -862,6 +862,22 @@ pub(super) fn pull_checks(data: Value) -> Result<Option<GithubPullChecks>> {
         Ok(GithubPullChecks {
             summary: in_short(rollup)?,
             checks: checks(rollup)?,
+        })
+    })
+}
+
+/// `None` when the repository has no pull request of that number.
+pub(super) fn pull_now(data: Value) -> Result<Option<PullNow>> {
+    repository(&data)?.one("pullRequest", |node| {
+        let rollup = last_checks(node, "lastCommit")?;
+        Ok(PullNow {
+            state: pull_state(node.get("state")?),
+            head: node.get("headRefOid")?,
+            cross_repo: node.get("isCrossRepository")?,
+            checks: GithubPullChecks {
+                summary: in_short(rollup)?,
+                checks: checks(rollup)?,
+            },
         })
     })
 }

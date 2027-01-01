@@ -60,9 +60,9 @@ pub(super) fn register(router: &mut Router) {
     });
     router.on::<ProjectSetStartSettings, _, _>(async |ctx, params| {
         let id = params.project_id.clone();
-        let kept = start_settings::checked(params)?;
+        let asked = start_settings::checked(params)?;
         in_project(&ctx.core, id, move |db, id| {
-            start_settings::set(db, id, &kept)?;
+            start_settings::change(db, id, asked)?;
             start_settings::shown(db, id)
         })
         .await

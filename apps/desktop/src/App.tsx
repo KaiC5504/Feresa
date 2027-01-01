@@ -1211,8 +1211,8 @@ export function App(props: {
           settings={settings}
           commands={commands}
           pickFiles={() => pickUntracked(project, (folder) => conn.request("project.untracked", { project_id: project.id, folder }))}
-          onSave={async (skill, files) => {
-            await conn.request("project.set_start_settings", { project_id: project.id, skill, files });
+          onSave={async (skill, files, after_merge) => {
+            await conn.request("project.set_start_settings", { project_id: project.id, skill, files, after_merge });
             setSettingsSaved((times) => times + 1);
           }}
           onClose={onClose}

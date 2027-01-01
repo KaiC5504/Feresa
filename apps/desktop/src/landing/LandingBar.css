@@ -1,0 +1,122 @@
+.landing-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  max-width: var(--column-w);
+  margin: 0 auto;
+  transition:
+    grid-template-rows 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 300ms;
+}
+
+.landing-fold > * {
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+.landing-gone {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.landing-rises:not(.landing-gone) {
+  animation: landing-in 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes landing-in {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+
+/* A question in the message box's place goes under it, as it does under the strip. */
+.chat-view[data-asking] .chat-dock > .landing-fold {
+  order: -1;
+}
+
+.landing {
+  margin-bottom: 8px;
+  padding: 0 6px 0 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.landing-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+}
+
+.landing .issue-mark {
+  flex: none;
+  color: var(--accent-text);
+}
+
+.landing strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.landing-track {
+  flex: 0 1 110px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line-2);
+}
+
+.landing-track i {
+  display: block;
+  height: 100%;
+  background: var(--accent-text);
+  transform-origin: left;
+  transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.landing-count {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.landing-track + .landing-count {
+  flex: none;
+}
+
+.landing .btn {
+  flex: none;
+  margin-left: auto;
+}
+
+.landing-problem {
+  padding: 0 8px 10px 26px;
+  color: var(--del);
+  font-size: 12.5px;
+}
+
+@container (max-width: 560px) {
+  .landing-track {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-fold,
+  .landing-track i {
+    transition: none;
+  }
+
+  .landing-rises:not(.landing-gone) {
+    animation: none;
+  }
+}

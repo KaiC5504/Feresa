@@ -16,7 +16,7 @@ use crate::moves::wire::hex;
 use crate::router::internal;
 use crate::store::{sessions, threads, work_through};
 use crate::worktrees::{Losses, path_key};
-use crate::{Core, chats, git, github, works_in, worktrees};
+use crate::{Core, chats, git, github, landing, works_in, worktrees};
 
 pub(crate) async fn finish(
     core: &Core,
@@ -76,7 +76,7 @@ async fn merged(
     Ok(match pull.state {
         Some(GithubState::Merged) => Ok(Some(format!("Merged in #{}", pull.number))),
         Some(GithubState::Open) => Err(format!(
-            "Pull request #{} is not merged yet. Merge it once all of its checks have passed.",
+            "Pull request #{} is not merged yet. Hand it to merge_when_passed.",
             pull.number
         )),
         _ => Ok(None),
@@ -271,6 +271,14 @@ async fn still_working(
     let id = session.id.clone();
     let chats = core.db(move |db| threads::list(db, &id)).await?;
     let mut left = Vec::new();
+    if let Some(number) = landing::waiting(core, &session.id)
+        .await
+        .map_err(internal)?
+    {
+        left.push(format!(
+            "Feresa still waits to merge pull request #{number}. Call this again once it is merged."
+        ));
+    }
     for chat in chats {
         let doing = core.threads.doing(&chat.id).await;
         if !doing.background.is_empty() {

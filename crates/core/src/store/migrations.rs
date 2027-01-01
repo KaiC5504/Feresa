@@ -412,6 +412,20 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (id, repo, number)
     ) WITHOUT ROWID;
     ",
+    // 31: the pull requests Feresa merges by itself, and the commands chats suggested to run after
+    // a merge
+    "
+    CREATE TABLE landings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+        json TEXT NOT NULL
+    );
+    CREATE TABLE after_merge_suggestions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+        json TEXT NOT NULL
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -497,7 +511,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28, 29] {
+        for schema in [
+            9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30,
+        ] {
             moves_up_from(schema).await;
         }
     }

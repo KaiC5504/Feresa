@@ -1,0 +1,109 @@
+use feresa_protocol::{AfterMerge, AfterMergeState, ProjectId, SessionId, ThreadId};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+use super::{exec, json, random_id};
+
+/// A pull request a chat handed over, until nothing is left to do for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    /// The row's own, so not in its JSON.
+    #[serde(skip)]
+    pub id: i64,
+    pub project: ProjectId,
+    pub session: SessionId,
+    pub chat: ThreadId,
+    /// Absent for work that was on the main branch already.
+    pub pull: Option<u32>,
+    /// The commit the chat handed over. No other one is merged.
+    pub head: String,
+    pub subject: String,
+    pub body: String,
+    pub step: Step,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    Checks {
+        since_ms: i64,
+        done: u32,
+        total: u32,
+        /// How often GitHub would not merge it.
+        refused: u8,
+    },
+    /// It is merged, and the project's command has yet to run.
+    Merged { at_ms: i64 },
+}
+
+impl Kept {
+    pub fn waits(&self) -> bool {
+        matches!(self.step, Step::Checks { .. })
+    }
+}
+
+pub fn list(db: &Connection) -> anyhow::Result<Vec<Kept>> {
+    let mut rows = db.prepare_cached("SELECT id, json FROM landings ORDER BY id")?;
+    let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+    rows.map(|row| {
+        let (id, text) = row?;
+        let kept: Kept = serde_json::from_str(&text)?;
+        Ok(Kept { id, ..kept })
+    })
+    .collect()
+}
+
+/// The session's pull request that waits for its checks.
+pub fn waiting(db: &Connection, session: &SessionId) -> anyhow::Result<Option<Kept>> {
+    let mut all = list(db)?.into_iter();
+    Ok(all.find(|kept| kept.waits() && kept.session == *session))
+}
+
+pub fn add(db: &Connection, kept: &Kept) -> anyhow::Result<()> {
+    exec(
+        db,
+        "INSERT INTO landings (project_id, json) VALUES (?1, ?2)",
+        params![kept.project.0, serde_json::to_string(kept)?],
+    )
+}
+
+/// `false` when it is not kept any more.
+pub fn set(db: &Connection, kept: &Kept) -> anyhow::Result<bool> {
+    let changed = db.execute(
+        "UPDATE landings SET json = ?2 WHERE id = ?1",
+        params![kept.id, serde_json::to_string(kept)?],
+    )?;
+    Ok(changed > 0)
+}
+
+/// `false` when it was not kept any more.
+pub fn remove(db: &Connection, id: i64) -> anyhow::Result<bool> {
+    Ok(db.execute("DELETE FROM landings WHERE id = ?1", [id])? > 0)
+}
+
+pub fn new_suggestion_id() -> anyhow::Result<String> {
+    random_id("a-")
+}
+
+pub fn suggestion(db: &Connection, id: &str) -> anyhow::Result<Option<AfterMerge>> {
+    let sql = "SELECT json FROM after_merge_suggestions WHERE id = ?1";
+    json(db, sql, [id])
+}
+
+pub fn open_suggestions(db: &Connection, project: &ProjectId) -> anyhow::Result<Vec<AfterMerge>> {
+    let sql = "SELECT json FROM after_merge_suggestions WHERE project_id = ?1";
+    let mut found: Vec<AfterMerge> = super::jsons(db, sql, [&project.0])?;
+    found.retain(|it| it.state == AfterMergeState::Open);
+    Ok(found)
+}
+
+/// Saves it as its next revision.
+pub fn save_suggestion(db: &Connection, it: &mut AfterMerge) -> anyhow::Result<()> {
+    it.revision += 1;
+    exec(
+        db,
+        "INSERT INTO after_merge_suggestions (id, project_id, json) VALUES (?1, ?2, ?3)
+         ON CONFLICT (id) DO UPDATE SET json = ?3",
+        params![it.id, it.project_id.0, serde_json::to_string(it)?],
+    )
+}

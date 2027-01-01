@@ -1,10 +1,11 @@
 //! How a project's sessions start: the files its new worktrees get besides what git brings, and
-//! the skill the first message from an issue runs through.
+//! the skill the first message from an issue runs through. Also what runs once work is merged.
 
 use feresa_protocol::{ProjectId, RpcError, SetStartSettingsParams, StartSettings};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+use crate::landing::after;
 use crate::prefs;
 use crate::router::bad_request;
 use crate::store::prefs as stored;
@@ -20,6 +21,16 @@ pub struct Kept {
     pub skill: Option<String>,
     /// Named from the project's folder, with `/` between the parts and after a folder.
     pub files: Vec<String>,
+    /// The command that runs in the project's folder after a merge.
+    #[serde(default)]
+    pub after_merge: Option<String>,
+}
+
+/// What the owner set, checked.
+pub struct Asked {
+    kept: Kept,
+    /// Whether `after_merge` was among it.
+    command: bool,
 }
 
 impl Default for Kept {
@@ -27,6 +38,7 @@ impl Default for Kept {
         Self {
             skill: Some(DEFAULT_SKILL.into()),
             files: DEFAULT_FILES.map(str::to_owned).into(),
+            after_merge: None,
         }
     }
 }
@@ -43,12 +55,24 @@ pub fn set(db: &Connection, project: &ProjectId, kept: &Kept) -> anyhow::Result<
     stored::set(db, &key(project), kept)
 }
 
+pub fn change(db: &Connection, project: &ProjectId, asked: Asked) -> anyhow::Result<()> {
+    let Asked { mut kept, command } = asked;
+    if !command {
+        kept.after_merge = get(db, project)?.after_merge;
+    }
+    set(db, project, &kept)
+}
+
 pub fn forget(db: &Connection, project: &ProjectId) -> anyhow::Result<()> {
     stored::remove(db, &key(project))
 }
 
 pub fn shown(db: &Connection, project: &ProjectId) -> anyhow::Result<StartSettings> {
-    let Kept { skill, files } = get(db, project)?;
+    let Kept {
+        skill,
+        files,
+        after_merge,
+    } = get(db, project)?;
     let commands = prefs::commands(db, project)?;
     let skill_ready = commands
         .iter()
@@ -57,6 +81,7 @@ pub fn shown(db: &Connection, project: &ProjectId) -> anyhow::Result<StartSettin
         skill,
         skill_ready,
         files,
+        after_merge,
     })
 }
 
@@ -70,7 +95,9 @@ pub fn with_skill(db: &Connection, project: &ProjectId, text: &str) -> anyhow::R
     })
 }
 
-pub fn checked(params: SetStartSettingsParams) -> Result<Kept, RpcError> {
+pub fn checked(params: SetStartSettingsParams) -> Result<Asked, RpcError> {
+    let command = params.after_merge.is_some();
+    let after_merge = after::checked(&params.after_merge.unwrap_or_default())?;
     let skill = params.skill;
     if let Some(name) = &skill
         && (name.is_empty() || name.starts_with('/') || name.contains(char::is_whitespace))
@@ -92,7 +119,14 @@ pub fn checked(params: SetStartSettingsParams) -> Result<Kept, RpcError> {
             "These are too many files to copy. Pick the folder they are in instead.",
         ));
     }
-    Ok(Kept { skill, files })
+    Ok(Asked {
+        kept: Kept {
+            skill,
+            files,
+            after_merge,
+        },
+        command,
+    })
 }
 
 /// The path with `/` between its parts, once it is sure to stay inside the project's folder.
@@ -175,6 +209,7 @@ mod tests {
                         &Kept {
                             skill,
                             files: vec![],
+                            after_merge: None,
                         },
                     )?;
                     with_skill(db, &id, "Go")
