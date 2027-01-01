@@ -259,6 +259,15 @@ impl Agent {
         self.ask(HookPoint::AfterTool, call, input, output).await;
     }
 
+    /// The command goes on in the background and prints into `file`.
+    pub async fn left_printing(&mut self, call: &str, command: &str, file: &Path) {
+        let input = json!({ "command": command, "run_in_background": true });
+        let output = json!({
+            "stdout": "", "stderr": "", "backgroundTaskId": "b3", "backgroundOutputPath": file,
+        });
+        self.ask(HookPoint::AfterTool, call, input, output).await;
+    }
+
     /// The same for one that began in the foreground.
     pub async fn moved_to_background(&mut self, call: &str, command: &str) {
         let input = json!({ "command": command });

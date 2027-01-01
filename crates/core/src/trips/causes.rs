@@ -131,10 +131,19 @@ const NOT_POWERSHELL: [(&str, &str); 3] = [
     ("The '<' operator is reserved for future use", "<"),
 ];
 
+/// What begins a line of code and is no program. ImageMagick's `import` only takes pictures of an
+/// X screen.
+const CODE_WORDS: [&str; 14] = [
+    "import", "from", "def", "class", "const", "var", "print", "async", "await", "try", "except",
+    "finally", "with", "raise",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cause {
     pub kind: TripKind,
     pub name: String,
+    /// How the Python without the library was started, such as `py -3.12`; `None` for `python`.
+    pub python: Option<String>,
     /// It is missing in the project, not on the whole device.
     pub in_project: bool,
 }
@@ -152,8 +161,11 @@ pub struct Ran<'a> {
 /// Every cause its output names, each once.
 pub fn of(ran: &Ran) -> BTreeSet<Cause> {
     let mut programs = Vec::new();
-    collect(ran.command, ran.shell, &mut programs, 0);
-    let names: Vec<String> = programs.iter().map(commands::program).collect();
+    match ran.shell {
+        Shell::Bash => collect(&without_code(ran.command), ran.shell, &mut programs, 0),
+        Shell::PowerShell => collect(ran.command, ran.shell, &mut programs, 0),
+    }
+    let names: Vec<String> = programs.iter().map(Started::name).collect();
     if names.iter().any(|name| ELSEWHERE.contains(&name.as_str())) {
         return BTreeSet::new();
     }
@@ -163,20 +175,118 @@ pub fn of(ran: &Ran) -> BTreeSet<Cause> {
         ran,
         only_reads,
         own_python: has_own_python(ran.command, &programs),
+        python: python_of(&programs),
         names,
     };
     let printed = without_colours(ran.printed);
     printed.lines().filter_map(|line| look.at(line)).collect()
 }
 
+/// Bash's line without the text of its heredocs, which the shell runs as commands when the quotes
+/// around it break. What is a shell's to run stays.
+fn without_code(command: &str) -> String {
+    let mut kept = Vec::new();
+    let mut lines = command.lines();
+    while let Some(line) = lines.next() {
+        kept.push(line);
+        if gives_to_shell(line) {
+            continue;
+        }
+        for end in heredoc_ends(line) {
+            let is_end = |line: &str| {
+                let after = line.trim_start().strip_prefix(end.as_str());
+                after.is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+            };
+            // Without an end it is none, such as the `<<` of a sum.
+            if let Some(at) = lines.clone().position(is_end) {
+                kept.extend(lines.nth(at));
+            }
+        }
+    }
+    kept.join("\n")
+}
+
+/// Whether a shell reads what the line gives to read, as `bash <<E` does and `bash -c '…'` does not.
+fn gives_to_shell(line: &str) -> bool {
+    let commands = commands::split(line, Shell::Bash);
+    commands.iter().any(|command| {
+        let words = started(&command.words);
+        let program = words.first().map(commands::program);
+        program.is_some_and(|name| commands::is_shell(&name))
+            && commands::given_to_shell(words).is_none()
+    })
+}
+
+/// What ends each heredoc that the line begins.
+fn heredoc_ends(line: &str) -> Vec<String> {
+    let mut ends = Vec::new();
+    let mut rest = line;
+    while let Some((_, after)) = rest.split_once("<<") {
+        let word = after.trim_start_matches('-').trim_start();
+        let word = word.trim_start_matches(['\'', '"', '\\']);
+        let is_part = |c: char| c.is_alphanumeric() || c == '_';
+        let end: String = word.chars().take_while(|c| is_part(*c)).collect();
+        if !after.starts_with('<') && !end.is_empty() {
+            ends.push(end);
+        }
+        rest = after.trim_start_matches('<');
+    }
+    ends
+}
+
+/// The start of a command: its program and the word after it.
+struct Started {
+    program: Word,
+    next: Option<Word>,
+}
+
+impl Started {
+    fn name(&self) -> String {
+        commands::program(&self.program)
+    }
+
+    /// The Python it runs something in, in words that start the same one again.
+    fn python(&self) -> Option<String> {
+        let only_asks = |word: &Word| ["--version", "-V"].contains(&word.text.as_str());
+        if self.next.as_ref().is_some_and(only_asks) {
+            return None;
+        }
+        let name = self.name();
+        let is_version = |text: &str| text.chars().all(|c| c.is_ascii_digit() || ".-".contains(c));
+        if name == "py" {
+            let next = self.next.as_ref().map(|word| word.text.as_str());
+            let version = next.filter(|next| {
+                let version = next.strip_prefix("-V:").or(next.strip_prefix('-'));
+                version.is_some_and(|version| {
+                    version.starts_with(|c: char| c.is_ascii_digit()) && is_version(version)
+                })
+            });
+            return Some(version.map_or(name, |version| format!("py {version}")));
+        }
+        let version = name.strip_prefix("python")?;
+        is_version(version).then_some(name)
+    }
+}
+
+/// The Python of the line. Of several it is `python`, which most things are installed in.
+fn python_of(programs: &[Started]) -> Option<String> {
+    let mut pythons = programs.iter().filter_map(Started::python);
+    let first = pythons.next()?;
+    let is_usual = |python: &str| python == "python";
+    (!is_usual(&first) && !pythons.any(|it| is_usual(&it))).then_some(first)
+}
+
 /// The programs a line runs, those in the lines it gives to other shells included.
-fn collect(line: &str, shell: Shell, found: &mut Vec<Word>, depth: usize) {
+fn collect(line: &str, shell: Shell, found: &mut Vec<Started>, depth: usize) {
     for command in commands::split(line, shell) {
         let words = started(&command.words);
         let Some(first) = words.first() else {
             continue;
         };
-        found.push(first.clone());
+        found.push(Started {
+            program: first.clone(),
+            next: words.get(1).cloned(),
+        });
         if depth < 3
             && let Some((inner, shell)) = commands::given_to_shell(words)
         {
@@ -216,13 +326,13 @@ fn started(mut words: &[Word]) -> &[Word] {
 }
 
 /// Whether the Python it runs is not the one the device's `python` starts.
-fn has_own_python(command: &str, programs: &[Word]) -> bool {
+fn has_own_python(command: &str, programs: &[Started]) -> bool {
     let manages = ["uv", "uvx", "poetry", "pipenv", "conda", "pipx"];
     command.contains("venv")
-        || programs.iter().any(|word| {
-            let name = commands::program(word);
+        || programs.iter().any(|it| {
+            let name = it.name();
             manages.contains(&name.as_str())
-                || (name.starts_with("py") && word.text.contains(['/', '\\']))
+                || (name.starts_with("py") && it.program.text.contains(['/', '\\']))
         })
 }
 
@@ -260,6 +370,7 @@ struct Look<'a> {
     names: Vec<String>,
     only_reads: bool,
     own_python: bool,
+    python: Option<String>,
 }
 
 impl Look<'_> {
@@ -301,7 +412,13 @@ impl Look<'_> {
         if !is_name(name) || name.contains(['.', '-']) || self.is_own_module(name) {
             return None;
         }
-        cause(TripKind::PythonLibrary, name, self.own_python || its_own)
+        let in_project = self.own_python || its_own;
+        Some(Cause {
+            kind: TripKind::PythonLibrary,
+            name: name.to_owned(),
+            python: self.python.clone().filter(|_| !in_project),
+            in_project,
+        })
     }
 
     fn is_own_module(&self, name: &str) -> bool {
@@ -482,9 +599,11 @@ fn node(line: &str) -> Option<Cause> {
 }
 
 fn cause(kind: TripKind, name: &str, in_project: bool) -> Option<Cause> {
-    Some(Cause {
+    let is_code = kind == TripKind::Program && CODE_WORDS.contains(&name);
+    (!is_code).then(|| Cause {
         kind,
         name: name.to_owned(),
+        python: None,
         in_project,
     })
 }
@@ -640,6 +759,56 @@ mod tests {
                 ["python_library jwt in the project"]
             );
         }
+    }
+
+    #[test]
+    fn the_python_that_failed_is_told() {
+        for (command, started) in [
+            ("python a.py", None),
+            ("pytest -q", None),
+            ("python3 a.py | tail -3", Some("python3")),
+            ("cd out && python3.12.exe -m shot", Some("python3.12")),
+            ("py a.py", Some("py")),
+            ("py -3.12 -m shot", Some("py -3.12")),
+            ("py -V:3.13 a.py", Some("py -V:3.13")),
+            ("py -m shot", Some("py")),
+            ("py - <<'E'\nfrom PIL import Image\nE", Some("py")),
+            ("python a.py || python3 a.py", None),
+            ("python3 a.py || python a.py", None),
+            ("python3 --version; py a.py", Some("py")),
+            (".venv/Scripts/python3 a.py", None),
+        ] {
+            let found = of(&Ran {
+                shell: Shell::Bash,
+                command,
+                printed: "ModuleNotFoundError: No module named 'PIL'",
+                cwd: Path::new(r"D:\work\shop"),
+                workdir: Path::new(r"D:\work\shop"),
+            });
+            assert_eq!(found.len(), 1, "{command}");
+            let python = found.first().unwrap().python.as_deref();
+            assert_eq!(python, started, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_word_of_code_in_the_command_is_no_missing_program() {
+        let not_found = |name: &str| format!("/usr/bin/bash: line 3: {name}: command not found");
+        let broken =
+            "bash -c \"python - <<'E'\nfrom PIL import Image\nshow \"a\" b\nload c\nE\"\njq . a";
+        for word in ["from", "show", "load"] {
+            assert_eq!(bash(broken, &not_found(word)), NOTHING, "{word}");
+        }
+        assert_eq!(bash(broken, &not_found("jq")), ["program jq"]);
+        let inline = "python -c 'print('a')\nimport json\n'\nimport json";
+        assert_eq!(bash(inline, &not_found("import")), NOTHING);
+        let after = "cat > a.json <<-\"E\"\n{}\nE\njq . a.json";
+        assert_eq!(bash(after, &not_found("jq")), ["program jq"]);
+        for run in ["bash <<'E'\njq . a\nE", "cat <<E | bash\njq . a\nE"] {
+            assert_eq!(bash(run, &not_found("jq")), ["program jq"], "{run}");
+        }
+        let sum = "echo $((1<<n))\njq . a";
+        assert_eq!(bash(sum, &not_found("jq")), ["program jq"]);
     }
 
     #[test]

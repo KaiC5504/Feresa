@@ -70,6 +70,37 @@ describe("what Claude keeps failing on", () => {
     expect((screen.getByRole("button", { name: "Install Pillow" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("keeps the row that says why, whatever another device lists meanwhile", async () => {
+    const [here, laptop] = [fakeWith([pillow, pgrep, { ...jq, id: "4" }, ui]), fakeWith([])];
+    const request = here.request;
+    let fail = (_: Error) => {};
+    here.request = (async (method: never, params: never) => {
+      if (method === "trips.install") await new Promise((_, no) => (fail = no));
+      return request(method, params);
+    }) as typeof request;
+    const theirs = laptop.request;
+    let listed: Trip[] = [];
+    laptop.request = (async (method: never, params: never) => (method === "trips.list" ? listed : theirs(method, params))) as typeof theirs;
+    await show([
+      { id: "here", conn: here },
+      { id: "l", name: "Laptop", conn: laptop },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Install jq" }));
+    await settle();
+
+    listed = [1, 2, 3].map((at) => ({ ...pgrep, id: `${at}`, name: `other${at}`, times: 100 + at }));
+    await laptop.request("trips.set_by_itself", { on: false });
+    await vi.waitFor(() => expect(names()).toEqual(["other3 does not work in Bash", "other2 does not work in Bash", "jq is not installed"]));
+    fail(new RpcFailure("bad_request", "jq was not installed. No network."));
+    await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe("jq was not installed. No network."));
+    await laptop.request("trips.set_by_itself", { on: false });
+    await settle();
+    expect(names()).toContain("jq is not installed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Take jq off the list" }));
+    await vi.waitFor(() => expect(names()).toEqual(["other3 does not work in Bash", "other2 does not work in Bash", "other1 does not work in Bash"]));
+  });
+
   it("says when chats find it only after a restart", async () => {
     const conn = fakeWith([jq]);
     const request = conn.request;

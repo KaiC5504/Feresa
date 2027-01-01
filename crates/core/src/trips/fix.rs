@@ -105,10 +105,11 @@ async fn first_message(
             if days == 1 { "" } else { "s" }
         ),
     ];
+    if let Some(python) = &trip.python {
+        known.push(format!("The Python it is missing for: `{python}`"));
+    }
     if trip.kind == TripKind::Path && trip.project.is_some() {
-        let own = trip.clone();
-        let places = tokio::task::spawn_blocking(move || super::places::of(&[own]));
-        let places = places.await.map_err(|err| internal(err.into()))?;
+        let places = core.trips.slow.places(std::slice::from_ref(trip)).await;
         if let Some(found) = places.get(&trip.id) {
             known.push(match found.is_empty() {
                 true => "Nothing else in the project has that name".into(),
