@@ -1,5 +1,6 @@
 import type { Input } from "electron";
 import type { SitePermission } from "../../src/browser/shell";
+import type { AskedFile } from "../kept";
 import { nativeAs } from "../native";
 import type { Special } from "./hiding";
 
@@ -62,7 +63,7 @@ export interface AdBlock {
   special(address: string, page: string): Special[];
 }
 
-export type Wanted = { page: string; site: string; permission?: SitePermission; scheme?: string; byOwner: boolean };
+export type Wanted = { page: string; site: string; permission?: SitePermission; scheme?: string; file?: AskedFile; byOwner: boolean };
 
 /** Every ticket is answered in `takeAnswers`, at once when the owner is not to be asked. */
 export interface PageAsks {

@@ -24,6 +24,7 @@ export const LASTING = [
   "apps/desktop/electron/beside/said.ts",
   "apps/desktop/electron/kept.ts",
   "apps/desktop/electron/pages/mark.ts",
+  "apps/desktop/electron/pages/pickers.ts",
   "apps/desktop/electron/pages/stores.ts",
   "apps/desktop/electron/pages/watch.ts",
   "apps/desktop/electron/simulator/parts.ts",

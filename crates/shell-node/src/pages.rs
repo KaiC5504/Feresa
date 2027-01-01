@@ -395,11 +395,19 @@ impl Drop for Ticket {
 }
 
 #[derive(Deserialize)]
+struct WantedFile {
+    path: String,
+    folder: bool,
+    writes: bool,
+}
+
+#[derive(Deserialize)]
 struct Wanted {
     page: String,
     site: String,
     permission: Option<Permission>,
     scheme: Option<String>,
+    file: Option<WantedFile>,
     #[serde(rename = "byOwner")]
     by_owner: bool,
 }
@@ -438,10 +446,15 @@ impl PageAsks {
     #[napi]
     pub fn add(&mut self, wanted: Value, ticket: u32) -> Result<Value> {
         let wanted: Wanted = read(wanted)?;
-        let wish = match (wanted.permission, wanted.scheme) {
-            (Some(permission), _) => Wish::Permission { permission },
-            (None, Some(scheme)) => Wish::Program { scheme },
-            (None, None) => return Err(refused("Nothing is asked for.")),
+        let wish = match (wanted.permission, wanted.scheme, wanted.file) {
+            (Some(permission), ..) => Wish::Permission { permission },
+            (None, Some(scheme), _) => Wish::Program { scheme },
+            (None, None, Some(file)) => Wish::File {
+                path: file.path,
+                folder: file.folder,
+                writes: file.writes,
+            },
+            (None, None, None) => return Err(refused("Nothing is asked for.")),
         };
         let answer = Ticket {
             number: ticket,

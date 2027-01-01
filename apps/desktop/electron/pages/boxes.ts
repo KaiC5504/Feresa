@@ -4,6 +4,7 @@ import type { BoxFrom, KeptPages } from "../kept";
 import type { Pages } from "../pages";
 import type { Commands, Shell } from "../shell";
 import type { OpenPage } from "./page";
+import { isOfFiles } from "./pickers";
 import { isOfStores } from "./stores";
 import { isOfPrinting } from "./watch";
 import type { BoxAnswer, PageBox } from "../../src/shell/pageBox";
@@ -165,6 +166,10 @@ export class Boxes {
       if (isOfStores(messageText)) {
         const kept = this.pages.stores.answer(page, frame?.url, messageText, defaultPromptText);
         return answer(kept !== undefined, kept ?? "");
+      }
+      if (isOfFiles(messageText)) {
+        void this.pages.asking.files.hear(page, frame?.origin, defaultPromptText).catch((error: Error) => console.error(`a page was not answered about its files: ${error.message}`));
+        return answer(true, "");
       }
       // Claude's own tools answer it over the page's line.
       if (page.claude) return;
