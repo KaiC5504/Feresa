@@ -342,8 +342,6 @@ nonisolated struct Moment {
         return Array(stride(from: 0, to: 60, by: every))
     }
 
-    // MARK: As HTML writes them
-
     private static func read(_ text: String, _ kind: Kind) -> Int? {
         func parts(_ text: Substring, _ mark: Character, _ count: Int) -> [Int]? {
             let parts = text.split(separator: mark, omittingEmptySubsequences: false)
@@ -416,8 +414,6 @@ nonisolated struct Moment {
         let text = String(number)
         return String(repeating: "0", count: Swift.max(0, least - text.count)) + text
     }
-
-    // MARK: The calendar
 
     static func floor(_ a: Int, _ b: Int) -> Int { (a >= 0 ? a : a - b + 1) / b }
 

@@ -358,6 +358,8 @@ private struct FilesAsk: View {
     @State private var sending: (done: Int, of: Int)?
     @State private var trouble: String?
     @State private var work: Task<Void, Never>?
+    /// A folder that broke off goes on with what the PC does not have yet.
+    @State private var begun: (folder: URL, id: String, given: Set<URL>)?
 
     init(thread: String, several: Bool, accepts: [String], folder: Bool, give: @escaping ([String]) -> Void) {
         (self.thread, self.several, self.accepts, self.folder, self.give) = (thread, several, PageAccepts(accepts), folder, give)
@@ -440,9 +442,9 @@ private struct FilesAsk: View {
 
     private var hasCamera: Bool {
         #if DEBUG
-        if model.demo != nil { return accepts.images }
+        if model.demo != nil { return accepts.camera }
         #endif
-        return accepts.images && CameraPage.isThere
+        return accepts.camera && CameraPage.isThere
     }
 
     private func shoot() {
@@ -474,7 +476,7 @@ private struct FilesAsk: View {
 
     /// One after another, so that there is never a second copy of the whole folder on the phone.
     private func send(folder: URL) {
-        works(on: 1) {
+        works(on: 1, goesOn: true) {
             let lent = folder.startAccessingSecurityScopedResource()
             defer { if lent { folder.stopAccessingSecurityScopedResource() } }
             let entries = try await GivenFolder.read(folder).entries
@@ -482,26 +484,34 @@ private struct FilesAsk: View {
                 (sending, trouble) = (nil, "“\(folder.lastPathComponent)” has no files in it.")
                 return
             }
-            let id = UUID().uuidString.lowercased()
-            for (at, entry) in entries.enumerated() {
+            if begun?.folder != folder { begun = (folder, UUID().uuidString.lowercased(), []) }
+            guard let id = begun?.id else { return }
+            for (at, entry) in entries.enumerated() where begun?.given.contains(entry.file) != true {
                 sending = (at, entries.count)
                 _ = try await model.givePageFile(Files.taken(entry.file), in: thread, folder: id, folders: entry.folders)
                 try Task.checkCancellation()
+                begun?.given.insert(entry.file)
             }
             give([id])
         }
     }
 
-    private func works(on count: Int, _ job: @escaping () async throws -> Void) {
+    private func works(on count: Int, goesOn: Bool = false, _ job: @escaping () async throws -> Void) {
         (sending, trouble) = ((0, count), nil)
         work = Task {
             let time = MoreTime()
-            defer { time.end() }
+            // Once the screen locks, iOS soon stops the sending.
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer {
+                UIApplication.shared.isIdleTimerDisabled = false
+                time.end()
+            }
             do {
                 try await job()
             } catch {
                 guard !Task.isCancelled else { return }
-                (sending, trouble) = (nil, error.localizedDescription)
+                let isPart = goesOn && begun?.given.isEmpty == false
+                (sending, trouble) = (nil, error.localizedDescription + (isPart ? " Choose the folder again to go on." : ""))
             }
         }
     }
@@ -512,7 +522,8 @@ struct PageAccepts {
     let types: [UTType]
     /// Nil when it takes neither photos nor videos.
     let photos: PHPickerFilter?
-    let images: Bool
+    /// The camera gives a JPEG.
+    let camera: Bool
 
     init(_ accepts: [String]) {
         let known = accepts.map { one -> UTType? in
@@ -529,7 +540,7 @@ struct PageAccepts {
         let types = known.isEmpty || known.contains { $0 == nil || $0?.isDynamic == true } ? [.item] : known.compactMap(\.self)
         let images = types.contains { $0 == .item || $0.conforms(to: .image) }
         let videos = types.contains { $0 == .item || $0.conforms(to: .movie) }
-        (self.types, self.images) = (types, images)
+        (self.types, camera) = (types, types.contains { $0 == .item || UTType.jpeg.conforms(to: $0) })
         photos = images && videos ? .any(of: [.images, .videos]) : images ? .images : videos ? .videos : nil
     }
 }

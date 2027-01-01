@@ -164,9 +164,11 @@ private extension Calendar {
         return DateComponents(calendar: self, year: year, month: month, day: day)
     }
 
-    /// The calendar on the screen has an end; a field without one gets a hundred years around what it holds.
+    /// The calendar on the screen has an end; a field without one gets a hundred years around what it holds and around
+    /// today, as pages put the year 1 or 9999 for "none".
     func span(_ days: ClosedRange<Int>, around at: Int) -> DateInterval {
-        let (low, high) = (max(days.lowerBound, at - 36_525), min(days.upperBound, at + 36_525))
+        let today = Calendar.days.dateComponents([.year, .month, .day], from: .now).pageDay ?? at
+        let (low, high) = (max(days.lowerBound, min(at, today) - 36_525), min(days.upperBound, max(at, today) + 36_525))
         let (from, to) = (date(from: parts(ofDay: low)) ?? .distantPast, date(from: parts(ofDay: high)) ?? .distantFuture)
         return DateInterval(start: from, end: max(from, to))
     }
