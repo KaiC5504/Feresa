@@ -154,6 +154,7 @@ LOGS=$HERE/logs
 app="$HERE/DerivedData/Build/Products/Release-iphoneos/Feresa.app"
 read -r was build < "$HERE/signed" 2>/dev/null || exit __NOT_BUILT__
 [ "$was" = "$tree" ] && codesign --verify --deep --strict "$app" 2>/dev/null || exit __NOT_BUILT__
+[ -z "$(find "$HERE/profiles" -name '*.mobileprovision' -newer "$HERE/signed")" ] || exit __NOT_BUILT__
 echo "build $build is ready"
 """
 
@@ -325,7 +326,10 @@ def push() -> str:
         git("add", "-A", env=env)
         tree = git("write-tree", env=env)
     commit = git("commit-tree", tree, "-m", "working tree")
-    subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT, check=True)
+    sent = subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT)
+    if sent.returncode:
+        must_on_mac("plain", "true")
+        sys.exit(1)
     return tree
 
 
@@ -333,7 +337,8 @@ def on_mac(kind: str, script: str, simulator: tuple[str, str] = SIMULATOR) -> in
     for name, value in {"__APP_ID__": APP_ID, "__SIMULATOR__": simulator[0], "__DEVICE__": simulator[1]}.items():
         script = script.replace(name, value)
     # Bytes, not text: on Windows a text pipe sends \r\n, and bash then reads `set -e\r`.
-    ssh = ["ssh", "-o", "BatchMode=yes", "mac", "~/.mac-dev/bin/mac-run", kind]
+    # A Mac that falls asleep would otherwise hold the run up for hours.
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "mac", "~/.mac-dev/bin/mac-run", kind]
     return subprocess.run(ssh, input=script.encode()).returncode
 
 

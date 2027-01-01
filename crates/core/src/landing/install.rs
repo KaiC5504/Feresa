@@ -26,6 +26,7 @@ use crate::{Core, copied, git, lock, phone, start_settings, worktrees};
 const AWAY: i32 = 75;
 /// No branch can start with a dot, so no session's worktree has this name.
 const CHECKOUT: &str = ".app-install";
+const FETCHED: &str = "refs/feresa/app-install";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// The first tries come soon, as the owner was just told; the later ones this many times as far
 /// apart.
@@ -36,6 +37,7 @@ const NOT_AGAIN_WITHIN: Duration = Duration::from_secs(60);
 const SAID_CHARS: usize = 300;
 /// Starts every line a chat gets.
 const APP: &str = "iPhone app";
+const STOPPED: &str = "You stopped the install of the iPhone app";
 
 /// What Feresa knows of a project's app.
 #[derive(Default, Serialize, Deserialize)]
@@ -171,6 +173,13 @@ pub(super) fn to_try(core: &Core) -> Vec<ProjectId> {
     due.map(|(project, _)| project.clone()).collect()
 }
 
+/// What is due for the project is held back, so its app is not tried sooner than in `pause`.
+pub(super) fn not_before(core: &Core, project: &ProjectId, pause: Duration) {
+    if let Some(away) = lock(&core.landings.away).get_mut(project) {
+        away.next = away.next.max(Instant::now() + pause);
+    }
+}
+
 /// When the next one is to be tried that is not being tried now.
 pub(super) fn next_try(core: &Core) -> Option<Instant> {
     let running = lock(&core.landings.running);
@@ -199,10 +208,16 @@ pub(crate) fn phone_is_here(core: &Core) {
 /// From the owner: the session's app waits no more, until the next merge. `false` when it did not.
 pub(super) async fn give_up(core: &Arc<Core>, session: &SessionId) -> Result<bool, RpcError> {
     let found = {
+        let mut running = lock(&core.landings.running);
         let mut away = lock(&core.landings.away);
         let is_its = |away: &Away| away.of.iter().any(|(of, _)| of == session);
         let project = away.iter().find(|(_, away)| is_its(away));
         let project = project.map(|(project, _)| project.clone());
+        // The next try may have begun already, without showing yet.
+        let tried = project.clone().map(|project| (project, Job::Install));
+        if let Some(tried) = tried.and_then(|key| running.get_mut(&key)) {
+            tried.halted = true;
+        }
         project.and_then(|project| away.remove_entry(&project))
     };
     let Some((project, away)) = found else {
@@ -296,6 +311,7 @@ pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
     let sessions = of.iter().map(|kept| (kept.session.clone(), kept.pull));
     runs.shows(sessions.collect(), Some(stop), &of).await;
     let tried = match target {
+        _ if runs.is_halted() => Tried::Stopped,
         Ok(target) => attempt(runs, &project, &install, target, stopped).await,
         Err(err) => {
             tracing::warn!("fetching what to install failed: {err:#}");
@@ -322,8 +338,7 @@ pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
             (state.commit, Some((How::Away, said)))
         }
         Tried::Stopped => {
-            let text = "You stopped the install of the iPhone app";
-            runs.say_to_each(&of, text).await;
+            runs.say_to_each(&of, STOPPED).await;
             (state.commit, None)
         }
         Tried::Failed(why) => {
@@ -338,34 +353,49 @@ pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
         tries: tries + 1,
         notified,
     });
-    keep(runs, commit, last).await?;
+    if !keep(runs, commit, last).await? {
+        runs.say_to_each(&of, STOPPED).await;
+    }
     runs.did(&merged, told).await?;
     runs.shows(Vec::new(), None, &of).await;
     Ok(())
 }
 
-async fn keep(runs: &Runs, commit: Option<String>, last: Option<Last>) -> anyhow::Result<()> {
-    let core = &runs.core;
-    {
-        let mut away = lock(&core.landings.away);
-        match last.as_ref().filter(|last| last.how == How::Away) {
+/// `false` when the app would wait for the iPhone, but the owner pressed Stop meanwhile.
+async fn keep(runs: &Runs, commit: Option<String>, last: Option<Last>) -> anyhow::Result<bool> {
+    let waits = last.clone().filter(|last| last.how == How::Away);
+    save(runs, commit.clone(), last).await?;
+    let is_halted = {
+        // Stop takes both as well, so it comes either before this or after it.
+        let running = lock(&runs.core.landings.running);
+        let mut away = lock(&runs.core.landings.away);
+        let its = running.get(&(runs.project.clone(), Job::Install));
+        let is_halted = waits.is_some() && its.is_some_and(|it| it.halted);
+        match waits.filter(|_| !is_halted) {
             Some(last) => {
-                let pause = core.config.landing.install_again;
+                let pause = runs.core.config.landing.install_again;
                 let pause = match last.tries {
                     0..=SOON_TRIES => pause,
                     _ => pause * LATER,
                 };
                 let now = Instant::now();
-                away.insert(runs.project.clone(), Away::new(last, now, now + pause));
+                away.insert(runs.project.clone(), Away::new(&last, now, now + pause));
             }
             None => drop(away.remove(&runs.project)),
         }
+        is_halted
+    };
+    if is_halted {
+        save(runs, commit, None).await?;
     }
+    Ok(!is_halted)
+}
+
+async fn save(runs: &Runs, commit: Option<String>, last: Option<Last>) -> anyhow::Result<()> {
     let key = key(&runs.project);
     let state = State { commit, last };
-    core.store
-        .call(move |db| stored::set(db, &key, &state))
-        .await
+    let store = &runs.core.store;
+    store.call(move |db| stored::set(db, &key, &state)).await
 }
 
 /// The newest commit of the main branch on GitHub.
@@ -384,16 +414,24 @@ async fn newest(core: &Core, project: &Project) -> anyhow::Result<String> {
                 .to_owned()
         }
     };
-    let here = format!("refs/remotes/origin/{main}");
-    let branch = format!("+refs/heads/{main}:{here}");
-    let fetch = ["fetch", "-q", "origin", &branch];
+    // The project's own command may fetch at the same moment, and git lets only one of two change
+    // `origin/main`. Without `--refmap=` this would change that too.
+    let branch = format!("+refs/heads/{main}:{FETCHED}");
+    let fetch = [
+        "fetch",
+        "-q",
+        "--no-write-fetch-head",
+        "--refmap=",
+        "origin",
+        &branch,
+    ];
     let fetched = git::output_within(repo, &fetch, FETCH_TIMEOUT).await?;
     anyhow::ensure!(
         fetched.status.success(),
         "git said: {}",
         String::from_utf8_lossy(&fetched.stderr).trim()
     );
-    Ok(worktrees::rev(repo, &here).await?.trim().to_owned())
+    Ok(worktrees::rev(repo, FETCHED).await?.trim().to_owned())
 }
 
 /// Whether the app is another one than at `installed`. So it is when nobody can tell.

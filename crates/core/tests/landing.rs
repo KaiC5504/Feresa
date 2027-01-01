@@ -59,6 +59,11 @@ fn tries_once(config: &mut CoreConfig) {
     config.landing.install_again = NEVER;
 }
 
+fn looks_when_told(config: &mut CoreConfig) {
+    set_up(config);
+    config.landing.look_every = NEVER;
+}
+
 fn answer(repository: &Value) -> String {
     json!({"data": {"repository": repository}}).to_string()
 }
@@ -353,6 +358,12 @@ impl Work {
 
     /// Commits this file and hands it over, with its checks still running.
     async fn lands(&mut self, file: &str) {
+        self.commits(file);
+        pull_is("OPEN", &self.head, &[RUNS]);
+        self.hands_over().await.unwrap();
+    }
+
+    fn commits(&mut self, file: &str) {
         let folder = Path::new(&self.session.workdir);
         let path = folder.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -362,8 +373,6 @@ impl Work {
         self.head = lab::git(folder, &["rev-parse", "HEAD"]).trim().to_owned();
         self.is_pushed();
         self.is_on_github();
-        pull_is("OPEN", &self.head, &[RUNS]);
-        self.hands_over().await.unwrap();
     }
 
     fn passes(&self) {
@@ -1388,6 +1397,10 @@ async fn an_iphone_that_is_away_is_tried_until_it_is_there() {
     };
     work.until_shown("the bar says so", waits).await;
     until("it is tried again", || lines_of(&tries).len() > 2).await;
+    work.lands("docs/b").await;
+    work.passes();
+    let newest = || lines_of(&tries).last() == Some(&work.head);
+    until("the newest merge is tried", newest).await;
     work.lab = work.lab.restart().await;
     work.client = work.lab.client().await;
     let before = lines_of(&tries).len();
@@ -1399,7 +1412,8 @@ async fn an_iphone_that_is_away_is_tried_until_it_is_there() {
     let lines = work.lines().await;
     assert_eq!(
         count(&lines, "iPhone app not installed yet: unlock the iPhone"),
-        1
+        2,
+        "once for each merge"
     );
     assert_eq!(count(&lines, "installed build 8"), 1);
     work.lab.stop().await;
@@ -1420,6 +1434,94 @@ async fn the_owner_ends_the_wait_for_the_iphone() {
     work.until_nothing_waits().await;
     let again = work.client.call::<LandingStop>(stop).await;
     assert!(again.unwrap_err().message.contains("has ended already"));
+    work.lab.stop().await;
+}
+
+/// The bar says so only once what was merged is fetched, which takes as long as GitHub does.
+#[tokio::test]
+async fn the_owner_ends_the_wait_while_the_next_try_begins() {
+    let mut work = Work::new().await;
+    let (tries, log) = work.beside("tries.txt");
+    let command = format!("echo try >> '{log}'; echo unlock it; exit 75");
+    work.installs_after_a_merge(&command).await;
+    work.lands("ios/a").await;
+    work.passes();
+    work.until_line("iPhone app not installed yet").await;
+
+    let (asked, asks) = work.beside("asked.txt");
+    let (go, goes) = work.beside("go.txt");
+    let (script, slow) = work.beside("slow.sh");
+    let text = format!(
+        "echo >> '{asks}'; while [ ! -f '{goes}' ]; do sleep 0.05; done; exec git upload-pack \"$@\""
+    );
+    std::fs::write(script, text).unwrap();
+    let slow = format!("sh '{slow}'");
+    work.lab.git(&["config", "remote.origin.uploadpack", &slow]);
+    until("the next try fetches", || asked.exists()).await;
+    let before = lines_of(&tries).len();
+    let stop = LandingCancelParams {
+        session_id: work.session.id.clone(),
+    };
+    work.client.call::<LandingStop>(stop).await.unwrap();
+    std::fs::write(go, "").unwrap();
+    work.until_line("You stopped the install of the iPhone app")
+        .await;
+    work.until_nothing_waits().await;
+    assert_eq!(lines_of(&tries).len(), before);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_owner_stops_an_install() {
+    let mut work = Work::new().await;
+    work.installs_after_a_merge("sleep 1000").await;
+    work.lands("ios/a").await;
+    // Pushing it made that one.
+    work.lab
+        .git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    work.passes();
+    let installs =
+        |it: Option<&Landing>| it.is_some_and(|it| it.after == Some(AfterMergeStep::Installs));
+    work.until_shown("it is installed", installs).await;
+    let main = ["for-each-ref", "refs/remotes/origin/main"];
+    let main = lab::git(&work.lab.repo(), &main);
+    assert_eq!(main, "", "a command that fetches as well would fail");
+    let stop = LandingCancelParams {
+        session_id: work.session.id.clone(),
+    };
+    work.client.call::<LandingStop>(stop).await.unwrap();
+    work.until_line("You stopped the install of the iPhone app")
+        .await;
+    work.until_nothing_waits().await;
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
+/// The merge that came is held back for the one that still waits, and the iPhone is away.
+#[tokio::test]
+async fn an_app_that_is_held_back_does_not_ask_github_all_the_time() {
+    let mut work = Work::with(looks_when_told).await;
+    work.installs_after_a_merge("echo unlock it; exit 75").await;
+    work.commits("ios/a");
+    work.passes();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app not installed yet").await;
+    let (_other, _chat, _agent) = work.another_waits().await;
+    work.commits("ios/b");
+    work.passes();
+    work.hands_over().await.unwrap();
+    until("it is merged too", || merges().len() == 2).await;
+
+    let started = Instant::now();
+    loop {
+        let before = looks();
+        let why = "a slow machine asks less, and it is looked at until it has come to rest";
+        feresa_testing::pause(Duration::from_millis(500), why).await;
+        if looks() == before {
+            break;
+        }
+        assert!(started.elapsed() < TIMEOUT, "GitHub is asked on and on");
+    }
     work.lab.stop().await;
 }
 

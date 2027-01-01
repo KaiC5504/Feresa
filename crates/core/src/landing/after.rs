@@ -190,6 +190,8 @@ pub(super) struct Running {
     of: Vec<(SessionId, Option<u32>)>,
     /// For the owner.
     stop: Option<oneshot::Sender<()>>,
+    /// The owner pressed Stop, which can come too late for `stop`.
+    pub(super) halted: bool,
 }
 
 /// In the order the bar shows them.
@@ -227,16 +229,20 @@ pub(crate) async fn stop(core: &Arc<Core>, session: SessionId) -> Result<Empty, 
             let its = running.iter_mut().filter(|((_, its), _)| *its == job);
             let mut its = its.map(|(_, it)| it);
             let its = its.find(|it| it.of.iter().any(|(of, _)| *of == session))?;
-            Some(its.stop.take())
+            its.halted = true;
+            Some((job, its.stop.take()))
         })
     };
-    match stop {
-        // A second press finds it stopping already.
-        Some(stop) => drop(stop.map(|stop| stop.send(()))),
-        None => {
-            if !install::give_up(core, &session).await? {
-                return Err(conflict("What runs after the merge has ended already."));
-            }
+    let runs = stop.as_ref().map(|(job, _)| *job);
+    // A second press finds it stopping already.
+    if let Some((_, Some(stop))) = stop {
+        let _ = stop.send(());
+    }
+    if runs != Some(Job::Command) {
+        // An install that just ended may wait for the iPhone by now.
+        let gave_up = install::give_up(core, &session).await?;
+        if !gave_up && runs.is_none() {
+            return Err(conflict("What runs after the merge has ended already."));
         }
     }
     Ok(Empty {})
@@ -277,7 +283,12 @@ pub(super) fn start_due(
     for (project, job, since_ms) in due {
         let comes = |it: &Kept| it.waits() && !stuck.contains(&it.id);
         let more_to_come = all.iter().any(|it| comes(it) && it.project == project);
-        if more_to_come && now_ms() - since_ms < millis(core.config.landing.gather) {
+        let left = since_ms + millis(core.config.landing.gather) - now_ms();
+        if more_to_come && left > 0 {
+            if job == Job::Install {
+                let left = Duration::from_millis(left.unsigned_abs());
+                install::not_before(core, &project, left);
+            }
             continue;
         }
         match lock(&core.landings.running).entry((project.clone(), job)) {
@@ -298,6 +309,10 @@ pub(super) fn start_due(
             };
             if let Err(err) = ended {
                 tracing::error!("what follows a merge failed: {err:#}");
+                if runs.job == Job::Install {
+                    let pause = runs.core.config.landing.install_again;
+                    install::not_before(&runs.core, &runs.project, pause);
+                }
             }
         });
     }
@@ -444,6 +459,13 @@ impl Runs {
         }
     }
 
+    /// Whether the owner pressed Stop since the job began.
+    pub(super) fn is_halted(&self) -> bool {
+        let running = lock(&self.core.landings.running);
+        let its = running.get(&(self.project.clone(), self.job));
+        its.is_some_and(|it| it.halted)
+    }
+
     pub(super) async fn shows(
         &self,
         of: Vec<(SessionId, Option<u32>)>,
@@ -452,7 +474,7 @@ impl Runs {
     ) {
         let key = (self.project.clone(), self.job);
         if let Some(it) = lock(&self.core.landings.running).get_mut(&key) {
-            *it = Running { of, stop };
+            (it.of, it.stop) = (of, stop);
         }
         for kept in merged {
             if let Err(err) = show_now(&self.core, &kept.session).await {
