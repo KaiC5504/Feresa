@@ -8,6 +8,7 @@ mod files;
 mod local;
 mod part;
 mod script;
+mod texts;
 
 use local::is_local;
 pub(crate) use part::risky_part;
@@ -134,7 +135,7 @@ const SPEAKERS: [&str; 18] = [
     "rem",
 ];
 /// Programs that start what a text in their words says, also without a `-c` before it.
-const TEXT_STARTERS: [&str; 25] = [
+const TEXT_STARTERS: [&str; 33] = [
     "adb",
     "forfiles",
     "runas",
@@ -160,6 +161,14 @@ const TEXT_STARTERS: [&str; 25] = [
     "new-scheduledtaskaction",
     "set-itemproperty",
     "new-itemproperty",
+    "concurrently",
+    "conc",
+    "cross-env-shell",
+    "start-server-and-test",
+    "nodemon",
+    "hyperfine",
+    "watchexec",
+    "entr",
 ];
 const PREFIXES: [&str; 11] = [
     "sudo", "doas", "env", "nohup", "exec", "command", "time", "xargs", "busybox", "call", ".",
@@ -1072,6 +1081,15 @@ fn word_of(item: &Item) -> Option<&Word> {
     }
 }
 
+/// Whether an item goes on from the one before it with no space between.
+fn is_glued(item: &Item) -> bool {
+    match item {
+        Item::Word(word) => word.glued,
+        Item::Group(sub) => sub.glued,
+        Item::Body(_) => false,
+    }
+}
+
 fn flatten<'a>(items: &'a [Item], out: &mut Vec<&'a Word>) {
     for item in items {
         match item {
@@ -1331,9 +1349,13 @@ struct Study {
     /// How much text was read, as often as it was.
     read: usize,
     unpacked: bool,
-    /// The folders that archives went to, while it is certain that nothing went on from there.
+    /// The folders that archives went to, or else those named like the archives.
     unpacked_to: Vec<String>,
     unpacked_anywhere: bool,
+    /// One of the archives went to where the command was.
+    unpacked_here: bool,
+    /// The command went to a folder that came out of an archive.
+    in_archive: bool,
     values: HashMap<String, Value>,
     /// Files with something downloaded in them.
     files: Vec<String>,
@@ -1399,18 +1421,14 @@ impl Study {
         }
         let by_shell = !name.starts_with('$');
         let length = segment.items.len();
-        let glued = |item: &&Item| match item {
-            Item::Word(word) => word.glued,
-            Item::Group(sub) => sub.glued,
-            Item::Body(_) => false,
-        };
         // `NAME=value command` sets a variable for that command only.
         let split = if !by_shell {
             length
         } else if segment.sets_empty {
             0
         } else {
-            let more = segment.items.iter().skip(1).take_while(glued).count();
+            let more = segment.items.iter().skip(1);
+            let more = more.take_while(|item| is_glued(item)).count();
             length.min(1 + more)
         };
         let (value, rest) = segment.items.split_at(split);
@@ -1424,11 +1442,50 @@ impl Study {
             ..Value::default()
         };
         let name = name.rsplit([':', '$']).next().unwrap_or(name);
+        let raw = value.first().and_then(word_of);
+        let raw = raw.map_or("", |word| word.raw.as_str());
+        self.variable_run(name, raw, &known.flow, depth);
         self.values.insert(name.into(), known);
+        let rest = self.more_set(rest, segment, depth);
         if rest.is_empty() {
             return Flow::default();
         }
         self.command(rest, segment, Flow::default(), depth, sure)
+    }
+
+    /// Notes the other variables in `A=1 B=2 command`, and gives back what comes after them.
+    fn more_set<'a>(
+        &mut self,
+        mut items: &'a [Item],
+        segment: &Segment,
+        depth: usize,
+    ) -> &'a [Item] {
+        while let Some(Item::Word(word)) = items.first()
+            && let Some((name, text)) = texts::assigned(word)
+        {
+            let length = 1 + items
+                .iter()
+                .skip(1)
+                .take_while(|item| is_glued(item))
+                .count();
+            let (value, rest) = items.split_at(length);
+            let mut flow = self
+                .command(value, segment, Flow::default(), depth, false)
+                .quiet();
+            if word.quoted {
+                flow.holds.add(self.if_run(text, depth));
+            }
+            self.variable_run(name, text, &flow, depth);
+            let known = Value {
+                flow,
+                text: text.to_lowercase().chars().take(300).collect(),
+                by_shell: true,
+                ..Value::default()
+            };
+            self.values.insert(name.into(), known);
+            items = rest;
+        }
+        items
     }
 
     /// Whether there is no end to how texts lead to each other, which no honest command does.
@@ -1521,6 +1578,8 @@ impl Study {
         self.text_run(&command, code, &stdin);
         if self.in_script {
             self.statement(&command, &flow);
+        } else {
+            self.texts_run(&command, &given, &stdin, depth);
         }
 
         let reader = script::reader(&command);
@@ -1782,7 +1841,7 @@ impl Study {
         } else if self.is_prose
             || place.is_code(command, at)
             || (place.shell_at.is_none() && is_after_code_flag(command, at))
-            || TEXT_STARTERS.contains(&command.name)
+            || TEXT_STARTERS.contains(&texts::tool_of(command))
         {
             let flow = self.nested(code, stdin, depth, is_after_shell);
             if is_after_shell && (command.is_shell() || command.name == "ssh") {
@@ -2175,9 +2234,12 @@ impl Study {
         let put = put_by(command);
         let file = match redirect {
             Some(at) => command.after(at).find(|word| !is_flag(&word.text)),
-            None => put.as_ref().and_then(|(file, _)| *file),
+            None => put.as_ref().and_then(|put| put.file),
         };
-        let is_download = (fetched || stdin.fetched) && !command.speaks();
+        let is_download = (fetched
+            || stdin.fetched
+            || (flow.fetched && puts_given(command, redirect, put.as_ref())))
+            && !command.speaks();
         if let Some(file) = file
             && is_download
         {
@@ -2213,7 +2275,7 @@ impl Study {
                 body.or_else(|| shown(self))
             }
             _ => match (put, command.items) {
-                (Some((_, text)), _) => text.map(said_by).or(stdin.said),
+                (Some(put), _) => put.text.map(said_by).or(stdin.said),
                 (None, [Item::Word(word)]) if word.quoted && !command.called => Some(said_by(word)),
                 _ => None,
             },
@@ -2359,20 +2421,41 @@ fn said_by(word: &Word) -> Body {
     }
 }
 
+/// What a command that writes a file is given for it.
+struct Put<'a> {
+    file: Option<&'a Word>,
+    text: Option<&'a Word>,
+    /// The text comes from a bracket.
+    is_made: bool,
+}
+
+fn is_bracket(item: &Item) -> bool {
+    matches!(item, Item::Group(sub) if matches!(sub.open, Open::Round | Open::Dollar))
+}
+
 /// The file that `tee` or a command of PowerShell's writes, and the text that it is given for it.
-fn put_by<'a>(command: &Command<'a>) -> Option<(Option<&'a Word>, Option<&'a Word>)> {
+fn put_by<'a>(command: &Command<'a>) -> Option<Put<'a>> {
     let by_method = command.items.windows(2).find_map(|pair| match pair {
         [Item::Word(method), Item::Group(sub)]
-            if ["::writealltext", "::appendalltext"]
+            if ["::writealltext", "::writeallbytes", "::appendalltext"]
                 .iter()
                 .any(|end| method.text.ends_with(end)) =>
         {
-            Some(sub.words())
+            Some(sub)
         }
         _ => None,
     });
-    if let Some(words) = by_method {
-        return Some((words.first().copied(), words.get(1).copied()));
+    if let Some(sub) = by_method {
+        let words = sub.words();
+        let mut items = sub
+            .inside
+            .iter()
+            .flat_map(|segment| segment.items.iter().skip(1));
+        return Some(Put {
+            file: words.first().copied(),
+            text: words.get(1).copied(),
+            is_made: items.any(is_bracket),
+        });
     }
     let writes = [
         "tee",
@@ -2387,21 +2470,47 @@ fn put_by<'a>(command: &Command<'a>) -> Option<(Option<&'a Word>, Option<&'a Wor
         return None;
     }
     let (mut file, mut text, mut plain) = (None, None, Vec::new());
-    let mut words = command.after(command.first);
-    while let Some(word) = words.next() {
-        match word.text.as_str() {
-            "-path" | "-filepath" | "-literalpath" => file = words.next(),
-            "-value" | "-inputobject" => text = words.next(),
+    let mut items = command.items.iter().skip(command.first + 1);
+    while let Some(item) = items.next() {
+        match word_of(item).map_or("", |word| word.text.as_str()) {
+            "-path" | "-filepath" | "-literalpath" => file = items.next(),
+            "-value" | "-inputobject" => text = items.next(),
             "-encoding" | "-itemtype" | "-width" => {
-                words.next();
+                items.next();
             }
             flag if is_flag(flag) => {}
-            _ => plain.push(word),
+            _ if is_glued(item) => {}
+            _ => plain.push(item),
         }
     }
     let mut plain = plain.into_iter();
     let file = file.or_else(|| plain.next());
-    Some((file, text.or_else(|| plain.next())))
+    let text = text.or_else(|| plain.next());
+    Some(Put {
+        file: file.and_then(|item| word_of(item).or_else(|| file_in_bracket(item))),
+        text: text.and_then(word_of),
+        is_made: text.is_some_and(|item| word_of(item).is_none() && is_bracket(item)),
+    })
+}
+
+/// The file's name in `(Join-Path $folder 'a.txt')`.
+fn file_in_bracket(item: &Item) -> Option<&Word> {
+    let mut words = Vec::new();
+    flatten(std::slice::from_ref(item), &mut words);
+    words
+        .into_iter()
+        .rfind(|word| !ending(&word.text).is_empty())
+}
+
+/// Whether a command puts into its file what a bracket or a variable gives it as it is, as in
+/// `Set-Content a (irm …)` and `(irm …) > a`, and not only in a text of its own.
+fn puts_given(command: &Command, redirect: Option<usize>, put: Option<&Put>) -> bool {
+    let is_plain = |word: &Word| is_variable(&word.text) && !word.text.contains(' ');
+    if redirect.is_some() {
+        let first = command.items.first();
+        return first.is_some_and(|item| is_bracket(item) || word_of(item).is_some_and(is_plain));
+    }
+    put.is_some_and(|put| put.is_made || put.text.is_some_and(is_plain))
 }
 
 /// Whether two or more texts become one, as in `'i','ex' -join ''`.
