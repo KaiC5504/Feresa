@@ -14,6 +14,7 @@ use futures_util::future::{BoxFuture, ready};
 
 use super::acts::{pass, replied};
 use super::answers::failed;
+use super::videos;
 use crate::Core;
 use crate::events::Conn;
 use crate::router::{bad_request, not_found};
@@ -36,7 +37,9 @@ pub(super) fn ask(core: &Arc<Core>, conn: &Conn, request: Request) -> BoxFuture<
             replied(async move {
                 let check = check.await?;
                 let message = core.db(move |db| items::get(db, &thread_id, &item_id));
-                let Some(ItemBody::UserMessage { text, .. }) = message.await?.map(|item| item.body)
+                let Some(ItemBody::UserMessage {
+                    text, attachments, ..
+                }) = message.await?.map(|item| item.body)
                 else {
                     return Err(not_found("That message is not in the chat any more."));
                 };
@@ -65,6 +68,7 @@ pub(super) fn ask(core: &Arc<Core>, conn: &Conn, request: Request) -> BoxFuture<
                 });
                 Ok(Reply::RewindCheck(phone::RewindCheck {
                     messages: check.messages,
+                    videos: videos::apart(&core, &text, &attachments).await,
                     text,
                     files: files.collect(),
                     stay,

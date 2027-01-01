@@ -165,6 +165,7 @@ async fn a_refused_message_is_told_and_can_be_taken_back() {
     send(&phone, "another", 10_000).await.unwrap();
     assert_eq!(texts(&pc), ["another"], "it does not go by itself");
     let back = TakenBack {
+        again: Vec::new(),
         videos: Vec::new(),
         text: "no".into(),
         pictures: vec![picture(9)],
@@ -407,6 +408,7 @@ async fn a_video_outlasts_the_app_and_is_never_left_out_for_an_older_pc() {
         Vec::new(),
         Some(NewVideos {
             send_id: "0193A7F0-AAAA-4BBB-8CCC-0123456789AB".into(),
+            again: vec!["one/two/b.mov".into()],
             files: vec![video],
         }),
         10_000,
@@ -426,10 +428,11 @@ async fn a_video_outlasts_the_app_and_is_never_left_out_for_an_older_pc() {
 
     let phone = TestPhone::new(dir.path(), &key);
     let waiting = phone.waiting_messages("chat".into());
-    assert_eq!((waiting[0].videos, waiting[0].can_change), (1, true));
+    assert_eq!((waiting[0].videos, waiting[0].can_change), (2, true));
     let state = &phone.transfers()[0].state;
     assert!(matches!(state, TransferState::Failed { .. }), "{state:?}");
     let back = phone.take_back(waiting[0].send_id.clone()).unwrap();
+    assert_eq!(back.again, ["one/two/b.mov"]);
     let video = &back.videos[0];
     assert_eq!(video.name, "a.mov");
     assert_eq!(std::fs::read(&video.path).unwrap(), b"video");

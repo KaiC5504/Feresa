@@ -9,6 +9,7 @@ use feresa_agents::claude::is_conversation_id;
 
 use super::carried::{self, FilesUndo, Install, Limits, Replaces, is_real_folder};
 use super::records::Cleared;
+use super::videos::Renamed;
 
 const NAME: &str = "conversations";
 const TRANSCRIPT: &str = ".jsonl";
@@ -138,4 +139,57 @@ pub fn install(
         Ok(())
     };
     carried::install(&install, belongs, record)
+}
+
+/// Has the conversations of these chats, which work in `cwd`, name videos as the chats now do, so
+/// that the agent finds them and a rewind finds the message. What the agent said itself stays as
+/// it was: its thinking is signed. Blocks.
+pub fn rename(
+    projects_dir: &Path,
+    cwd: &Path,
+    records: &Cleared,
+    renamed: &[Renamed],
+) -> anyhow::Result<()> {
+    let folder = projects_dir.join(folder_name(cwd));
+    for record in &records.threads {
+        let theirs = renamed.iter().filter(|it| it.thread == record.thread.id);
+        let theirs: Vec<_> = theirs
+            .map(|it| Ok((in_json(&it.from)?, in_json(&it.to)?)))
+            .collect::<anyhow::Result<_>>()?;
+        let Some(id) = &record.thread.agent_session_id else {
+            continue;
+        };
+        let file = folder.join(format!("{id}{TRANSCRIPT}"));
+        if theirs.is_empty() || !file.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file)
+            .with_context(|| format!("reading {}", file.display()))?;
+        let mut now = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let names_one = theirs.iter().any(|(from, _)| line.contains(from));
+            if !names_one || is_the_agents(line) {
+                now.push_str(line);
+                continue;
+            }
+            let replaced = theirs
+                .iter()
+                .fold(line.to_owned(), |line, (from, to)| line.replace(from, to));
+            now.push_str(&replaced);
+        }
+        if now != text {
+            std::fs::write(&file, now).with_context(|| format!("writing {}", file.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// As it stands inside a string.
+fn in_json(text: &str) -> anyhow::Result<String> {
+    let quoted = serde_json::to_string(text)?;
+    Ok(quoted[1..quoted.len() - 1].to_owned())
+}
+
+fn is_the_agents(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| line["type"] == "assistant")
 }

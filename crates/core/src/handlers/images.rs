@@ -8,7 +8,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_protocol::{ImageGet, ImageInput, ImageRef, RpcError, ThreadId};
 
 use crate::moves::exchange::gone;
-use crate::phone::videos;
 use crate::router::{Router, bad_request, blocking, internal, not_found};
 use crate::store::{is_id, new_id};
 
@@ -133,12 +132,12 @@ pub(super) async fn copy(data_dir: &Path, from: &ThreadId, to: &ThreadId) {
     }
 }
 
-/// Deletes the images and videos of threads that were deleted. A folder that cannot go is only logged:
+/// Deletes the images of threads that were deleted. A folder that cannot go is only logged:
 /// nothing refers to it any more.
 pub(super) async fn delete(data_dir: &Path, threads: Vec<ThreadId>) {
     let folders: Vec<PathBuf> = threads
         .iter()
-        .flat_map(|thread| [folder(data_dir, thread), videos::of_chat(data_dir, thread)])
+        .map(|thread| folder(data_dir, thread))
         .collect();
     let deleted = blocking(move || {
         for folder in folders {
@@ -150,7 +149,7 @@ pub(super) async fn delete(data_dir: &Path, threads: Vec<ThreadId>) {
     .await;
     if let Err(err) = deleted {
         tracing::warn!(
-            "deleting the images and videos of deleted chats failed: {}",
+            "deleting the images of deleted chats failed: {}",
             err.message
         );
     }

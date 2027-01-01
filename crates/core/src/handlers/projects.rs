@@ -20,6 +20,7 @@ use crate::git;
 use crate::made::{self, Found, Kind};
 use crate::moves;
 use crate::paths::{self, FolderError};
+use crate::phone::videos;
 use crate::prefs;
 use crate::router::{
     Ctx, Router, bad_request, blocking, conflict, internal, no_such_project, not_found, refuse,
@@ -163,7 +164,8 @@ async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empty, RpcError
         .threads
         .forget(Scope::Project(params.project_id))
         .await;
-    images::delete(&ctx.core.config.data_dir, threads).await;
+    images::delete(&ctx.core.config.data_dir, threads.clone()).await;
+    videos::delete(&ctx.core, threads).await;
     for session in &in_project {
         crate::rewind::forget(&ctx.core.config.data_dir, &session.id).await;
     }

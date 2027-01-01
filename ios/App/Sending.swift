@@ -70,8 +70,9 @@ extension Model {
     func videos(of written: Written) -> NewVideos? {
         guard !written.videos.isEmpty else { return nil }
         let id = UUID().uuidString.lowercased()
-        Stills.keep(written.videos, for: id)
-        return NewVideos(sendId: id, files: written.videos.map(\.file))
+        // In the order the message has them.
+        Stills.keep(written.videos.filter { $0.again != nil } + written.videos.filter { $0.file != nil }, for: id)
+        return NewVideos(sendId: id, again: written.videos.compactMap(\.again), files: written.videos.compactMap(\.file))
     }
 
     /// Out of the box and into the chat at once; the library brings it to the PC, once, however long that takes.
@@ -143,11 +144,12 @@ extension Model {
     /// written there by now.
     func takeBack(_ message: WaitingMessage, in thread: String) {
         guard let back = phone?.takeBack(sendId: message.sendId) else { return readWaiting(thread) }
-        guard !back.videos.isEmpty else { return putBack(back, of: message, videos: [], in: thread) }
+        let again = back.again.enumerated().map { Video(again: $1, still: Stills.of(message.sendId, $0).still) }
+        guard !back.videos.isEmpty else { return putBack(back, of: message, videos: again, in: thread) }
         Task {
-            var videos: [Video] = []
+            var videos = again
             for (at, file) in back.videos.enumerated() {
-                videos.append(await Video(file, still: Stills.of(message.sendId, at).still))
+                videos.append(await Video(file, still: Stills.of(message.sendId, again.count + at).still))
             }
             putBack(back, of: message, videos: videos, in: thread)
         }

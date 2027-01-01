@@ -20,10 +20,11 @@ extension Model {
         return try await phone.rewindCheck(threadId: thread, itemId: item)
     }
 
-    /// `text` is the whole message, and `losing` the files changed outside the chat that the owner was told of.
-    func rewind(_ thread: String, to row: Row, text: String, files: Bool, losing: [String]) async throws {
+    /// `losing` are the files changed outside the chat that the owner was told of.
+    func rewind(_ thread: String, to row: Row, check: RewindCheck, files: Bool, losing: [String]) async throws {
         guard let phone, case .you(_, _, let pictureIds, _, _, _) = row.body else { return }
-        var back = Written(text: text)
+        var back = Written(text: check.videos?.text ?? check.text)
+        back.videos = (check.videos?.names ?? []).enumerated().map { Video(again: $1, still: Stills.of(row.id, $0).still) }
         for id in pictureIds {
             // Read before the PC lets go of them, and without one of them nothing goes back.
             let data = try await phone.picture(threadId: thread, pictureId: id)
@@ -60,6 +61,7 @@ extension Model {
         var mine = written[thread] ?? Written()
         mine.text = [back.written.text, mine.text].filter { !$0.isEmpty }.joined(separator: "\n")
         mine.photos = back.written.photos + mine.photos
+        mine.videos = back.written.videos + mine.videos
         written[thread] = mine
     }
 
@@ -75,6 +77,8 @@ extension Model {
         }
         let photos = Set(back.written.photos.map(\.id))
         mine.photos.removeAll { photos.contains($0.id) }
+        let videos = Set(back.written.videos.map(\.id))
+        mine.videos.removeAll { videos.contains($0.id) }
         written[thread] = mine.isEmpty ? nil : mine
     }
 
@@ -215,12 +219,12 @@ struct RewindPage: View {
     }
 
     private func rewind() {
-        guard let text = check?.text else { return }
+        guard let check else { return }
         going = true
         trouble = nil
         Task {
             do {
-                try await model.rewind(thread, to: row, text: text, files: takesFiles, losing: takesFiles ? own : [])
+                try await model.rewind(thread, to: row, check: check, files: takesFiles, losing: takesFiles ? own : [])
                 dismiss()
             } catch PhoneError.OutOfReach(let device) {
                 trouble = PhoneError.OutOfReach(device: device).localizedDescription
