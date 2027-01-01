@@ -3,7 +3,7 @@
 // for a moment.
 
 import { createServer } from "node:http";
-import { freePort, portOfWindow, running, sleep, until, windowOf } from "../../e2e-lib.mjs";
+import { freePort, patient, portOfWindow, running, sleep, until, windowOf } from "../../e2e-lib.mjs";
 import { electronPage, fail } from "../app.mjs";
 import { anotherProgram, pagesAt, withInstalled } from "../replaced.mjs";
 
@@ -39,7 +39,7 @@ async function handsOver({ layout, app, begin, stage }, web, inFront, says) {
     const address = app.page.getByRole("combobox", { name: "Address" });
     await address.fill(web.address + path);
     await address.press("Enter");
-    await app.page.getByRole("tab", { name: title, selected: true }).waitFor({ timeout: 10_000 });
+    await app.page.getByRole("tab", { name: title, selected: true }).waitFor({ timeout: patient(10_000) });
   };
   await go("/form", "Form");
   await go("/three", "Page three");
@@ -74,7 +74,7 @@ async function handsOver({ layout, app, begin, stage }, web, inFront, says) {
   let next = await until("the update to go in by itself", 100_000, () => (portOfWindow(layout.dataDir, staged) === undefined ? undefined : electronPage(layout, staged)));
   app.page = next.page;
   if (inFront) {
-    await app.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 30_000 });
+    await app.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: patient(30_000) });
     await sleep(4_000);
     if (!running(old) || (await isThere()) !== wanted) fail("the page in front did not stay as it was");
     await toChat();
@@ -88,18 +88,18 @@ async function handsOver({ layout, app, begin, stage }, web, inFront, says) {
   await sleep(3_000);
   next = await electronPage(layout, staged);
   app.page = next.page;
-  await app.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 30_000 });
+  await app.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: patient(30_000) });
   let last;
   const back = async () => (last = await isThere().catch((error) => error.message)) === wanted;
   await until("the page as it was", 15_000, back).catch(() => fail(`the page came back with ${last}`));
   const now = await pages.run("/form", "[sessionStorage.getItem('seen'), history.length].join()");
   if (now !== [`${seen}x`, history].join()) fail(`the tab's storage and history are ${now}, and were ${seen}, ${history}`);
   await app.page.getByRole("button", { name: "Forward", exact: true }).click();
-  await app.page.getByRole("tab", { name: "Page three", selected: true }).waitFor({ timeout: 10_000 });
+  await app.page.getByRole("tab", { name: "Page three", selected: true }).waitFor({ timeout: patient(10_000) });
   await app.page.getByRole("button", { name: "Back", exact: true }).click();
-  await app.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 10_000 });
+  await app.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: patient(10_000) });
   await app.page.getByRole("button", { name: "Back", exact: true }).click();
-  await app.page.getByRole("tab", { name: "Page one", selected: true }).waitFor({ timeout: 10_000 });
+  await app.page.getByRole("tab", { name: "Page one", selected: true }).waitFor({ timeout: patient(10_000) });
   says(`a page that was ${inFront ? "in front" : "behind the chat"} comes over with its words, tick, place, storage, Back and Forward`);
   await next.browser.close().catch(() => {});
 }

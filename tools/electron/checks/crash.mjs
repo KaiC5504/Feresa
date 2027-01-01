@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { chromium, DESKTOP, freePort, running, sleep, until } from "../../e2e-lib.mjs";
+import { chromium, DESKTOP, freePort, patient, running, sleep, until } from "../../e2e-lib.mjs";
 import { fail, withApp } from "../app.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
 import { forget, installFor, withInterface, writeProgram } from "../staging.mjs";
@@ -38,8 +38,8 @@ async function crash(app, main) {
     const { port } = app;
     app.browser = await until("the debugging port", 15_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`), 50);
     app.page = await until("the window's page", 15_000, async () => app.browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith("feresa://app")));
-    app.page.setDefaultTimeout(10_000);
-    await app.page.locator(selector).first().waitFor({ timeout: 20_000 });
+    app.page.setDefaultTimeout(patient(10_000));
+    await app.page.locator(selector).first().waitFor({ timeout: patient(20_000) });
     return app.page;
   };
 }
@@ -54,7 +54,7 @@ async function comesBack(says) {
       const { pid } = app.window;
       await app.newSession();
       await app.say("say hello");
-      await app.page.locator(".chat-row").filter({ hasText: "hello" }).last().waitFor({ timeout: 20_000 });
+      await app.page.locator(".chat-row").filter({ hasText: "hello" }).last().waitFor({ timeout: patient(20_000) });
       await app.page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
       await app.page.getByRole("textbox", { name: "Message" }).fill("not sent yet");
       await app.visit(web.address, "Home");
@@ -78,14 +78,14 @@ async function comesBack(says) {
       const message = page.getByRole("textbox", { name: "Message" });
       await until("the text that was not sent", 10_000, async () => (await message.inputValue()) === "not sent yet");
       await app.say("say still here");
-      await page.locator(".chat-row").filter({ hasText: "still here" }).last().waitFor({ timeout: 20_000 });
+      await page.locator(".chat-row").filter({ hasText: "still here" }).last().waitFor({ timeout: patient(20_000) });
       says("the interface comes back in the same window, with its tabs and the text that was not sent, and the chat goes on");
 
       page = await (await crash(app, main))("text=Open it again");
       await sleep(2_000);
       if ((await page.locator(".sidebar-top").count()) !== 0) fail("the interface came back all the same");
       await page.getByRole("link", { name: "Open it again" }).click();
-      await page.locator(".sidebar-top").waitFor({ timeout: 20_000 });
+      await page.locator(".sidebar-top").waitFor({ timeout: patient(20_000) });
       await page.getByRole("tab", { name: "Home" }).waitFor();
       says("when it ends again right away the window says so, and a click brings the interface back");
     });
@@ -119,7 +119,7 @@ const goesBack = (name, hasProgram) => async (says) => {
       await until("the update to begin", 40_000, () => main((electron) => electron.BrowserWindow.getAllWindows()[0].webContents.executeJavaScript("feresaInterface.swaps === true")), 20).catch(() => {});
       await sleep(1_500);
       const page = await (await crash(app, main))(".sidebar-top");
-      await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 40_000 });
+      await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: patient(40_000) });
       if ((await page.evaluate(() => globalThis.interfaceIs)) !== undefined) fail("the interface that failed is there again");
       if (await page.evaluate(() => feresaShell.invoke("update_brought"))) fail("the interface from before counts as the update's");
       if (hasProgram && (await main(() => globalThis.programIs)) !== name) fail("the update's program never ran, so this proves nothing");

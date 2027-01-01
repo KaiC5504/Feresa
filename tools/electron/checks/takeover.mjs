@@ -42,8 +42,9 @@ export default async function check(says) {
         browser.contexts().flatMap((context) => context.pages()).find((one) => one.url() === "feresa://app/"),
       );
       await page.locator(".sidebar-top").waitFor();
-      const seen = JSON.stringify(await look(page, app.window.pid));
-      if (seen !== JSON.stringify({ visible: true, maximized: true, front: false, beyond: true, drawn: true, heard: true })) fail(`the window is ${seen}`);
+      let seen;
+      const wanted = JSON.stringify({ visible: true, maximized: true, front: false, beyond: true, drawn: true, heard: true });
+      await until("the window to show", 10_000, async () => (seen = JSON.stringify(await look(page, app.window.pid))) === wanted).catch(() => fail(`the window is ${seen}`));
       says("a window that takes over from one behind the others stands as that did, draws its page and hears the mouse");
     } finally {
       await browser?.close().catch(() => {});

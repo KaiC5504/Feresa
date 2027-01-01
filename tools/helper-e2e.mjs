@@ -56,6 +56,7 @@ const MEMORY_LIMIT = 6 * 1024 * 1024;
 const FIRST_WORD_SENDS = 20;
 const FIRST_WORD_NOISE_MS = 5;
 const COUNT_TO = 300;
+const UPDATED = "Updated, nothing was stopped";
 const LOOP = "for ($i=0;;$i++){ $i; Start-Sleep -m 50 }";
 
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined);
@@ -241,6 +242,23 @@ const recordNumbers = (page) =>
   });
 const shownAt = (page) => page.evaluate(() => window.__shown);
 
+/**
+ * Keeps in the page every status and alert it shows from now on, those that go again too. The word of an update stays for
+ * 5 s in front, and a page counts as in front only once it is debugged, so right after `attach` is soon enough.
+ */
+const recordSaid = (page) =>
+  page.evaluate(() => {
+    const said = (window.__said = []);
+    const look = () => {
+      for (const element of document.querySelectorAll("[role=status], [role=alert]")) {
+        const text = element.innerText.trim();
+        if (text !== "" && !said.includes(text)) said.push(text);
+      }
+    };
+    look();
+    new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+
 /** The longest time the numbers on screen stood still, from the last one before `since` on. */
 function longestPause(times, since) {
   const from = times.findLastIndex((t) => t < since);
@@ -352,24 +370,17 @@ async function updateRun(built) {
     if (dialog) fail("a seamless update showed a dialog");
     leave(run.browser);
     ({ browser: run.browser, page: run.page } = await attach(run.layout, null, stagedAt));
+    await recordSaid(run.page);
     const began = await run.page.evaluate(() => performance.timeOrigin);
     log(`update: the old window went ${oldGone - stagedAt} ms after the build was staged, the new page began at ${Math.round(began - stagedAt)} ms`);
     const onScreen = oldTimes.filter((t) => t < oldGone);
     onScreen.push(await until("the next number", 30_000, async () => ((await lastShown(run.page)) > oldLast ? Date.now() : undefined), 50));
     const gap = longestPause(onScreen, stagedAt);
     log(`update: the numbers on screen stood still for at most ${gap} ms around the swap`);
-    // Looked for at once: it goes after 5 s in front, and the debugging connection counts as in front.
-    const pill = run.page
-      .getByRole("status")
-      .getByText("Updated, nothing was stopped", { exact: true })
-      .waitFor({ timeout: 10_000 })
-      .then(
-        () => true,
-        () => false,
-      );
     await checkCarriedOn(run, { kind: "update", before });
-    if (!(await pill)) fail('the new window did not say "Updated, nothing was stopped"');
-    log('update: "Updated, nothing was stopped" showed');
+    const said = await run.page.evaluate(() => window.__said);
+    if (!said.includes(UPDATED)) fail(`the new window did not say "${UPDATED}", but ${JSON.stringify(said)}`);
+    log(`update: "${UPDATED}" showed`);
     return gap;
   } catch (error) {
     await keepEvidence(run, "update");

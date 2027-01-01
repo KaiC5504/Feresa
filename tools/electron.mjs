@@ -10,34 +10,43 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readdirSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { refuseBesideFeresaDev, repo, sleep } from "./e2e-lib.mjs";
 import { App, build, fail, pack, packed, PROGRAMS, serve, target, withApp } from "./electron/app.mjs";
 import { rest } from "./electron/rest.mjs";
+
+/** Each opens windows with a core and agents of their own. With many more at once, what a check times tells of the others. */
+const AT_ONCE = Math.max(2, Math.floor(availableParallelism() / 3));
 
 const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const round = (n) => Math.round(n * 10) / 10;
 
 async function check(names) {
   const all = readdirSync(join(repo, "tools", "electron", "checks")).map((file) => file.replace(".mjs", ""));
-  let wanted = names.length > 0 ? names : all;
-  if (wanted.length === 1) {
-    const [name] = wanted;
+  const runs = new Map();
+  for (const name of names.length > 0 ? names : all) {
     const [file, part] = name.split(".");
     const { default: whole, parts } = await import(`./electron/checks/${file}.mjs`);
-    const run = part === undefined ? whole : parts[part];
-    if (run) return run((text) => console.log(`ok  ${name}: ${text}`)).catch((error) => fail(`${name}: ${error.stack}`));
-    wanted = Object.keys(parts).map((one) => `${file}.${one}`);
+    if (part !== undefined) runs.set(name, parts[part]);
+    else if (whole) runs.set(name, whole);
+    else for (const [one, run] of Object.entries(parts)) runs.set(`${file}.${one}`, run);
   }
-  // Side by side, each in a program of its own: one that waits for a command would hold up the others.
+  if (runs.size === 1) {
+    const [[name, run]] = runs;
+    return run((text) => console.log(`ok  ${name}: ${text}`)).catch((error) => fail(`${name}: ${error.stack}`));
+  }
+  // Several at once, each in a program of its own: one that waits for a command would hold up the others.
   const failed = [];
-  await Promise.all(
-    wanted.map(async (name) => {
-      const [status] = await once(spawn(process.execPath, [import.meta.filename, "check", name], { stdio: "inherit" }), "exit");
+  const env = { FERESA_CHECK_PATIENCE: "4", ...process.env };
+  const waiting = [...runs.keys()];
+  const next = async () => {
+    for (let name = waiting.shift(); name !== undefined; name = waiting.shift()) {
+      const [status] = await once(spawn(process.execPath, [import.meta.filename, "check", name], { stdio: "inherit", env }), "exit");
       if (status !== 0) failed.push(name);
-    }),
-  );
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, next));
   if (failed.length > 0) fail(`failed: ${failed.join(", ")}`);
 }
 

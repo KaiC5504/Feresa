@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { freePort, running, sleep, until } from "../../e2e-lib.mjs";
+import { freePort, patient, running, sleep, until } from "../../e2e-lib.mjs";
 import { fail, withApp } from "../app.mjs";
 import { record, strangers } from "../frames.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
@@ -180,7 +180,7 @@ export default async function check(says) {
       };
       for (const [name, line] of Object.entries(broken)) {
         stage(withProgram(name, line));
-        await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 60_000 });
+        await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: patient(60_000) });
         await isOver();
         if ((await main(() => globalThis.programIs)) !== "one") fail(`${name} is in place`);
         await isSame();

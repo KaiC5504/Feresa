@@ -29,8 +29,19 @@ export function ps(script) {
   return execFileSync("pwsh", ["-NoProfile", "-Command", script], { encoding: "utf8", windowsHide: true }).trim();
 }
 
+/** What a script says that only reads: on a busy PC Windows now and then fails to list its processes. */
+export function listing(script) {
+  for (let left = 2; ; left--) {
+    try {
+      return ps(script);
+    } catch (error) {
+      if (left === 0) throw error;
+    }
+  }
+}
+
 function rows(filter) {
-  const out = ps(
+  const out = listing(
     `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)|$($_.ExecutablePath)|$(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())|$($_.Name)" }`,
   );
   return out
@@ -69,7 +80,17 @@ class Started {
   }
 }
 
-export async function until(what, ms, attempt, every = 250) {
+/**
+ * How long a wait of `ms` may last here. Checks side by side slow one another down, and a limit is there to tell what never
+ * comes from what comes late, so theirs are longer.
+ */
+export const patient = (ms) => ms * (Number(process.env.FERESA_CHECK_PATIENCE) || 1);
+
+/** Waits for what `attempt` gives, not false. */
+export const until = (what, ms, attempt, every) => within(what, patient(ms), attempt, every);
+
+/** The same where the time itself is checked, so that no patience stretches it. */
+export async function within(what, ms, attempt, every = 250) {
   const deadline = Date.now() + ms;
   for (;;) {
     const value = await Promise.resolve().then(attempt).catch(() => undefined);
@@ -347,13 +368,13 @@ export async function attach(layout, ready = "Add a project to start", since = u
       .flatMap((c) => c.pages())
       .find((p) => p.url() === "feresa://app/"),
   50);
-  if (ready !== null) await page.getByText(ready).first().waitFor({ timeout: 60_000 });
+  if (ready !== null) await page.getByText(ready).first().waitFor({ timeout: patient(60_000) });
   return { browser, page };
 }
 
 /** Waits for the shell's minute check to see the staged build, then clicks Update; returns when it clicked. */
 export async function clickUpdate(page) {
-  await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
+  await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: patient(90_000) });
   const at = Date.now();
   await page.getByRole("status").getByRole("button", { name: "Update" }).click();
   return at;

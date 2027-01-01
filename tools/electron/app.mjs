@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { chromium, Core, freePort, portOfWindow, processesNaming, ps, repo, sleep, until } from "../e2e-lib.mjs";
+import { chromium, Core, freePort, listing, patient, portOfWindow, processesNaming, ps, repo, sleep, until } from "../e2e-lib.mjs";
 import { packWindow } from "./pack.mjs";
 
 export const target = join(repo, "target", "trial");
@@ -43,7 +43,7 @@ export function launcher(name) {
   // Checks run side by side, and all build theirs to the same place.
   const turn = join(target, "launcher-turn");
   mkdirSync(target, { recursive: true });
-  for (const until = Date.now() + 180_000; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)) {
+  for (const until = Date.now() + patient(180_000); ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)) {
     try {
       mkdirSync(turn);
       break;
@@ -64,7 +64,7 @@ export function launcher(name) {
 
 /** The processes under `pid`, itself first. */
 export function tree(pid) {
-  const all = ps('Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)|$($_.Name)|$(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }')
+  const all = listing('Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)|$($_.Name)|$(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }')
     .split(/\r?\n/)
     .map((row) => row.split("|"))
     .map(([id, parent, name, began]) => ({ pid: Number(id), parent: Number(parent), name, began: Number(began) }));
@@ -122,7 +122,7 @@ export class App {
     this.page = await until("the interface", 30_000, async () =>
       this.browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith("feresa://app") && !page.url().endsWith("/empty")),
     );
-    this.page.setDefaultTimeout(10_000);
+    this.page.setDefaultTimeout(patient(10_000));
     await this.page.locator(".sidebar-top").waitFor();
   }
 
@@ -168,7 +168,7 @@ export class App {
     const box = this.page.getByRole("combobox", { name: "Address" });
     await box.fill(address);
     await box.press("Enter");
-    await this.page.getByRole("tab", { name: title, selected: true }).waitFor({ timeout: 15_000 });
+    await this.page.getByRole("tab", { name: title, selected: true }).waitFor({ timeout: patient(15_000) });
   }
 
   /** What the window alone uses: not the core, nor what runs under it. */

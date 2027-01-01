@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { CORE, DESKTOP, freePort, HELPER, sleep, until } from "../../e2e-lib.mjs";
+import { CORE, DESKTOP, freePort, HELPER, patient, sleep, until } from "../../e2e-lib.mjs";
 import { fail, launcher, packed, target, withApp } from "../app.mjs";
 
 const SITE = "www.feresa-test.localhost";
@@ -191,7 +191,7 @@ export default async function check(says) {
         expect("the extension says", await press(EXTENSION, "from-chrome-popup.png"), "8cookies are in Feresa now. 1 did not come over.");
         writeFileSync(popup, own);
         const card = app.page.locator(".page-note").filter({ hasText: "came from Chrome" });
-        await card.waitFor({ timeout: 5_000 });
+        await card.waitFor({ timeout: patient(5_000) });
         expect("Feresa says", await card.innerText(), "8 cookies came from Chrome\n1 did not. Reload a page to be signed in there.");
         await app.page.screenshot({ path: join(target, "from-chrome-card.png") });
         says(`both say 8 came and 1 did not, ${Date.now() - began} ms after the press`);

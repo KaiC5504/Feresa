@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { closeSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { freePort, ps, sleep, until } from "../../e2e-lib.mjs";
+import { freePort, patient, ps, sleep, until } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 import { inPage, key, press, reachMain } from "../main-process.mjs";
 
@@ -398,7 +398,7 @@ export default async function check(says) {
       const opens = async (part, selector, modifiers) => {
         web.told.length = 0;
         await press(main, part, selector, { modifiers });
-        const until = Date.now() + 4_000;
+        const until = Date.now() + patient(4_000);
         while (web.told.length === 0 && Date.now() < until) await sleep(100);
         // A second one would be as wrong.
         await sleep(700);

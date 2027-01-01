@@ -2,7 +2,7 @@
 
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanUp, clickUpdate, CORE, coreFile, DESKTOP, HELPER, helperFile, holdUpdate, leave, letUpdateIn, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
+import { cleanUp, clickUpdate, CORE, coreFile, DESKTOP, HELPER, helperFile, holdUpdate, leave, letUpdateIn, patient, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
 import { electronPage, fail, launcher, packed, release, target } from "../app.mjs";
 import { look } from "../look.mjs";
 import { placeWindow } from "../place.mjs";
@@ -71,7 +71,7 @@ export default async function update(says) {
     // Held before it is staged: a build that is there at the start can go in before the check has the page.
     await holdUpdate(page);
     stage(layout, builds.first, exes.first, true);
-    await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+    await page.getByText("Add a project to start").first().waitFor({ timeout: patient(30_000) });
     const before = windowOf(layout, "before") ?? fail("the installed window does not run from its folder");
     started.add(before.pid);
     started.add(coreFile(layout).pid);
@@ -83,7 +83,7 @@ export default async function update(says) {
     await until("the installed window to go", 60_000, async () => !running(before.pid));
     leave(browser);
     ({ browser, page } = await electronPage(layout, since));
-    await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+    await page.getByText("Add a project to start").first().waitFor({ timeout: patient(30_000) });
     const first = windowOf(layout, "first") ?? fail("the new window does not run from its folder");
     started.add(first.pid);
     started.add(coreFile(layout).pid);
@@ -104,7 +104,7 @@ export default async function update(says) {
     stage(layout, builds.second, exes.second, false);
     await until("the next window to take over by itself", 100_000, async () => !running(first.pid));
     ({ browser, page } = await electronPage(layout, since));
-    await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 15_000 });
+    await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: patient(15_000) });
     const second = windowOf(layout, "second") ?? fail("the second window does not run from its folder");
     started.add(second.pid);
     await isUsable(second);
@@ -120,7 +120,7 @@ export default async function update(says) {
     stage(layout, builds.broken, exes.broken, false);
     await until("the broken window's turn", 100_000, async () => !running(second.pid));
     ({ browser, page } = await electronPage(layout, since));
-    await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+    await page.getByText("Add a project to start").first().waitFor({ timeout: patient(30_000) });
     const back = windowOf(layout, "second") ?? fail("the window from before is not back");
     started.add(back.pid);
     if (stamp(join(install, DESKTOP)).sha256 !== stamp(exes.second).sha256) fail("the program from before is not back in place");
@@ -138,8 +138,8 @@ export default async function update(says) {
     await until("the window with a core that does not start", 60_000, async () => !running(back.pid));
     leave(browser);
     ({ browser, page } = await electronPage(layout, since));
-    await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 30_000 });
-    await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+    await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: patient(30_000) });
+    await page.getByText("Add a project to start").first().waitFor({ timeout: patient(30_000) });
     says("a core that does not start gives its place back to the one before, and the window reaches it");
   } catch (error) {
     const log = join(layout.scratch, "window.log");

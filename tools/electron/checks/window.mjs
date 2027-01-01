@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { ps, sleep, until } from "../../e2e-lib.mjs";
+import { patient, ps, sleep, until } from "../../e2e-lib.mjs";
 import { fail, serve, withApp } from "../app.mjs";
 import { startWithMain } from "../main.mjs";
 
@@ -189,7 +189,7 @@ export default async function check(says) {
       app.window = first;
       const ended = new Promise((done) => second.once("exit", () => done(true)));
       await until("the window again", 10_000, isVisible);
-      if (!(await Promise.race([ended, sleep(5_000, false)]))) {
+      if (!(await Promise.race([ended, sleep(patient(5_000))]))) {
         second.kill();
         fail("the second one stays");
       }

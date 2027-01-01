@@ -3,7 +3,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { until } from "../../e2e-lib.mjs";
+import { patient, until } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 
 export default async function check(says) {
@@ -21,7 +21,7 @@ export default async function check(says) {
     const page = app.page;
     const editor = page.locator(".cm-content");
     const tab = page.getByRole("tab", { name: ".env" });
-    await tab.waitFor({ timeout: 30_000 });
+    await tab.waitFor({ timeout: patient(30_000) });
     // It waits behind while keys were pressed a moment ago.
     if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
     await page.getByRole("note").getByText("Paste your key here.").waitFor();

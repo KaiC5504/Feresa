@@ -4,7 +4,7 @@
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { freePort, sleep, until } from "../../e2e-lib.mjs";
+import { freePort, patient, sleep, until } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
 import { begin, same, WebPage } from "../pages.mjs";
@@ -27,7 +27,7 @@ const PAGE = `<!doctype html><title>Editor</title><style>button{display:block;ma
   const text = async (one) => (await one.getFile()).text();
   const put = async (one, words) => { const to = await one.createWritable(); await to.write(words); await to.close(); };
   const store = () => new Promise((done) => { const asked = indexedDB.open('kept', 1); asked.onupgradeneeded = () => asked.result.createObjectStore('all'); asked.onsuccess = () => done(asked.result.transaction('all', 'readwrite').objectStore('all')); });
-  const keep = async (one) => { const all = await store(); return new Promise((done) => (all.put(one, 'one').onsuccess = () => done(true))); };
+  const keep = async (one) => { const all = await store(); all.put(one, 'one'); return new Promise((done) => (all.transaction.oncomplete = () => done(true))); };
   const recall = async () => { const all = await store(); return new Promise((done) => { const asked = all.get('one'); asked.onsuccess = () => done(asked.result); }); };
 </script>`;
 
@@ -68,7 +68,7 @@ async function check(says, part) {
       const said = (what) => until(what, 8_000, async () => ((one) => one !== null && [one])(await here("said ?? null")), 50).then(([one]) => one);
       const card = app.page.getByRole("group", { name: "Question from the page" });
       const answers = async (words, name) => {
-        await card.filter({ hasText: words }).waitFor({ timeout: 8_000 });
+        await card.filter({ hasText: words }).waitFor({ timeout: patient(8_000) });
         await app.page.screenshot({ path: join(target, `picked-${name}.png`) });
         await sleep(1_000);
         await card.getByRole("button", { name, exact: true }).click();
@@ -143,7 +143,7 @@ async function opens({ web, card, main, here, at, picks, said, answers, quiet, d
   same("a page that is busy", await said("a page that is busy"), "second");
   await picks(at("old.txt"), at("new.txt"));
   await does("both");
-  await card.filter({ hasText: "old.txt" }).waitFor({ timeout: 8_000 });
+  await card.filter({ hasText: "old.txt" }).waitFor({ timeout: patient(8_000) });
   same("a save beside an open question", await said("a save beside an open question"), "beside it");
   await answers("wants to save changes to old.txt", "Block");
   same("the file nobody allowed", readFileSync(at("old.txt"), "utf8"), "old");

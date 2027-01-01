@@ -4,7 +4,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Core, pair, until } from "../../e2e-lib.mjs";
+import { Core, pair, patient, until } from "../../e2e-lib.mjs";
 import { fail, packed, release, target, withApp } from "../app.mjs";
 import { quit, startWithMain } from "../main.mjs";
 
@@ -170,7 +170,7 @@ export default async function check(says) {
     says("a session of the laptop moves here");
 
     await laptop.core.request("core.shutdown", {}).catch(() => {});
-    await page.getByText("Laptop is off").first().waitFor({ timeout: 40_000 });
+    await page.getByText("Laptop is off").first().waitFor({ timeout: patient(40_000) });
     await row("Fix the login").click();
     await page.getByRole("tab", { name: "Fix the login" }).click();
     await chat().first().waitFor();
@@ -187,7 +187,7 @@ export default async function check(says) {
     says("while it is off its sessions stay, greyed, also in a window started since");
 
     laptop = await startLaptop(root);
-    await app.page.getByText("Laptop is off").first().waitFor({ state: "detached", timeout: 60_000 });
+    await app.page.getByText("Laptop is off").first().waitFor({ state: "detached", timeout: patient(60_000) });
     await row("Fix the login").click();
     await app.page.getByRole("tab", { name: "Fix the login" }).click();
     await app.say("hello again");
