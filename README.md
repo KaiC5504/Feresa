@@ -1,49 +1,129 @@
-# Feresa
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/logo-white.svg" />
+    <img src="docs/icon/feresa-logo.svg" alt="Feresa's logo, a crescent moon ringed by a comet" width="104" />
+  </picture>
+</p>
 
-<img src="docs/icon/feresa-logo.svg" alt="Feresa's logo, a crescent moon ringed by a comet" width="96" align="right">
+<h1 align="center">Feresa</h1>
 
-Feresa is a Windows desktop app for working with AI coding agents. It runs the Claude Code CLI you already have installed and signed in, and puts chats, sessions, worktrees, terminals, changes and GitHub in one window.
+<p align="center">A quiet, fast home for your coding agents, on Windows and iPhone.</p>
 
-It is a personal project, built for its author's own use first, and it is still early. It runs only on Windows, and Claude Code is the only agent it supports for now. Codex support is planned.
+<p align="center">
+  <a href="https://github.com/KaiC5504/Feresa/actions/workflows/ci.yml"><img src="https://github.com/KaiC5504/Feresa/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/Windows%2011-2e7ab8?style=flat" alt="Runs on Windows 11" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2e7ab8?style=flat" alt="License: GPL-3.0" /></a>
+</p>
 
-Feresa is named after the pygmy killer whale, a small cousin of the orca.
+<p align="center">
+  <a href="#what-you-get"><strong>What you get</strong></a> ·
+  <a href="#on-your-iphone">iPhone</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#developing">Developing</a>
+</p>
 
-## What it does
+<p align="center">
+  <img src="docs/readme/hero.webp" alt="Feresa with seven sessions in the sidebar and a chat in which Claude fixes a shopping cart, and its iPhone app in front" width="100%" />
+</p>
 
-- **Claude chat** streams answers, tool calls, plans, questions and permission prompts, along with background agents and context usage.
-- **Sessions and worktrees.** Each session can work in its own git worktree and branch, and the sidebar shows every session's status and branch.
-- **Terminals** sit in tabs beside the chat and keep their shells when Feresa updates.
-- **Changes**: see what a session changed, as diffs.
-- **GitHub**, through your installed `gh`:
-  - browse issues and pull requests
-  - start sessions from them, several at once if you like
-  - see a session's pull request
-  - let Claude draft issues from the chat or the New issue page
-- **Issues without GitHub**: a project with no GitHub remote keeps its issues in Feresa, on your PC.
-- **Browser tabs** open web pages beside the chat, and Claude can work in them while you watch.
-- **Moving a session** to another of your paired computers on the same network, where it carries on.
-- **An iPhone app**, at an early stage: see what your agents are doing, answer their questions and permission prompts, chat, and use a session's terminals and web pages.
-- **Updates that keep your work running.** Agents and terminals live in a small helper process, so most updates swap in without stopping a running turn.
+Feresa runs the Claude Code you already have installed and signed in, and puts its chats, worktrees, terminals, changes and GitHub in one window. Start five things at once, see at a glance which one needs you, and answer from your desk or your phone.
 
-## How it works
+It is a personal project, built for its author's own use first, and still early. Claude Code is the only agent for now; Codex is planned.
 
-Feresa is three programs that sit side by side:
+## What you get
 
-| Program | Built from | Does |
-|---|---|---|
-| `feresa.exe` | `apps/desktop` (Electron, SolidJS), `crates/launcher` | The window |
-| `feresa-core.exe` | `crates/core` (Rust) | Sessions, the SQLite database, git, GitHub through `gh`, the agent connection |
-| `feresa-helper.exe` | `crates/helper` (Rust) | Holds every `claude` process and terminal shell, so a core update does not stop them |
+<table>
+<tr>
+<td width="42%" valign="middle">
 
-The core talks to `claude` over its `stream-json` protocol (see `docs/notes/claude-wire.md`).
+### It asks, you answer
 
-### Your subscription, the official way
+Claude's questions, plans and permission prompts come as cards you answer with a click. A yellow moon in the sidebar marks every session that waits for you.
 
-Feresa runs your own unmodified `claude` binary as a child process. You sign in through Claude Code's own login, and Feresa never reads, stores or passes on your credentials. It removes API-key variables from the agent's environment, so turns run on your Claude subscription rather than API billing.
+</td>
+<td width="58%">
+  <img src="docs/readme/question.webp" alt="A question from Claude in Feresa, with two answers to pick from and a field to type another" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="42%" valign="middle">
+
+### See what changed
+
+Every session can have its own git worktree and branch, so several agents work side by side. Its changes are one click away, all in one tab.
+
+</td>
+<td width="58%">
+  <img src="docs/readme/changes.webp" alt="The changes of a session as a diff over three files" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="42%" valign="middle">
+
+### GitHub, from issue to merge
+
+Start a session from an issue, or several at once. Claude can also work through the issues you tick by itself, and Feresa merges a pull request once its checks pass.
+
+</td>
+<td width="58%">
+  <img src="docs/readme/issues.webp" alt="The issues of a project in Feresa, some of them marked as in a session" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="42%" valign="middle">
+
+### A browser Claude can use
+
+Web pages open in tabs beside the chat, without ads. Claude can click, type and take pictures in them while you watch.
+
+</td>
+<td width="58%">
+  <img src="docs/readme/browser.webp" alt="A local web shop open in a browser tab in Feresa, next to the chat's tab" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="42%" valign="middle">
+
+### All your computers
+
+Pair your PC and laptop. Move a session from one to the other on the same network, or send a heavy build to the one that is free.
+
+</td>
+<td width="58%">
+  <img src="docs/readme/devices.webp" alt="The Devices page with a PC, a laptop, a Mac mini and an iPhone" width="100%" />
+</td>
+</tr>
+</table>
+
+**Also in there:**
+
+- **Terminals** in tabs beside the chat, on this PC or an SSH host. They keep their shells when Feresa updates.
+- **Files**: each session's folder as a tree, with tabs to edit in.
+- **Rewind and fork**: take a chat back to an earlier message, or carry on from there in a new one.
+- **Issues without GitHub**: a project with no remote keeps its issues on your PC.
+- **Apps in tabs**: Godot's own window, an iOS simulator on a Mac, or the screen of another device.
+- **Nothing left behind**: every program a session started is listed, and stops with one click.
+- **Updates that stop nothing**: agents and terminals live in a small helper process, so most updates go in while they work.
+- **Speed that is measured**: a check fails when a new session takes over 150 ms, or a chat of 2,000 items over 60 ms.
+
+## On your iPhone
+
+<p align="center">
+  <img src="docs/readme/iphone.webp" alt="Feresa on the iPhone" width="100%" />
+</p>
+
+See what your agents are doing, answer their questions and prompts, chat, and start new sessions. The phone talks straight to your own computers. The app is at an early stage and not in the App Store: you build it yourself on a Mac (see [progress.md](docs/progress.md#the-iphone-app)).
+
+## Your subscription, the official way
+
+Feresa runs your own unmodified `claude` as a child process. You sign in through Claude Code's own login, and Feresa never reads, stores or passes on your credentials. It removes API-key variables from the agent's environment, so turns run on your Claude subscription rather than API billing.
 
 Feresa is not made by, affiliated with or endorsed by Anthropic.
 
-## Building
+## Install
+
+There is no download yet: you build it once, and later builds go in from inside the app.
 
 You need:
 
@@ -65,7 +145,29 @@ tools\install.ps1
 
 The release build keeps its data in `%LOCALAPPDATA%\Feresa`, with database backups in `%LOCALAPPDATA%\Feresa Backups`.
 
-`tools\update.ps1` builds everything and puts the window's files into `%LOCALAPPDATA%\Feresa\window`; `tools\install.ps1` copies the three programs to `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. After that, the running app picks up every build that `tools\update.ps1` stages. `docs/progress.md` covers updating in full.
+`tools\update.ps1` builds everything and puts the window's files into `%LOCALAPPDATA%\Feresa\window`; `tools\install.ps1` copies the three programs to `D:\Apps\Dev\Feresa` (or `-To <folder>`) and adds Feresa to the Start menu. After that, the running app picks up every build that `tools\update.ps1` stages. [progress.md](docs/progress.md#updating) covers updating in full.
+
+## How it works
+
+Three programs sit side by side, so the window and the core can be replaced while your agents keep running:
+
+```mermaid
+flowchart LR
+  phone["iPhone app"] <--> core
+  other["Your other computers"] <--> core
+  window["<b>feresa.exe</b><br/>the window"] <--> core["<b>feresa-core.exe</b><br/>sessions, database,<br/>git and GitHub"]
+  core <--> helper["<b>feresa-helper.exe</b><br/>holds agents<br/>and terminals"]
+  helper --> claude["claude"]
+  helper --> shells["your shells"]
+```
+
+| Program | Built from |
+|---|---|
+| `feresa.exe` | `apps/desktop` (Electron, SolidJS), `crates/launcher` |
+| `feresa-core.exe` | `crates/core` (Rust, SQLite) |
+| `feresa-helper.exe` | `crates/helper` (Rust) |
+
+The core talks to `claude` over its `stream-json` protocol (see [claude-wire.md](docs/notes/claude-wire.md)).
 
 ## Developing
 
@@ -93,7 +195,10 @@ Checks:
 
 GitHub Actions runs format, types, the window tests, clippy and the Rust tests on every pull request and every push to `main`.
 
-## Repository layout
+The pictures on this page are of the real window with made-up work: `node docs/readme/pictures.mjs` takes them again.
+
+<details>
+<summary><strong>Repository layout</strong></summary>
 
 ```
 apps/desktop/          the window: SolidJS interface (src), and Electron's main program (electron)
@@ -114,9 +219,13 @@ tools/                 install, update, end-to-end, icon and font scripts
 docs/                  brief, decisions, progress and protocol notes
 ```
 
-- `docs/brief.md` says what Feresa is and how it looks.
-- `docs/decisions.md` records every design decision by topic.
-- `docs/progress.md` covers building, updating and checking.
+</details>
+
+[brief.md](docs/brief.md) says what Feresa is and how it looks, [decisions.md](docs/decisions.md) records every design decision by topic, and [progress.md](docs/progress.md) covers building, updating and checking.
+
+## The name
+
+*Feresa attenuata* is the pygmy killer whale, a small cousin of the orca.
 
 ## License
 
