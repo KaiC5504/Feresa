@@ -1,7 +1,7 @@
 import { type Accessor, batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
 import { onEvent } from "../client/watch";
-import { losingIn, lostIn, nameOf, whatIs } from "../flows/losses";
+import { losingIn, lostIn, nameOf } from "../flows/losses";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
@@ -572,13 +572,14 @@ function joinCores(local: Connection, dial: Dial) {
   /** Tells of what is still here of a session that `device` has deleted. */
   async function stillHere(title: string, sessionId: string, device: string, error: unknown): Promise<string> {
     const check = await checkHere(sessionId).catch(() => undefined);
-    const losing = check === undefined ? [] : losingIn(check);
+    const refused = error instanceof RpcFailure && error.code === "conflict";
+    const losing = refused && check !== undefined ? losingIn(check) : [];
     const again = `To delete that too, delete the session again where the list says “Moved to ${device}”.`;
     if (losing.length === 0)
       return `“${title}” is deleted on ${device}, but what was left of it on this device is still here: ${messageOf(error)}\n${again}`;
     return [
       `“${title}” is deleted on ${device}. What was left of it on this device is still here, as some of that is saved nowhere else:`,
-      ...losing.map((one) => `${nameOf(one.path)}, ${whatIs(one.kind)}: ${lostIn(one)} (${one.path})`),
+      ...losing.map((one) => `${nameOf(one.path)}, ${one.what}: ${lostIn(one)} (${one.path})`),
       again,
     ].join("\n");
   }
@@ -592,26 +593,29 @@ function joinCores(local: Connection, dial: Dial) {
       const stays = [branch_stays, folders_stay].filter(Boolean).join("\n");
       return stays === "" ? undefined : `On this device: ${stays}`;
     } catch (error) {
+      const told = await stillHere(session.title, sessionId, device, error);
       // The window takes the row out once this is answered; what is left here gets it back.
       setTimeout(() => {
         const left = view().sessions.get(sessionId);
         if (left !== undefined) speaker.say("session.changed", left.session);
       });
-      return stillHere(session.title, sessionId, device, error);
+      return told;
     }
   }
 
-  /** Deletes the session where it is, then what is left of it here, which loses no more than `here` agrees to. */
-  async function deleteSession(params: SessionDeleteParams, here?: AgreedLoss): Promise<SessionDeleted> {
+  /**
+   * Deletes the session where it is, then what is left of it here, which loses no more than `here`
+   * agrees to. `checked.on` is the other device the owner was told of, if it was on one.
+   */
+  async function deleteSession(params: SessionDeleteParams, checked?: { on: string | undefined; here?: AgreedLoss }): Promise<SessionDeleted> {
     const far = farFor(params);
-    if (far === undefined) {
-      // What was agreed to is about the other device's copy, which this one's must not pay for.
-      if (here !== undefined) throw new Error("The device it runs on went away before it was deleted there.");
-      return local.request("session.delete", params);
-    }
+    // What was agreed to is about one device's copy, and another's must not pay for it.
+    if (checked !== undefined && checked.on !== far?.id)
+      throw new Error("The device it is on changed since Feresa checked. Delete it again to see what it would lose.");
+    if (far === undefined) return local.request("session.delete", params);
     const device = afar(far.id)?.name ?? "the other device";
     const deleted = await askFar(far, "session.delete", params);
-    const stays = await deleteLeftover(params.session_id, device, here ?? {});
+    const stays = await deleteLeftover(params.session_id, device, checked?.here ?? {});
     return stays === undefined ? deleted : { ...deleted, folders_stay: [deleted.folders_stay, stays].filter(Boolean).join("\n") };
   }
 

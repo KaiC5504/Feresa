@@ -489,7 +489,8 @@ export function App(props: {
     }
     if (!isSite(href) || !openLinkedPage(href)) openLink(href);
   };
-  const askToDelete = (session: Session) =>
+  const askToDelete = (session: Session) => {
+    let checkedOn: string | undefined;
     ask((onClose) => (
       <DeleteSessionDialog
         session={session}
@@ -498,14 +499,18 @@ export function App(props: {
         checkHere={
           hub.deviceOf(session.id) !== undefined && hub.movedTo(session.id) !== undefined ? () => hub.checkHere(session.id) : undefined
         }
-        check={() => conn.request("session.delete_check", { session_id: session.id })}
+        check={() => {
+          checkedOn = hub.deviceOf(session.id)?.id;
+          return conn.request("session.delete_check", { session_id: session.id });
+        }}
         sizes={() => conn.request("session.made_sizes", { session_id: session.id })}
         unsaved={openFiles.unsaved(session.id)}
         editor={editorOpenIn([session.id])}
-        onDelete={(options) => deleteSession(session, options)}
+        onDelete={(options) => deleteSession(session, options, checkedOn)}
         onClose={onClose}
       />
     ));
+  };
   const askDelete = (sessionId: string) => {
     const session = sessionNamed(sessionId);
     if (session !== undefined) askToDelete(session);
@@ -960,8 +965,8 @@ export function App(props: {
     ));
   }
 
-  function deleteSession(session: Session, options?: DeleteOptions) {
-    state.deleteSession(session.id, options, (params) => hub.deleteSession(params, options?.here)).then(
+  function deleteSession(session: Session, options: DeleteOptions, checkedOn: string | undefined) {
+    state.deleteSession(session.id, options, (params) => hub.deleteSession(params, { on: checkedOn, here: options.here })).then(
       (stays) => {
         openFiles.forgetSession(session.id);
         if (stays !== undefined) notice.tell(stays);

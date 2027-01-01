@@ -275,10 +275,15 @@ describe("the sessions of another device", () => {
   });
 
   const MIKA = "C:\\Temp\\feresa-sessions\\f82c\\.tmpW\\mika";
-  const unsaved = (path: string, uncommitted: number) => ({ toast: [{ path, kind: "temp" as const, uncommitted, unbranched: 0 }] });
+  const unsaved = (path: string, uncommitted: number) => ({
+    toast: [
+      { path, kind: "worktree" as const, uncommitted, unbranched: 0 },
+      { path: path.slice(0, path.indexOf("\\.tmp")), kind: "temp" as const, uncommitted: 0, unbranched: 0 },
+    ],
+  });
 
   it("show what deleting them would lose on each device, and one press agrees to both", async () => {
-    const { conn, laptop } = await withMoved({ made: unsaved(MIKA, 2) }, { made: unsaved("C:\\Temp\\there", 1) });
+    const { conn, laptop } = await withMoved({ made: unsaved(MIKA, 2) }, { made: unsaved("C:\\Temp\\feresa-sessions\\51aa\\.tmpX\\there", 1) });
     const dialog = await askToDelete("Now on the laptop");
     const button = await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete anyway" })));
     const under = (label: string) => within(dialog).getByText(label).nextElementSibling!.textContent;
@@ -306,7 +311,7 @@ describe("the sessions of another device", () => {
     };
     const dialog = await askToDelete("Now on the laptop");
     await vi.waitFor(() => within(dialog).getByRole("button", { name: "Check again" }));
-    expect(dialog.textContent).toContain("The disk is busy.");
+    expect(dialog.textContent).toContain("On this device: The disk is busy.");
     expect(within(dialog).queryByRole("button", { name: /^Delete/ })).toBeNull();
     expect(called(laptop, "session.delete")).toEqual([]);
   });
@@ -317,8 +322,46 @@ describe("the sessions of another device", () => {
     const button = await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete session" })));
     await turn(conn, false);
     fireEvent.click(button);
-    await vi.waitFor(() => expect(view.container.textContent).toContain("went away before it was deleted there"));
+    await vi.waitFor(() => expect(view.container.textContent).toContain("changed since Feresa checked"));
     expect([...called(conn, "session.delete"), ...called(laptop, "session.delete")]).toEqual([]);
+  });
+
+  it("are not deleted there by what was agreed to for what is left here", async () => {
+    const { conn, laptop, view } = await withMoved();
+    await turn(conn, false);
+    const dialog = await askToDelete("Windows toast when done");
+    const button = await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete session" })));
+    await turn(conn, true);
+    fireEvent.click(button);
+    await vi.waitFor(() => expect(view.container.textContent).toContain("changed since Feresa checked"));
+    expect([...called(conn, "session.delete"), ...called(laptop, "session.delete")]).toEqual([]);
+  });
+
+  it("lose what git cannot read here, and only here, once the owner agrees", async () => {
+    const { conn, laptop } = await withMoved();
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) =>
+      method === "session.delete_check" ? ({ unreadable: "Git could not read the worktree." } as never) : request(method, params);
+    const dialog = await askToDelete("Now on the laptop");
+    const button = await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete anyway" })));
+    expect(dialog.textContent).toContain("On this device: Git could not read the worktree.");
+    fireEvent.click(button);
+    await vi.waitFor(() => expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", force: true }]));
+    expect((called(laptop, "session.delete")[0]!.params as { force?: boolean }).force).toBeUndefined();
+  });
+
+  it("say why what is here could not go when that is not its work", async () => {
+    const { conn, view } = await withMoved({ made: unsaved(MIKA, 2) });
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => {
+      if (method === "session.delete") throw new RpcFailure("unavailable", "The folder could not be deleted.");
+      return request(method, params);
+    };
+    const dialog = await askToDelete("Now on the laptop");
+    fireEvent.click(await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name: "Delete anyway" }))));
+    const told = await vi.waitFor(() => view.getByText(/is deleted on Laptop/));
+    expect(told.textContent).toContain("still here: The folder could not be deleted.");
+    expect(told.textContent).not.toContain("mika");
   });
 
   it("say in plain words what work that turned up after the check keeps here", async () => {
@@ -326,6 +369,8 @@ describe("the sessions of another device", () => {
     const { conn, view } = await withMoved({ made });
     const request = conn.request.bind(conn);
     conn.request = async (method, params) => {
+      // Git takes a while to look again, as it does in the core.
+      if (method === "session.delete_check" && made.toast !== undefined) await new Promise((done) => setTimeout(done, 20));
       if (method !== "session.delete") return request(method, params);
       Object.assign(made, unsaved(MIKA, 2));
       throw new RpcFailure("conflict", `${MIKA} has work that is not saved.`);
@@ -338,6 +383,7 @@ describe("the sessions of another device", () => {
       `mika, a repository in its temp files: 2 files not committed (${MIKA})`,
       "To delete that too, delete the session again where the list says “Moved to Laptop”.",
     ]);
+    await vi.waitFor(() => expect(rows().some((it) => it.textContent?.includes("Moved to Laptop"))).toBe(true));
   });
 
   it("leave their row when what is here of a deleted one has to stay", async () => {
