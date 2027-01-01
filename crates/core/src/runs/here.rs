@@ -62,11 +62,12 @@ pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream
     let Ok(_using) = meanwhile(&mut stream, || at_it(core), using).await else {
         return;
     };
-    let key = key(&from, &run.project);
-    let lock = core.runs.folder(&key);
-    let held = match lock.clone().try_lock_owned() {
-        Ok(held) => held,
-        Err(_) => {
+    let keys = (0..room::PLACES).map(|nth| key(&from, &run.project, nth));
+    let (key, held) = room::choose(core, keys.collect(), &run.worktree);
+    let held = match held {
+        Some(held) => held,
+        None => {
+            let lock = core.runs.folder(&key);
             let mut told = false;
             let still = || match std::mem::replace(&mut told, true) {
                 false => Said::Waiting,
@@ -80,7 +81,7 @@ pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream
     };
     let _awake = awake::ask("Feresa runs a command for another of your devices.")
         .inspect_err(|err| tracing::warn!("cannot keep the PC awake for a command: {err}"));
-    let ended = work_off(core, &key, &mut stream).await;
+    let ended = work_off(core, &key, &run.worktree, &mut stream).await;
     let clear = matches!(ended, Err(Stop::Clear(_)));
     let ended = match ended {
         Ok(code) => Some(Said::Ended { code }),
@@ -107,16 +108,26 @@ fn at_it(core: &Core) -> Said {
     })
 }
 
-fn key(from: &DeviceId, project: &str) -> String {
-    let hash = Sha256::digest(format!("{}\n{project}", from.0));
+/// Names the `nth` folder of a project.
+fn key(from: &DeviceId, project: &str, nth: usize) -> String {
+    let nth = match nth {
+        0 => String::new(),
+        nth => format!("\n{nth}"),
+    };
+    let hash = Sha256::digest(format!("{}\n{project}{nth}", from.0));
     hex(&hash[..8])
 }
 
-async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i32, Stop> {
+async fn work_off(
+    core: &Arc<Core>,
+    key: &str,
+    worktree: &str,
+    stream: &mut Stream,
+) -> Result<i32, Stop> {
     let place = room::Place::of(core, key);
     let mut making = tokio::spawn({
-        let (core, key) = (core.clone(), key.to_owned());
-        async move { room::make(&core, &key).await }
+        let (core, key, worktree) = (core.clone(), key.to_owned(), worktree.to_owned());
+        async move { room::make(&core, &key, &worktree).await }
     });
     let made = match meanwhile(stream, || at_it(core), &mut making).await {
         Ok(made) => made,

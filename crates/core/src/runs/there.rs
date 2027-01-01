@@ -11,12 +11,13 @@ use base64::engine::general_purpose::STANDARD;
 use feresa_link::{Stream, frame};
 use feresa_protocol::{
     Device, DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceTaskState, OnDeviceRunOutput,
-    ProgramLeft, RpcError, SessionId,
+    ProgramLeft, RpcError, Session,
 };
 use tokio::io::AsyncRead;
 use tokio::sync::mpsc;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
+use super::extra::passed_there;
 use super::tasks::{Asked, By, Shown};
 use super::{Load, Run, Said, SmallFile, Wanted, What, copy, say};
 use crate::Core;
@@ -41,7 +42,11 @@ const QUIET: Duration = Duration::from_secs(5);
 
 /// How a command there ended.
 enum Went {
-    Ended(i32),
+    Ended {
+        code: i32,
+        /// Whether it printed that tests passed, and of none that failed.
+        passed: bool,
+    },
     /// It was asked to stop; with something left, not all of it ended.
     Stopped(Vec<ProgramLeft>),
     /// The link was cut to stop it.
@@ -56,11 +61,14 @@ pub(crate) async fn run(
 ) -> Result<DeviceRunEnded, RpcError> {
     let device = named(core, &params.device)?;
     let place = git::with_limit(PATIENT, place_of(Path::new(&params.folder))).await?;
+    let begun = Instant::now();
     let session = match &params.temp {
         Some(temp) => session_of(core, temp).await,
         None => None,
     };
     let project = place.project();
+    let of = session.as_ref().map(|it| it.project_id.clone());
+    let session = session.map(|it| it.id);
     let shown = core
         .runs
         .tasks
@@ -72,14 +80,18 @@ pub(crate) async fn run(
     let (core, conn) = (core.clone(), conn.clone());
     let ran = tokio::spawn(async move {
         let went = tokio::select! {
-            went = send(&core, &conn, &device, place, params.command, &shown) => went,
+            went = send(&core, &conn, &device, place, params.command.clone(), &shown) => went,
             () = shown.hung_up() => Ok(Went::Cut),
         };
+        let passed = matches!(went, Ok(Went::Ended { passed: true, .. }));
         let ended = settle(&device, &shown, went);
         // Bash's own codes for a program that is not there or does not start.
         let no_tool = matches!(ended, Ok(DeviceRunEnded { code: 126 | 127 }));
         if no_tool || ended.is_err() && shown.stopped_by().is_none() {
             core.runs.failed(with);
+        }
+        if let Some(of) = of.filter(|_| passed) {
+            passed_there(&core, &of, &params.command, begun.elapsed()).await;
         }
         ended
     });
@@ -96,7 +108,7 @@ fn settle(
 ) -> Result<DeviceRunEnded, RpcError> {
     let failed = |why: String| DeviceTaskState::Failed { why };
     let left = match went {
-        Ok(Went::Ended(code)) => {
+        Ok(Went::Ended { code, .. }) => {
             shown.code(code);
             shown.end(match code {
                 0 => DeviceTaskState::Done,
@@ -133,17 +145,17 @@ fn settle(
 }
 
 /// The session whose Claude was given the folder `temp` for its temporary files.
-async fn session_of(core: &Core, temp: &str) -> Option<SessionId> {
+async fn session_of(core: &Core, temp: &str) -> Option<Session> {
     let sessions = core.store.call(|db| sessions::list(db, None)).await;
     let sessions = sessions
         .inspect_err(|err| tracing::warn!("cannot tell whose command this is: {err:#}"))
         .ok()?;
-    let of_session = |id: &SessionId| {
-        let folder = made::temp_dir(core, id);
+    let of_session = |session: &Session| {
+        let folder = made::temp_dir(core, &session.id);
         let name = folder.file_name();
         Path::new(temp).iter().any(|part| Some(part) == name)
     };
-    sessions.into_iter().map(|it| it.id).find(of_session)
+    sessions.into_iter().find(of_session)
 }
 
 /// The next thing the device says besides how busy it is.
@@ -176,6 +188,7 @@ async fn send(
 ) -> Result<Went, RpcError> {
     let name = &device.name;
     let project = place.project();
+    let worktree = place.top.to_lowercase();
     let Place { top, folder, .. } = place;
     let top = Path::new(&top);
 
@@ -185,7 +198,7 @@ async fn send(
             "{name} stopped answering, so the command was cut off."
         ))
     };
-    let opening = Opening::Run(Run { project });
+    let opening = Opening::Run(Run { project, worktree });
     let stream = core.devices.open(&device.id, &opening).await;
     let mut stream = stream.map_err(lost)?;
     let note = |text: String| tell(conn, true, format!("feresa: {text}\n").as_bytes());
@@ -259,6 +272,7 @@ async fn send(
     let mut asks: Option<mpsc::Receiver<Asked>> = None;
     let mut unanswered: HashMap<u32, Asked> = HashMap::new();
     let mut last_ask = 0;
+    let mut results = Results::default();
     loop {
         let mut next = pin!(hear(recv, shown));
         let said = loop {
@@ -279,6 +293,7 @@ async fn send(
         match said {
             Ok(Said::Output { err, data }) => {
                 shown.printed(err, &data);
+                results.take(&data);
                 tell(conn, err, &data);
             }
             Ok(Said::Started) => asks = Some(shown.answers()),
@@ -297,11 +312,37 @@ async fn send(
                     return Ok(Went::Stopped(left));
                 }
             }
-            Ok(Said::Ended { code }) => return Ok(Went::Ended(code)),
+            Ok(Said::Ended { code }) => {
+                let passed = code == 0 && results.passed && !results.failed;
+                return Ok(Went::Ended { code, passed });
+            }
             Ok(Said::Failed(why)) => return Err(conflict(one_line(&why))),
             Ok(_) => {}
             Err(err) => return Err(lost(err)),
         }
+    }
+}
+
+/// What a test run printed of its results, as its exit code is that of a `tail` behind it.
+#[derive(Default)]
+struct Results {
+    passed: bool,
+    failed: bool,
+    /// The end of what was printed, in which a word may have begun.
+    begun: Vec<u8>,
+}
+
+impl Results {
+    fn take(&mut self, printed: &[u8]) {
+        const PASSED: &[u8] = b" passed";
+        const FAILED: &[u8] = b"FAIL";
+        self.begun.extend(printed);
+        let has = |word: &[u8]| self.begun.windows(word.len()).any(|it| it == word);
+        let (passed, failed) = (has(PASSED), has(FAILED));
+        self.passed |= passed;
+        self.failed |= failed;
+        let keep = self.begun.len().saturating_sub(PASSED.len() - 1);
+        self.begun.drain(..keep);
     }
 }
 
@@ -317,6 +358,11 @@ pub(super) struct Place {
 impl Place {
     pub fn project(&self) -> String {
         self.project.to_lowercase()
+    }
+
+    /// Cargo gets what a project needs by itself, so its tests run on any device.
+    pub fn is_cargos(&self) -> bool {
+        Path::new(&self.top).join("Cargo.toml").is_file()
     }
 }
 
@@ -420,6 +466,28 @@ async fn small_files(top: &Path) -> anyhow::Result<(Vec<SmallFile>, Vec<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_run_passed_when_it_says_so() {
+        let passed = |printed: &[&str]| {
+            let mut results = Results::default();
+            printed.iter().for_each(|it| results.take(it.as_bytes()));
+            results.passed && !results.failed
+        };
+        assert!(passed(&[
+            "test result: ok. 5 pas",
+            "sed; 0 failed; 0 ignored"
+        ]));
+        assert!(passed(&[
+            "Summary [ 1.2s] 5 tests run: 5 passed, 0 skipped"
+        ]));
+        assert!(!passed(&["error: could not compile `a`"]));
+        assert!(!passed(&[
+            "test result: ok. 5 passed",
+            "test b ... FA",
+            "ILED"
+        ]));
+    }
 
     #[tokio::test]
     async fn a_git_that_takes_too_long_does_not_make_a_folder_no_repository() {
