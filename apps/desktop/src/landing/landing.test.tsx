@@ -72,6 +72,24 @@ describe("the bar of a pull request that merges by itself", () => {
     await waitFor(() => expect(bar()).toBeNull());
   });
 
+  it("shows the iPhone app's install, and what it waits for until that is stopped", async () => {
+    const { conn } = await open({ landings: [landing({ after: "installs", done: 0, total: 0 })] });
+    expect(bar()!.textContent).toContain("Installing the iPhone app");
+    expect(within(bar()!).queryByRole("status")).toBeNull();
+    within(bar()!).getByRole("button", { name: "Stop" });
+    const needs = "Unlock the iPhone and keep it on the Mac's Wi-Fi";
+    conn.emit("landing.changed", { session_id: "toast", now: landing({ after: "away", needs, done: 0, total: 0 }) });
+    await settle();
+    expect(bar()!.textContent).toContain("The app waits for the iPhone");
+    const said = within(bar()!).getByRole("status");
+    within(said).getByText(needs);
+    within(said).getByText("Feresa tries again by itself.");
+    fireEvent.click(within(bar()!).getByRole("button", { name: "Stop" }));
+    await settle();
+    expect(called(conn, "landing.stop").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
+    await waitFor(() => expect(bar()).toBeNull());
+  });
+
   it("is called off with Cancel, and says when that failed", async () => {
     const { conn } = await open({ landings: [landing()] });
     const cancel = () => within(bar()!).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
@@ -145,6 +163,47 @@ describe("the card of a command after a merge", () => {
     await settle();
     view.getByText("Declined");
     expect((await settings(conn)).after_merge).toBeUndefined();
+  });
+
+  describe("that installs the iPhone app", () => {
+    const install = { command: "python scripts/mac.py phone", before: undefined, app_paths: ["ios", "crates/phone"] };
+    const when = (view: Awaited<ReturnType<typeof show>>["view"]) => view.container.querySelector(".after-merge-when")?.textContent;
+
+    it("says for which changes, and is approved without touching the other command", async () => {
+      const { conn, view } = await show(install);
+      await conn.request("project.set_start_settings", { project_id: "feresa", files: [], after_merge: "npm run deploy" });
+      view.getByRole("group", { name: "Install the iPhone app after a merge in Feresa?" });
+      expect(when(view)).toBe("Installed only when ios or crates/phone changes");
+      expect(view.container.querySelector(".after-merge-before")).toBeNull();
+      fireEvent.click(view.getByRole("button", { name: "Approve" }));
+      await settle();
+      view.getByText("Installs the iPhone app after a merge");
+      expect(await settings(conn)).toMatchObject({
+        after_merge: "npm run deploy",
+        app_install: { command: install.command, paths: install.app_paths },
+      });
+    });
+
+    it("says how it is installed until then", async () => {
+      const { view } = await show({ ...install, app_paths: [], before: "python phone.py", app_paths_before: ["ios", "shared", "Cargo.lock"] });
+      expect(when(view)).toBe("Installed after every merge");
+      expect(view.container.querySelector(".after-merge-before")!.textContent).toBe(
+        "Until you approve, the app is installed as before, only when ios, shared or Cargo.lock changes: python phone.py",
+      );
+    });
+
+    it("leaves the open card of the other command alone", async () => {
+      const { conn } = await show();
+      const propose = (app_paths?: string[]) =>
+        conn.request("after_merge.propose", { thread_id: suggestion.thread_id, command: "x", why: "y", app_paths });
+      const state = async (id: string) => (await conn.request("after_merge.get", { id })).state;
+      const first = await propose(["ios"]);
+      expect(await state("a-1")).toBe("open");
+      await propose([]);
+      expect([await state("a-1"), await state(first.id)]).toEqual(["open", "replaced"]);
+      await propose();
+      expect(await state("a-1")).toBe("replaced");
+    });
   });
 
   it("closes when a newer one takes its place", async () => {

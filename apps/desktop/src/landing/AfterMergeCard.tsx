@@ -12,11 +12,18 @@ import { Button } from "../ui/Button";
 import { afterMergeOf } from "./afterMergeStore";
 import "./AfterMergeCard.css";
 
-const KIND = "Run after a merge";
+const KIND = "For after a merge";
 
 const Mark = () => <PullMark state="merged" muted />;
 
-/** A command Claude suggests to run after every merge. With no id yet it stands for the call that suggests it. */
+/** Which changes the iPhone app is installed for. */
+function whenOf(paths: string[]): string {
+  if (paths.length === 0) return "after every merge";
+  if (paths.length === 1) return `only when ${paths[0]} changes`;
+  return `only when ${paths.slice(0, -1).join(", ")} or ${paths.at(-1)} changes`;
+}
+
+/** A command Claude suggests to run after a merge, or to install the iPhone app with. With no id yet it stands for the call that suggests it. */
 export function AfterMergeCard(props: { suggestionId?: string; command: string; status: StepStatus; keep: Keep }) {
   const store = afterMergeOf(useConnection());
   const working = () => props.status === "pending" || props.status === "running";
@@ -45,8 +52,17 @@ const closedWords: Record<Exclude<AfterMergeState, "open">, string> = {
   replaced: "A newer card has the latest command",
 };
 
+const closedInstallWords: typeof closedWords = {
+  approved: "Installs the iPhone app after a merge",
+  declined: "Declined",
+  replaced: "A newer card has the latest way to install the app",
+};
+
 function Closed(props: { suggestion: AfterMerge }) {
-  const words = () => (props.suggestion.state === "open" ? "" : closedWords[props.suggestion.state]);
+  const words = () => {
+    const { state, app_paths } = props.suggestion;
+    return state === "open" ? "" : (app_paths === undefined ? closedWords : closedInstallWords)[state];
+  };
   return (
     <QuietCard mark={<Mark />} title={props.suggestion.command} off={props.suggestion.state !== "approved"}>
       {words()}
@@ -62,17 +78,25 @@ function Open(props: { suggestion: AfterMerge; keep: Keep }) {
     problem: props.keep<string | undefined>("problem", undefined),
   });
   const live = () => moves.placeOf(props.suggestion.thread_id) === undefined;
-  const title = () => `Run this after a merge in ${props.suggestion.project}?`;
+  const title = () =>
+    `${props.suggestion.app_paths === undefined ? "Run this" : "Install the iPhone app"} after a merge in ${props.suggestion.project}?`;
+  const beforeWords = () =>
+    props.suggestion.app_paths === undefined
+      ? "the command you approved before keeps running"
+      : `the app is installed as before, ${whenOf(props.suggestion.app_paths_before ?? [])}`;
   const decide = (approve: boolean) => void run(() => store.decide(props.suggestion.id, approve));
   return (
     <div class="draft-card after-merge" role="group" aria-label={title()}>
       <p class="after-merge-title">{title()}</p>
       <p class="after-merge-why">{props.suggestion.why}</p>
       <pre>{props.suggestion.command}</pre>
+      <Show when={props.suggestion.app_paths}>
+        {(paths) => <p class="after-merge-when">Installed {whenOf(paths())}</p>}
+      </Show>
       <Show when={props.suggestion.before}>
         {(before) => (
           <p class="after-merge-before">
-            Until you approve, the command you approved before keeps running: <code>{before()}</code>
+            Until you approve, {beforeWords()}: <code>{before()}</code>
           </p>
         )}
       </Show>
