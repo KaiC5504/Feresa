@@ -383,7 +383,11 @@ fn after_merge(it: &AfterMerge, pc: &str, here: bool) -> PcCard {
         AfterMergeState::Replaced => (PcCardState::Closed, newer.into()),
     };
     let command = visible(&it.command);
-    let now = it.before.as_ref().map(|before| CardCommand {
+    let about = it.about.as_ref();
+    let about = about.map(|about| format!("While it runs, the bar says “{}”.", visible(about)));
+    let same = it.before.as_ref() == Some(&it.command) && it.app_paths_before == it.app_paths;
+    let now = it.before.as_ref().filter(|_| !same);
+    let now = now.map(|before| CardCommand {
         label: match it.app_paths_before.as_deref() {
             Some(before) if paths.is_some() => {
                 format!("Runs now, {}, until you approve", when(before))
@@ -402,6 +406,7 @@ fn after_merge(it: &AfterMerge, pc: &str, here: bool) -> PcCard {
         lines: paths
             .map(|paths| format!("Installed {}", when(paths)))
             .into_iter()
+            .chain(about)
             .collect(),
         note,
         state,

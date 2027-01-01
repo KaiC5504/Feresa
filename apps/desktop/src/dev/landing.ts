@@ -6,6 +6,15 @@ type Seed = Parameters<typeof createFakeConnection>[0];
 
 const STAGE = "git fetch\ngit merge --ff-only origin/main\npwsh tools/stage.ps1 -AfterCI";
 const INSTALL = "python scripts/mac.py phone";
+const MINUTE = 60_000;
+
+const output = [
+  "Updating 8ef406d5..98dbbe8a",
+  "Fast-forward",
+  "   Compiling feresa-protocol v0.1.0 (D:\\Repos\\Apps\\Feresa\\crates\\protocol)",
+  "   Compiling feresa-agents v0.1.0 (D:\\Repos\\Apps\\Feresa\\crates\\agents)",
+  "   Compiling feresa-core v0.1.0 (D:\\Repos\\Apps\\Feresa\\crates\\core)",
+];
 
 const suggestions: (Omit<AfterMerge, "revision" | "thread_id"> & { session: string })[] = [
   {
@@ -64,6 +73,7 @@ const suggestions: (Omit<AfterMerge, "revision" | "thread_id"> & { session: stri
 
 /** `seed` with a session in each state of a merge by itself, and the cards of commands suggested for after it. */
 export function withLanding(seed: Seed): Seed {
+  const now = Date.now();
   const snapshots = { ...seed.snapshots };
   const afterMerges = suggestions.map(({ session, ...suggestion }): AfterMerge => {
     const chat = `${session}-claude`;
@@ -81,9 +91,30 @@ export function withLanding(seed: Seed): Seed {
     snapshots,
     landings: [
       { session_id: "toast", pull: 521, done: 18, total: 23 },
-      { session_id: "worktree-cleanup", pull: 519, done: 0, total: 0, after: "runs" },
+      {
+        session_id: "worktree-cleanup",
+        pull: 519,
+        done: 0,
+        total: 0,
+        after: "runs",
+        run: {
+          command: STAGE,
+          about: "Builds the new version and stages it once CI passes",
+          started_ms: now - 4 * MINUTE,
+          pace: { whole_ms: 9 * MINUTE, reached_ms: 3.6 * MINUTE, since_ms: now - 10_000, next_ms: 9 * MINUTE },
+          last: output.at(-1),
+          done: false,
+        },
+      },
       { session_id: "resume", pull: 517, done: 4, total: 23, trouble: "gh is signed out. Run gh auth login." },
-      { session_id: "widget-date", pull: 84, done: 0, total: 0, after: "installs" },
+      {
+        session_id: "widget-date",
+        pull: 84,
+        done: 0,
+        total: 0,
+        after: "installs",
+        run: { command: INSTALL, started_ms: now - 45_000, last: output.at(-1), done: false },
+      },
       {
         session_id: "lock-after-sleep",
         pull: 31,
@@ -93,6 +124,7 @@ export function withLanding(seed: Seed): Seed {
         needs: "Unlock the iPhone and keep it on the Mac's Wi-Fi",
       },
     ],
+    landingOutput: output,
     afterMerges,
   };
 }

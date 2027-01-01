@@ -25,6 +25,8 @@ pub struct Kept {
     #[serde(default)]
     pub after_merge: Option<String>,
     #[serde(default)]
+    pub after_merge_about: Option<String>,
+    #[serde(default)]
     pub app_install: Option<AppInstall>,
 }
 
@@ -33,6 +35,8 @@ pub struct Asked {
     kept: Kept,
     /// Whether `after_merge` was among it.
     command: bool,
+    /// Whether `after_merge_about` was.
+    about: bool,
     /// Whether `app_install` was.
     install: bool,
 }
@@ -43,6 +47,7 @@ impl Default for Kept {
             skill: Some(DEFAULT_SKILL.into()),
             files: DEFAULT_FILES.map(str::to_owned).into(),
             after_merge: None,
+            after_merge_about: None,
             app_install: None,
         }
     }
@@ -64,11 +69,18 @@ pub fn change(db: &Connection, project: &ProjectId, asked: Asked) -> anyhow::Res
     let Asked {
         mut kept,
         command,
+        about,
         install,
     } = asked;
     let before = get(db, project)?;
     if !command {
         kept.after_merge = before.after_merge;
+    }
+    if !about {
+        kept.after_merge_about = before.after_merge_about;
+    }
+    if kept.after_merge.is_none() {
+        kept.after_merge_about = None;
     }
     if !install {
         kept.app_install = before.app_install;
@@ -78,6 +90,7 @@ pub fn change(db: &Connection, project: &ProjectId, asked: Asked) -> anyhow::Res
 
 pub fn forget(db: &Connection, project: &ProjectId) -> anyhow::Result<()> {
     install::forget(db, project)?;
+    after::forget(db, project)?;
     stored::remove(db, &key(project))
 }
 
@@ -86,6 +99,7 @@ pub fn shown(db: &Connection, project: &ProjectId) -> anyhow::Result<StartSettin
         skill,
         files,
         after_merge,
+        after_merge_about,
         app_install,
     } = get(db, project)?;
     let commands = prefs::commands(db, project)?;
@@ -97,6 +111,7 @@ pub fn shown(db: &Connection, project: &ProjectId) -> anyhow::Result<StartSettin
         skill_ready,
         files,
         after_merge,
+        after_merge_about,
         app_install,
     })
 }
@@ -114,6 +129,8 @@ pub fn with_skill(db: &Connection, project: &ProjectId, text: &str) -> anyhow::R
 pub fn checked(params: SetStartSettingsParams) -> Result<Asked, RpcError> {
     let command = params.after_merge.is_some();
     let after_merge = after::checked(&params.after_merge.unwrap_or_default())?;
+    let about = params.after_merge_about.is_some();
+    let after_merge_about = after::checked_about(&params.after_merge_about.unwrap_or_default())?;
     let install = params.app_install.is_some();
     let app_install = params.app_install.unwrap_or_default();
     let app_install = match after::checked(&app_install.command)? {
@@ -149,9 +166,11 @@ pub fn checked(params: SetStartSettingsParams) -> Result<Asked, RpcError> {
             skill,
             files,
             after_merge,
+            after_merge_about,
             app_install,
         },
         command,
+        about,
         install,
     })
 }
@@ -237,6 +256,7 @@ mod tests {
                             skill,
                             files: vec![],
                             after_merge: None,
+                            after_merge_about: None,
                             app_install: None,
                         },
                     )?;

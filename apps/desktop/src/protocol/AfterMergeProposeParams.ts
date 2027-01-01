@@ -6,6 +6,10 @@ import type { ThreadId } from "./ThreadId";
  */
 export type AfterMergeProposeParams = { thread_id: ThreadId, command: string, why: string, 
 /**
+ * What the command does, for the bar while it runs. An install has its own words.
+ */
+about?: string, 
+/**
  * Makes it the command that installs the project's iPhone app: as in `AppInstall`.
  */
 app_paths?: Array<string>, };

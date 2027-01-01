@@ -27,18 +27,21 @@ export function StartSettingsDialog(props: {
   const [skill, setSkill] = createSignal(props.settings.skill);
   const [files, setFiles] = createSignal(props.settings.files);
   const [afterMerge, setAfterMerge] = createSignal(props.settings.after_merge ?? "");
+  const [about, setAbout] = createSignal(props.settings.after_merge_about ?? "");
   const [install, setInstall] = createSignal(props.settings.app_install?.command ?? "");
   const [paths, setPaths] = createSignal((props.settings.app_install?.paths ?? []).join("\n"));
   const { busy, problem, run } = createAsk({ done: () => props.onClose() });
   const skillId = createUniqueId();
   const filesId = createUniqueId();
   const afterId = createUniqueId();
+  const aboutId = createUniqueId();
   const installId = createUniqueId();
   const pathsId = createUniqueId();
   const missing = () => skill() !== undefined && !props.commands.some((command) => command.name === skill());
 
   // Sent only when it was changed here: a card in a chat may have set another one meanwhile.
   const before = props.settings.after_merge ?? "";
+  const aboutBefore = props.settings.after_merge_about ?? "";
   const appInstall = (): AppInstall => {
     const command = install().trim();
     return { command, paths: command === "" ? [] : pathsIn(paths()) };
@@ -49,6 +52,7 @@ export function StartSettingsDialog(props: {
       skill: skill(),
       files: files(),
       after_merge: afterMerge() === before ? undefined : afterMerge().trim(),
+      after_merge_about: about() === aboutBefore ? undefined : about().trim(),
       app_install: JSON.stringify(appInstall()) === installBefore ? undefined : appInstall(),
     });
 
@@ -122,6 +126,25 @@ export function StartSettingsDialog(props: {
         <p id={`${afterId}-help`} class="start-settings-help">
           In Git Bash in the project's folder, once Feresa has merged a pull request. Leave empty for nothing.
         </p>
+        <Show when={afterMerge().trim() !== ""}>
+          <label for={aboutId} class="start-settings-label start-settings-after">
+            What it does
+          </label>
+          <input
+            id={aboutId}
+            class="start-settings-command start-settings-about"
+            maxlength={80}
+            autocomplete="off"
+            placeholder="Builds the new version"
+            aria-describedby={`${aboutId}-help`}
+            disabled={busy()}
+            value={about()}
+            onInput={(event) => setAbout(event.currentTarget.value)}
+          />
+          <p id={`${aboutId}-help`} class="start-settings-help">
+            The bar over the message box says this while it runs. Leave empty to see the command there.
+          </p>
+        </Show>
         <label for={installId} class="start-settings-label start-settings-after">
           Install the iPhone app after a merge
         </label>

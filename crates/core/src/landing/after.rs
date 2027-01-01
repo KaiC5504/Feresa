@@ -3,34 +3,45 @@
 //! all that was merged meanwhile, as only the newest build counts.
 
 use std::collections::HashSet;
-use std::collections::hash_map::Entry;
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_protocol::{
-    AfterMerge, AfterMergeDecideParams, AfterMergeProposeParams, AfterMergeState, AfterMergeStep,
-    AppInstall, Empty, Landing, NoticeKind, OnAfterMergeChanged, Project, ProjectId, RpcError,
-    SessionId,
+    AfterMerge, AfterMergeDecideParams, AfterMergePace, AfterMergeProposeParams, AfterMergeRun,
+    AfterMergeState, AfterMergeStep, AppInstall, Empty, Landing, NoticeKind, OnAfterMergeChanged,
+    Project, ProjectId, RpcError, SessionId,
 };
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::{install, millis, show_now, shown_after, tell};
 use crate::router::{bad_request, conflict, not_found, refuse};
-use crate::runs::Shell;
+use crate::runs::{Printed, Shell};
 use crate::store::landings::{self as store, Job, Kept, Step};
-use crate::store::{now_ms, projects, threads};
+use crate::store::{now_ms, prefs as stored, projects, threads};
 use crate::{Core, lock, start_settings};
 
 const LONGEST_COMMAND: usize = 2000;
 const LONGEST_WHY: usize = 300;
+const LONGEST_ABOUT: usize = 80;
 const MOST_PATHS: usize = 50;
 /// How much of the output is kept in its file, and how much a chat is told.
 const KEPT_BYTES: usize = 1 << 20;
 const TOLD_CHARS: usize = 3000;
+/// How many lines of it the bar can open.
+const SHOWN_LINES: usize = 300;
+const SHOWN_EVERY: Duration = Duration::from_secs(1);
+/// How many lines of a run are kept to compare the next one with.
+const MOST_MARKS: usize = 400;
+/// A run this many times shorter than the one before had nothing to do, and says nothing of one
+/// that has.
+const IDLE_RUN: u64 = 10;
 
 pub(crate) async fn propose(
     core: &Core,
@@ -43,6 +54,7 @@ pub(crate) async fn propose(
             "Say in why, in one line of at most {LONGEST_WHY} characters, what the command does and why it is needed or changed."
         )));
     }
+    let about = checked_about(&params.about.unwrap_or_default())?;
     let app_paths = params.app_paths.map(|paths| checked_paths(&paths));
     let app_paths = app_paths.transpose()?;
     let thread = core.chat(&params.thread_id).await?;
@@ -54,8 +66,11 @@ pub(crate) async fn propose(
         ));
     }
     core.change(move |db, out| {
+        let about = about.filter(|_| app_paths.is_none());
         let (before, app_paths_before) = before(db, &project.id, app_paths.is_some())?;
-        if before.as_ref() == Some(&command) && app_paths_before == app_paths {
+        let says_more =
+            about.is_some() && start_settings::get(db, &project.id)?.after_merge_about != about;
+        if before.as_ref() == Some(&command) && app_paths_before == app_paths && !says_more {
             return Err(refuse(conflict("That already runs after a merge here.")));
         }
         let mut older = store::open_suggestions(db, &project.id)?;
@@ -74,6 +89,7 @@ pub(crate) async fn propose(
             project: project.name,
             command,
             why,
+            about,
             before,
             app_paths,
             app_paths_before,
@@ -129,6 +145,17 @@ pub(crate) fn checked(command: &str) -> Result<Option<String>, RpcError> {
     Ok((!command.is_empty()).then_some(command))
 }
 
+/// `None` for an empty one.
+pub(crate) fn checked_about(about: &str) -> Result<Option<String>, RpcError> {
+    let about = about.trim();
+    if about.chars().count() > LONGEST_ABOUT || about.contains(char::is_control) {
+        return Err(bad_request(format!(
+            "Say what the command does in one line of at most {LONGEST_ABOUT} characters."
+        )));
+    }
+    Ok((!about.is_empty()).then(|| about.to_owned()))
+}
+
 fn gone() -> RpcError {
     not_found("This card is no longer kept.")
 }
@@ -171,7 +198,10 @@ pub(crate) async fn decide(
             let command = it.command.clone();
             match it.app_paths.clone() {
                 Some(paths) => settings.app_install = Some(AppInstall { command, paths }),
-                None => settings.after_merge = Some(command),
+                None => {
+                    settings.after_merge = Some(command);
+                    settings.after_merge_about = it.about.clone();
+                }
             }
             start_settings::set(&tx, &it.project_id, &settings)?;
         }
@@ -192,6 +222,153 @@ pub(super) struct Running {
     stop: Option<oneshot::Sender<()>>,
     /// The owner pressed Stop, which can come too late for `stop`.
     pub(super) halted: bool,
+    now: Option<Now>,
+}
+
+/// The command while it runs.
+struct Now {
+    command: String,
+    about: Option<String>,
+    started: Instant,
+    started_ms: i64,
+    printed: Printed,
+    before: Option<Timed>,
+    pace: Option<AfterMergePace>,
+    marks: Vec<Mark>,
+    /// Hashes of all its lines, as `marks` loses some of a long run.
+    seen: HashSet<u64>,
+    done: bool,
+}
+
+/// When a line first came, as milliseconds into its run.
+#[derive(Clone, Serialize, Deserialize)]
+struct Mark {
+    line: String,
+    at: u64,
+}
+
+/// A project's command when it last ended well.
+#[derive(Serialize, Deserialize)]
+struct Timed {
+    command: String,
+    ms: u64,
+    marks: Vec<Mark>,
+}
+
+impl Now {
+    fn new(command: &str, about: Option<String>, before: Option<Timed>) -> Now {
+        let started_ms = now_ms();
+        let pace = before.as_ref().map(|before| before.pace(0, started_ms));
+        Now {
+            command: command.to_owned(),
+            about,
+            started: Instant::now(),
+            started_ms,
+            printed: Printed::of(SHOWN_LINES),
+            before,
+            pace,
+            marks: Vec::new(),
+            seen: HashSet::new(),
+            done: false,
+        }
+    }
+
+    fn hears(&mut self, err: bool, bytes: &[u8]) {
+        let new = self.printed.add(err, bytes);
+        let at = ms(self.started.elapsed());
+        for line in self.printed.newest(new) {
+            let line = without_numbers(line);
+            if let (Some(before), Some(pace)) = (&self.before, &mut self.pace)
+                && let Some(mark) = before.marks.iter().find(|mark| mark.line == line)
+                && mark.at > pace.reached_ms
+            {
+                *pace = before.pace(mark.at, now_ms());
+            }
+            if self.seen.insert(hash(&line)) {
+                self.marks.push(Mark { line, at });
+                if self.marks.len() > 2 * MOST_MARKS {
+                    self.marks = thinned(std::mem::take(&mut self.marks));
+                }
+            }
+        }
+    }
+
+    /// What the next run is compared with; `None` to keep what there is.
+    fn timed(&self) -> Option<Timed> {
+        let ms = ms(self.started.elapsed());
+        let idle = self.before.as_ref().is_some_and(|it| ms < it.ms / IDLE_RUN);
+        (!idle).then(|| Timed {
+            command: self.command.clone(),
+            ms,
+            marks: thinned(self.marks.clone()),
+        })
+    }
+
+    fn shown(&self) -> AfterMergeRun {
+        let ran = ms(self.started.elapsed());
+        AfterMergeRun {
+            command: self.command.clone(),
+            about: self.about.clone(),
+            started_ms: self.started_ms,
+            // The run before had nothing to do, so it says nothing of this one.
+            pace: self.pace.filter(|it| ran / IDLE_RUN <= it.whole_ms),
+            last: self.printed.newest(1).next().cloned(),
+            done: self.done,
+        }
+    }
+}
+
+impl Timed {
+    fn pace(&self, reached_ms: u64, since_ms: i64) -> AfterMergePace {
+        let next = self.marks.iter().map(|mark| mark.at);
+        AfterMergePace {
+            whole_ms: self.ms,
+            reached_ms,
+            since_ms,
+            next_ms: next.filter(|at| *at > reached_ms).min().unwrap_or(self.ms),
+        }
+    }
+}
+
+fn hash(line: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    line.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn ms(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// At most `MOST_MARKS`, spread over the whole run.
+fn thinned(marks: Vec<Mark>) -> Vec<Mark> {
+    let step = marks.len().div_ceil(MOST_MARKS).max(1);
+    marks.into_iter().step_by(step).collect()
+}
+
+/// The line with a `#` for each word that has a digit in it: times, versions and commits differ
+/// from run to run.
+fn without_numbers(line: &str) -> String {
+    let words = line.split(' ').map(|word| {
+        let counts = word.contains(|c: char| c.is_ascii_digit());
+        if counts { "#" } else { word }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+fn timed_key(project: &ProjectId, job: Job) -> String {
+    let what = match job {
+        Job::Command => "command",
+        Job::Install => "install",
+    };
+    format!("project.timed.{}.{what}", project.0)
+}
+
+pub(crate) fn forget(db: &Connection, project: &ProjectId) -> anyhow::Result<()> {
+    for job in JOBS {
+        stored::remove(db, &timed_key(project, job))?;
+    }
+    Ok(())
 }
 
 /// In the order the bar shows them.
@@ -202,14 +379,28 @@ pub(super) fn runs_for(core: &Core, session: &SessionId) -> Option<Landing> {
     let running = lock(&core.landings.running);
     JOBS.into_iter().find_map(|job| {
         let its = running.iter().filter(|((_, its), _)| *its == job);
-        let mut of = its.flat_map(|(_, it)| it.of.iter().rev());
-        let (_, pull) = of.find(|(of, _)| of == session)?;
+        let mut of = its.flat_map(|(_, it)| it.of.iter().rev().map(move |of| (it, of)));
+        let (it, (_, pull)) = of.find(|(_, (of, _))| of == session)?;
         let step = match job {
             Job::Command => AfterMergeStep::Runs,
             Job::Install => AfterMergeStep::Installs,
         };
-        Some(shown_after(session, *pull, step))
+        Some(Landing {
+            run: it.now.as_ref().map(Now::shown),
+            ..shown_after(session, *pull, step)
+        })
     })
+}
+
+/// What the bar of the session can open; nothing once the command has ended.
+pub(crate) fn output(core: &Core, session: &SessionId) -> Vec<String> {
+    let running = lock(&core.landings.running);
+    let printed = JOBS.into_iter().find_map(|job| {
+        let mut its = running.iter().filter(|((_, its), _)| *its == job);
+        let (_, it) = its.find(|(_, it)| it.of.iter().any(|(of, _)| of == session))?;
+        it.now.as_ref()
+    });
+    printed.map(|now| now.printed.lines()).unwrap_or_default()
 }
 
 /// Those something runs for, or whose app waits for the iPhone.
@@ -348,7 +539,10 @@ impl Runs {
         let core = &self.core;
         let id = self.project.clone();
         let read = core.store.call(move |db| {
-            let command = start_settings::get(db, &id)?.after_merge;
+            let settings = start_settings::get(db, &id)?;
+            let command = settings
+                .after_merge
+                .map(|it| (it, settings.after_merge_about));
             let found = projects::get(db, &id)?.zip(command);
             Ok((found, Runs::still_due(Job::Command, db, &ids)?))
         });
@@ -357,7 +551,9 @@ impl Runs {
             return Ok(());
         }
         let ended = match &found {
-            Some((project, command)) => Some(self.seen(&merged, project, command).await),
+            Some((project, (command, about))) => {
+                Some(self.seen(&merged, project, command, about.clone()).await)
+            }
             None => None,
         };
         let mut told = None;
@@ -438,14 +634,22 @@ impl Runs {
     }
 
     /// Runs it while the sessions of `merged` show that it does.
-    async fn seen(&self, merged: &[Kept], project: &Project, command: &str) -> Ended {
+    async fn seen(
+        &self,
+        merged: &[Kept],
+        project: &Project,
+        command: &str,
+        about: Option<String>,
+    ) -> Ended {
         let (stop, mut stopped) = oneshot::channel();
         let of = merged.iter().map(|kept| (kept.session.clone(), kept.pull));
-        self.shows(of.collect(), Some(stop), merged).await;
+        // `run` shows it, with the command.
+        self.is_for(of.collect(), Some(stop));
         let started = Instant::now();
         let limit = self.core.config.landing.command;
         let folder = Path::new(&project.path);
-        let ran = self.run(folder, command, limit, &mut stopped).await;
+        let ran = self.run(folder, command, about, limit, &mut stopped);
+        let ran = ran.await;
         match ran.end {
             End::Stopped => Ended::Stopped,
             End::Code(0) => {
@@ -466,20 +670,100 @@ impl Runs {
         its.is_some_and(|it| it.halted)
     }
 
+    fn is_for(&self, of: Vec<(SessionId, Option<u32>)>, stop: Option<oneshot::Sender<()>>) {
+        let key = (self.project.clone(), self.job);
+        if let Some(it) = lock(&self.core.landings.running).get_mut(&key) {
+            (it.of, it.stop, it.now) = (of, stop, None);
+        }
+    }
+
     pub(super) async fn shows(
         &self,
         of: Vec<(SessionId, Option<u32>)>,
         stop: Option<oneshot::Sender<()>>,
         merged: &[Kept],
     ) {
+        self.is_for(of, stop);
+        for kept in merged {
+            self.show(&kept.session).await;
+        }
+    }
+
+    async fn show(&self, session: &SessionId) {
+        if let Err(err) = show_now(&self.core, session).await {
+            tracing::error!("showing what runs after a merge failed: {err:#}");
+        }
+    }
+
+    fn change_now(&self, change: impl FnOnce(&mut Option<Now>)) {
         let key = (self.project.clone(), self.job);
         if let Some(it) = lock(&self.core.landings.running).get_mut(&key) {
-            (it.of, it.stop) = (of, stop);
+            change(&mut it.now);
         }
-        for kept in merged {
-            if let Err(err) = show_now(&self.core, &kept.session).await {
-                tracing::error!("showing what runs after a merge failed: {err:#}");
+    }
+
+    /// Shows that the command begins, and then its newest line whenever that is another one.
+    /// Never ends by itself.
+    async fn keeps_showing(&self) {
+        let key = (self.project.clone(), self.job);
+        let mut shown = None;
+        loop {
+            let now = {
+                let running = lock(&self.core.landings.running);
+                running.get(&key).and_then(|it| {
+                    let run = it.now.as_ref()?.shown();
+                    Some((run, it.of.clone()))
+                })
+            };
+            if let Some((run, of)) = now
+                && shown.as_ref() != Some(&run)
+            {
+                for (session, _) in &of {
+                    self.show(session).await;
+                }
+                shown = Some(run);
             }
+            tokio::time::sleep(SHOWN_EVERY).await;
+        }
+    }
+
+    /// The command when it last ended well. Without one the bar shows no percentage, and that is all.
+    async fn timed_before(&self, command: &str) -> Option<Timed> {
+        let (key, command) = (timed_key(&self.project, self.job), command.to_owned());
+        let read = self.core.store.call(move |db| stored::get(db, &key));
+        let found: Option<Timed> = read.await.unwrap_or_else(|err| {
+            tracing::warn!("reading how long a command took failed: {err:#}");
+            None
+        });
+        found.filter(|it| it.command == command)
+    }
+
+    /// Shows that it is done, and keeps how it went for the next run.
+    async fn went_well(&self) {
+        let (mut timed, mut of) = (None, Vec::new());
+        {
+            let mut running = lock(&self.core.landings.running);
+            if let Some(it) = running.get_mut(&(self.project.clone(), self.job)) {
+                of = it.of.clone();
+                timed = it.now.as_mut().and_then(|now| {
+                    now.done = true;
+                    now.timed()
+                });
+            }
+        }
+        for (session, _) in &of {
+            self.show(session).await;
+        }
+        let Some(timed) = timed else { return };
+        let (id, key) = (self.project.clone(), timed_key(&self.project, self.job));
+        let kept = self.core.store.call(move |db| {
+            if projects::get(db, &id)?.is_some() {
+                stored::set(db, &key, &timed)?;
+            }
+            Ok(())
+        });
+        if let Err(err) = kept.await {
+            tracing::warn!("keeping how long a command took failed: {err:#}");
         }
     }
 
@@ -488,12 +772,22 @@ impl Runs {
         &self,
         folder: &Path,
         command: &str,
+        about: Option<String>,
         limit: Duration,
         stopped: &mut oneshot::Receiver<()>,
     ) -> Ran {
+        let before = self.timed_before(command).await;
+        self.change_now(|now| *now = Some(Now::new(command, about, before)));
         let mut printed = Vec::new();
         let end = {
-            let run = tokio::time::timeout(limit, execute(folder, command, &mut printed));
+            let hears = |err, bytes: &[u8]| {
+                self.change_now(|now| {
+                    if let Some(now) = now {
+                        now.hears(err, bytes);
+                    }
+                });
+            };
+            let run = tokio::time::timeout(limit, execute(folder, command, &mut printed, hears));
             tokio::select! {
                 ended = run => match ended {
                     Ok(Ok(code)) => End::Code(code),
@@ -504,8 +798,12 @@ impl Runs {
                     )),
                 },
                 Ok(()) = stopped => End::Stopped,
+                () = self.keeps_showing() => unreachable!("it shows until the command ends"),
             }
         };
+        if matches!(end, End::Code(0)) {
+            self.went_well().await;
+        }
         let log = self.core.config.data_dir.join("after-merge");
         let log = log.join(match self.job {
             Job::Command => format!("{}.log", self.project.0),
@@ -554,9 +852,15 @@ impl Ran {
     }
 }
 
-async fn execute(folder: &Path, command: &str, printed: &mut Vec<u8>) -> anyhow::Result<i32> {
+async fn execute(
+    folder: &Path,
+    command: &str,
+    printed: &mut Vec<u8>,
+    hears: impl Fn(bool, &[u8]),
+) -> anyhow::Result<i32> {
     let mut shell = Shell::start(command, folder, &std::env::temp_dir()).await?;
-    while let Some((_, bytes)) = shell.next().await {
+    while let Some((err, bytes)) = shell.next().await {
+        hears(err, &bytes);
         printed.extend(bytes);
         if printed.len() > 2 * KEPT_BYTES {
             printed.drain(..printed.len() - KEPT_BYTES);
@@ -588,6 +892,95 @@ mod tests {
         let long = format!("{}\u{e9}nd", "x".repeat(2 * TOLD_CHARS));
         assert_eq!(tail(&long).chars().count(), TOLD_CHARS);
         assert!(tail(&long).ends_with("\u{e9}nd"));
+    }
+
+    fn ran(before: Option<Timed>, lines: &str) -> Now {
+        let mut now = Now::new("build", None, before);
+        now.hears(false, lines.as_bytes());
+        now
+    }
+
+    fn before(ms: u64, marks: &[(&str, u64)]) -> Option<Timed> {
+        let mark = |(line, at): &(&str, u64)| Mark {
+            line: (*line).into(),
+            at: *at,
+        };
+        Some(Timed {
+            command: "build".into(),
+            ms,
+            marks: marks.iter().map(mark).collect(),
+        })
+    }
+
+    #[test]
+    fn a_run_is_as_far_as_the_lines_it_shares_with_the_one_before() {
+        assert_eq!(ran(None, "one\n").pace, None);
+        let marks = [
+            ("Compiling a #", 1_000),
+            ("Finished in #", 6_000),
+            ("Staged", 9_000),
+        ];
+        let pace = |lines| {
+            let pace = ran(before(10_000, &marks), lines).pace.unwrap();
+            (pace.whole_ms, pace.reached_ms, pace.next_ms)
+        };
+        assert_eq!(pace("something new\n"), (10_000, 0, 1_000));
+        assert_eq!(pace("Compiling a v2.0\n"), (10_000, 1_000, 6_000));
+        assert_eq!(
+            pace("Finished in 4m\nCompiling a v2.0\n"),
+            (10_000, 6_000, 9_000)
+        );
+        assert_eq!(pace("Staged\n"), (10_000, 9_000, 10_000));
+    }
+
+    #[test]
+    fn a_run_with_nothing_to_do_leaves_the_one_before() {
+        assert!(
+            ran(before(600_000, &[]), "Nothing to stage\n")
+                .timed()
+                .is_none()
+        );
+        let first = ran(None, "a 1\nb\na 2\n").timed().unwrap();
+        let lines: Vec<&str> = first.marks.iter().map(|mark| mark.line.as_str()).collect();
+        assert_eq!(lines, ["a #", "b"]);
+    }
+
+    #[test]
+    fn a_run_far_longer_than_the_one_before_is_not_measured_by_it() {
+        let mut now = ran(before(5_000, &[]), "Compiling\n");
+        now.started = Instant::now() - Duration::from_secs(20);
+        assert!(now.shown().pace.is_some());
+        now.started = Instant::now() - Duration::from_secs(60);
+        assert_eq!(now.shown().pace, None);
+    }
+
+    #[test]
+    fn a_line_that_comes_again_keeps_its_first_time() {
+        let word = |n: usize| -> String {
+            let letter = |n: usize| char::from(b'a' + u8::try_from(n % 26).unwrap());
+            [n / 676, n / 26, n].map(letter).iter().collect()
+        };
+        let mut now = ran(None, "");
+        let mut prints = |to: usize| {
+            for n in 0..to {
+                now.hears(false, (word(n) + "\n").as_bytes());
+            }
+            now.marks.len()
+        };
+        let kept = prints(3 * MOST_MARKS);
+        assert!(kept > MOST_MARKS);
+        assert_eq!(prints(MOST_MARKS), kept);
+    }
+
+    #[test]
+    fn a_long_run_is_kept_by_lines_from_all_of_it() {
+        let marks = (0..5_000).map(|at| Mark {
+            line: format!("{at}"),
+            at,
+        });
+        let kept = thinned(marks.collect());
+        assert!(kept.len() <= MOST_MARKS);
+        assert!(kept.last().unwrap().at > 4_900);
     }
 
     #[test]

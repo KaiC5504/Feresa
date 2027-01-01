@@ -210,6 +210,22 @@ describe("what Claude keeps failing on", () => {
     await vi.waitFor(() => expect(screen.queryByRole("switch")).toBeNull());
   });
 
+  it("reads the list again when a command after a merge begins or ends, not for each line it prints", async () => {
+    const conn = fakeWith([pillow]);
+    const asked = vi.spyOn(conn, "request");
+    await show([{ id: "here", conn }]);
+    const reads = async (last: string | undefined, done = false) => {
+      asked.mockClear();
+      const run = { command: "npm run stage", started_ms: 1, last, done };
+      conn.emit("landing.changed", { session_id: "s", now: { session_id: "s", done: 0, total: 0, after: "runs", run } });
+      await vi.advanceTimersByTimeAsync(300);
+      return asked.mock.calls.filter(([method]) => method === "trips.list").length;
+    };
+    expect(await reads(undefined)).toBe(1);
+    expect(await reads("Compiling")).toBe(0);
+    expect(await reads("Staged", true)).toBe(1);
+  });
+
   it("takes one off, and shows nothing at all without any", async () => {
     await show([{ id: "here", conn: fakeWith([pgrep]) }]);
     fireEvent.click(screen.getByRole("button", { name: "Take pgrep off the list" }));

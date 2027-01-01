@@ -22,14 +22,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AfterMergePropose, AgentCall, AppUse, BrowserUse, Completed, Device, DeviceList, DraftCreate,
-    DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate,
-    DraftUpdateParams, Empty, FileAsk, FileAskParams, FinishCard, FolderAsk, GithubChangeIssue,
-    GithubChangeIssueParams, GithubRead, IssueDraft, LandingAsk, LandingAskParams,
-    LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, MAYBE_DONE, MCP_SERVER, MoveCheck,
-    MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
-    ProgramStopParams, ProgramsList, ProgramsListParams, ProjectPropose, RunningKind, RunningThing,
-    ScreenUse, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
+    AfterMergePropose, AfterMergeProposeParams, AgentCall, AppUse, BrowserUse, Completed, Device,
+    DeviceList, DraftCreate, DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftPostFound,
+    DraftState, DraftUpdate, DraftUpdateParams, Empty, FileAsk, FileAskParams, FinishCard,
+    FolderAsk, GithubChangeIssue, GithubChangeIssueParams, GithubRead, IssueDraft, LandingAsk,
+    LandingAskParams, LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, MAYBE_DONE,
+    MCP_SERVER, MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
+    ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, ProjectPropose, RunningKind,
+    RunningThing, ScreenUse, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
     SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SkillPropose, ThreadGet,
     ThreadGetParams, ThreadId, TripFixed, after_merge_result_text, draft_result_text, drafted_text,
     project_result_text, skill_result_text,
@@ -415,7 +415,15 @@ impl Server {
 
     /// Changes nothing: the owner approves the command, on the card.
     fn propose_after_merge(&self, arguments: Value) -> Result<String, String> {
-        let params = self.of_this_chat("propose_after_merge", arguments)?;
+        let params: AfterMergeProposeParams =
+            self.of_this_chat("propose_after_merge", arguments)?;
+        let about = params.about.as_deref().unwrap_or_default();
+        if params.app_paths.is_none() && about.trim().is_empty() {
+            return Err(
+                "Say in about what the command does, for the bar the owner sees while it runs."
+                    .into(),
+            );
+        }
         let made = self.call::<AfterMergePropose>(params)?;
         Ok(after_merge_result_text(&made.id))
     }
@@ -1146,6 +1154,7 @@ pub(crate) fn tools(
             json!({
                 "command": text("For Git Bash, run in the project's own folder, not in this session's worktree. It has to end by itself and fail with an exit code. With app_paths it runs in a fresh checkout of what was merged, without submodules. Its last line then tells the owner the build on the iPhone, or what they can do. It ends with exit code 75 when the iPhone is locked or away or the Mac cannot be reached, and Feresa tries again until it works; with any other code for a fault, which this chat is told of."),
                 "why": text("One line for the owner: what it does, and what is new about it."),
+                "about": text("Needed without app_paths: what the command does, in at most 80 characters, such as \"Builds the new version and stages it once CI passes\". The owner reads it on the bar while the command runs."),
                 "app_paths": {
                     "type": "array",
                     "items": {"type": "string"},

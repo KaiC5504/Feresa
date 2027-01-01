@@ -93,6 +93,18 @@ describe("start settings", () => {
     expect(field(await show()).value).toBe("");
   });
 
+  it("keeps_what_the_command_does_for_the_bar", async () => {
+    const { dialog, show, saved } = await open();
+    const about = (of: typeof dialog) => of.queryByRole("textbox", { name: "What it does" }) as HTMLInputElement | null;
+    expect(about(dialog)).toBeNull();
+    fireEvent.input(dialog.getByRole("textbox", { name: "Run after a merge" }), { target: { value: "npm run deploy" } });
+    fireEvent.input(about(dialog)!, { target: { value: "Puts it online " } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(saved()[0]).toMatchObject({ after_merge: "npm run deploy", after_merge_about: "Puts it online" });
+    expect(about(await show())!.value).toBe("Puts it online");
+  });
+
   it("keeps_how_the_iphone_app_is_installed_and_clears_it", async () => {
     const { dialog, show, saved } = await open();
     const field = (of: typeof dialog) =>

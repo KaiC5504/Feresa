@@ -375,7 +375,7 @@ function OneChat(
               <Show when={asked()} keyed>
                 {(id) => <QuestionCard store={store} id={id} />}
               </Show>
-              <LandingBar session={store.thread()?.session_id} />
+              <LandingBar session={store.thread()?.session_id} thread={props.threadId} />
               <DeviceStrip session={store.thread()?.session_id} />
               <Show when={afar()?.away} keyed>
                 {(why) => <OffBar why={why} kind={afar()?.kind ?? "desktop"} where={<Where />} />}
@@ -393,7 +393,7 @@ function OneChat(
         >
           {(place) => (
             <>
-              <LandingBar session={store.thread()?.session_id} />
+              <LandingBar session={store.thread()?.session_id} thread={props.threadId} />
               <DeviceStrip session={store.thread()?.session_id} />
               <MovedBar
                 device={place().device}

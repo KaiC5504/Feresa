@@ -473,7 +473,7 @@ async fn attempt(
         }
     };
     let limit = core.config.landing.install;
-    let ran = runs.run(&made.path, &install.command, limit, &mut stopped);
+    let ran = runs.run(&made.path, &install.command, None, limit, &mut stopped);
     let ran = ran.await;
     worktrees::discard(project, &made, &core.config.session_temps).await;
     let said = last_line(&ran.text);

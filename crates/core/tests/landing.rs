@@ -278,7 +278,7 @@ impl Work {
     }
 
     /// What the bar over the message box shows of this session.
-    async fn until_shown(&mut self, what: &str, is_it: impl Fn(Option<&Landing>) -> bool) {
+    async fn until_shown(&mut self, what: &str, mut is_it: impl FnMut(Option<&Landing>) -> bool) {
         let started = Instant::now();
         loop {
             let all = self.waiting().await;
@@ -350,6 +350,7 @@ impl Work {
             skill: None,
             files: Vec::new(),
             after_merge,
+            after_merge_about: None,
             app_install,
         };
         let set = self.client.call::<ProjectSetStartSettings>(params).await;
@@ -1141,6 +1142,57 @@ fn runs(it: Option<&Landing>) -> bool {
     it.is_some_and(|it| it.after == Some(AfterMergeStep::Runs))
 }
 
+/// The second run knows from the first how far it is.
+#[tokio::test]
+async fn the_bar_shows_what_runs_and_how_far_it_is() {
+    let mut work = Work::new().await;
+    let command = "echo building 1; until [ -f go ]; do sleep 0.1; done; rm go; echo staged 1";
+    let params = SetStartSettingsParams {
+        project_id: work.project.id.clone(),
+        skill: None,
+        files: Vec::new(),
+        after_merge: Some(command.into()),
+        after_merge_about: Some(" Builds it ".into()),
+        app_install: None,
+    };
+    let set = work.client.call::<ProjectSetStartSettings>(params).await;
+    set.unwrap();
+    for first in [true, false] {
+        pull_is("OPEN", &work.head, &[PASSED]);
+        work.hands_over().await.unwrap();
+        let mut run = None;
+        work.until_shown("it says what it prints", |it| {
+            run = it.and_then(|it| it.run.clone());
+            run.as_ref().is_some_and(|run| run.last.is_some())
+        })
+        .await;
+        let run = run.unwrap();
+        assert_eq!(run.command, command);
+        assert_eq!(run.about.as_deref(), Some("Builds it"));
+        assert_eq!(run.last.as_deref(), Some("building 1"));
+        assert_eq!(run.pace.is_none(), first);
+        if let Some(pace) = run.pace {
+            assert!(pace.reached_ms > 0, "{pace:?}");
+            assert!(pace.reached_ms < pace.next_ms, "{pace:?}");
+            assert!(pace.next_ms <= pace.whole_ms, "{pace:?}");
+        }
+        let session_id = work.session.id.clone();
+        let output = LandingCancelParams { session_id };
+        let output = work.client.call::<LandingOutput>(output).await.unwrap();
+        assert_eq!(output, ["building 1"]);
+        std::fs::write(work.lab.repo().join("go"), "").unwrap();
+        // It shows for a moment only, so a look could miss it.
+        loop {
+            let heard = work.client.event::<OnLandingChanged>().await.now;
+            if heard.and_then(|it| it.run).is_some_and(|run| run.done) {
+                break;
+            }
+        }
+        work.until_nothing_waits().await;
+    }
+    work.lab.stop().await;
+}
+
 /// One command for both, which starts over after a restart.
 #[tokio::test]
 async fn every_chat_of_a_command_hears_that_the_owner_stopped_it() {
@@ -1272,6 +1324,7 @@ async fn only_a_command_the_owner_approved_runs() {
             thread_id: work.chat.clone(),
             command: command.into(),
             why: "The script has a new name.".into(),
+            about: (command != "echo old >> ran.txt").then(|| format!("Does {command}")),
             app_paths: None,
         };
         work.client.call::<AfterMergePropose>(params).await
@@ -1303,6 +1356,13 @@ async fn only_a_command_the_owner_approved_runs() {
     let third = suggest(&mut work, "echo three").await.unwrap();
     decide(&mut work, &third.id, true).await.unwrap();
     assert_eq!(now(&mut work).await, "echo three");
+    let shown = async |work: &mut Work| {
+        let project_id = work.project.id.clone();
+        let params = StartSettingsParams { project_id };
+        let settings = work.client.call::<ProjectStartSettings>(params).await;
+        settings.unwrap().after_merge_about
+    };
+    assert_eq!(shown(&mut work).await.as_deref(), Some("Does echo three"));
 
     // A window that does not know of the command leaves it as it is.
     let params = SetStartSettingsParams {
@@ -1310,6 +1370,7 @@ async fn only_a_command_the_owner_approved_runs() {
         skill: None,
         files: Vec::new(),
         after_merge: None,
+        after_merge_about: None,
         app_install: None,
     };
     work.client
@@ -1579,6 +1640,7 @@ async fn a_suggested_install_stands_beside_the_command() {
             thread_id: work.chat.clone(),
             command: command.into(),
             why: "The app is new.".into(),
+            about: None,
             app_paths: paths.map(|it| it.iter().map(|path| (*path).to_owned()).collect()),
         };
         work.client.call::<AfterMergePropose>(params).await

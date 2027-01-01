@@ -199,6 +199,15 @@
   resize: none;
 }
 
+.start-settings-about {
+  field-sizing: fixed;
+  font: inherit;
+}
+
+.start-settings-about::placeholder {
+  color: var(--text-3);
+}
+
 .start-settings-command:focus-visible {
   outline: 1px solid var(--text-3);
   outline-offset: -1px;

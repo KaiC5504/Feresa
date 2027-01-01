@@ -304,6 +304,7 @@ export interface Methods {
   "landing.list": { params: Empty; result: Array<Landing> };
   "landing.cancel": { params: LandingCancelParams; result: Empty };
   "landing.stop": { params: LandingCancelParams; result: Empty };
+  "landing.output": { params: LandingCancelParams; result: Array<string> };
   "after_merge.propose": { params: AfterMergeProposeParams; result: AfterMerge };
   "after_merge.get": { params: AfterMergeParams; result: AfterMerge };
   "after_merge.decide": { params: AfterMergeDecideParams; result: AfterMerge };

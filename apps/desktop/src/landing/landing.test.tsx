@@ -1,20 +1,24 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { settle, stubLayout } from "../chat/testing";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import { called, open } from "../devices/testing";
 import type { AfterMerge } from "../protocol/AfterMerge";
+import type { AfterMergeRun } from "../protocol/AfterMergeRun";
 import type { Landing } from "../protocol/Landing";
 import { AfterMergeCard } from "./AfterMergeCard";
+import { paceWords, shareOf } from "./pace";
 
 beforeAll(stubLayout);
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
 const landing = (over: Partial<Landing> = {}): Landing => ({ session_id: "toast", pull: 521, done: 18, total: 23, ...over });
+const command: AfterMergeRun = { command: "npm run stage", started_ms: 0, done: false };
+const running = (run: Partial<AfterMergeRun>) => landing({ after: "runs", done: 0, total: 0, run: { ...command, ...run } });
 const bar = () => document.querySelector<HTMLElement>(".landing");
 
 describe("the bar of a pull request that merges by itself", () => {
@@ -59,17 +63,69 @@ describe("the bar of a pull request that merges by itself", () => {
 
   it("shows the command that runs after the merge, and stops it", async () => {
     const { conn } = await open({ landings: [landing({ after: "due", done: 0, total: 0 })] });
-    expect(bar()!.querySelector("strong")!.textContent).toBe("#521 is merged");
-    expect(bar()!.textContent).toContain("The command that follows runs soon");
+    expect(bar()!.textContent).toBe("The command that follows runs soon");
     expect(within(bar()!).queryByRole("button")).toBeNull();
-    conn.emit("landing.changed", { session_id: "toast", now: landing({ after: "runs", done: 0, total: 0 }) });
+    conn.emit("landing.changed", { session_id: "toast", now: running({ command: "git pull\npwsh tools/update.ps1\n" }) });
     await settle();
-    expect(bar()!.textContent).toContain("Running the command that follows");
+    expect(bar()!.querySelector("strong")!.textContent).toBe("pwsh tools/update.ps1");
+    conn.emit("landing.changed", { session_id: "toast", now: running({ about: "Stages the newest build" }) });
+    await settle();
+    expect(bar()!.querySelector("strong")!.textContent).toBe("Stages the newest build");
     fireEvent.click(within(bar()!).getByRole("button", { name: "Stop" }));
     await settle();
     expect(called(conn, "landing.stop").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
     expect(called(conn, "landing.cancel")).toEqual([]);
     await waitFor(() => expect(bar()).toBeNull());
+  });
+
+  it("names what runs for a core that does not say more", async () => {
+    await open({ landings: [landing({ after: "runs", done: 0, total: 0 })] });
+    expect(bar()!.querySelector("strong")!.textContent).toBe("Running the command that follows");
+    within(bar()!).getByRole("button", { name: "Stop" });
+    expect(within(bar()!).queryByRole("button", { name: "The command and its output" })).toBeNull();
+  });
+
+  it("opens the whole command and what it has printed so far", async () => {
+    const landingOutput = ["Fast-forward"];
+    const { conn } = await open({ landings: [running({ command: "git pull\nnpm run stage" })], landingOutput });
+    const shown = () => [...bar()!.querySelectorAll("pre")].map((pre) => pre.textContent);
+    expect(called(conn, "landing.output")).toEqual([]);
+    const button = within(bar()!).getByRole("button", { name: "The command and its output" });
+    fireEvent.click(button);
+    await settle();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(shown()).toEqual(["git pull\nnpm run stage", "Fast-forward"]);
+    landingOutput.push("Staged");
+    conn.emit("landing.changed", { session_id: "toast", now: running({ last: "Staged" }) });
+    await settle();
+    expect(shown()[1]).toBe("Fast-forward\nStaged");
+    landingOutput.length = 0;
+    conn.emit("landing.changed", { session_id: "toast", now: running({ last: "Staged", done: true }) });
+    await settle();
+    expect(called(conn, "landing.output")).toHaveLength(3);
+    expect(shown()[1]).toBe("Fast-forward\nStaged");
+  });
+
+  it("stays a moment once it is done, though what comes next changes meanwhile", async () => {
+    const { conn } = await open({ landings: [running({})] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      conn.emit("landing.changed", { session_id: "toast", now: running({ done: true }) });
+      const install = (started_ms: number) =>
+        conn.emit("landing.changed", { session_id: "toast", now: { ...running({ started_ms }), after: "installs" } });
+      install(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(bar()!.querySelector(".landing-time b")!.textContent).toBe("Done");
+      expect(within(bar()!).queryByRole("button", { name: "Stop" })).toBeNull();
+      install(2);
+      await vi.advanceTimersByTimeAsync(700);
+      expect(bar()!.querySelector("strong")!.textContent).toBe("Installing the iPhone app");
+      conn.emit("landing.changed", { session_id: "toast" });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(bar()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the iPhone app's install, and what it waits for until that is stopped", async () => {
@@ -105,6 +161,35 @@ describe("the bar of a pull request that merges by itself", () => {
     await settle();
     expect(called(conn, "landing.cancel").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
     await waitFor(() => expect(bar()).toBeNull());
+  });
+});
+
+describe("how far the command after a merge is", () => {
+  const pace = { whole_ms: 600_000, reached_ms: 240_000, since_ms: 200_000, next_ms: 360_000 };
+  const said = (run: Partial<AfterMergeRun>, now: number) => paceWords({ ...command, ...run }, now).join(" · ");
+
+  it("is told by the run before, and no percentage is made up without one", () => {
+    expect(said({}, 45_000)).toBe("First run · 45s");
+    expect(shareOf(command, 45_000)).toBeUndefined();
+    expect(said({ pace }, 200_000)).toBe("40% · about 6m left");
+    expect(said({ pace }, 260_000)).toBe("50% · about 5m left");
+    expect(said({ pace: { ...pace, whole_ms: 7_500_000 } }, 200_000)).toBe("3% · about 2h 1m left");
+  });
+
+  it("waits at the next line both runs print, and says so once that is late", () => {
+    expect(said({ pace }, 330_000)).toBe("60% · about 4m left");
+    expect(said({ pace }, 400_000)).toBe("60% · slower than usual");
+  });
+
+  it("is never full before it is done", () => {
+    const end = { ...pace, reached_ms: 590_000, next_ms: 600_000 };
+    expect(said({ pace: end }, 212_000)).toBe("99% · less than 1m left");
+    expect(said({ pace: end, done: true }, 540_000)).toBe("Done · 9m 0s");
+    expect(shareOf({ ...command, pace: end, done: true }, 540_000)).toBe(1);
+  });
+
+  it("does not go back when this device's clock is behind the core's", () => {
+    expect(said({ pace }, 100_000)).toBe("40% · about 6m left");
   });
 });
 
@@ -154,6 +239,15 @@ describe("the card of a command after a merge", () => {
     expect(called(conn, "after_merge.decide").map((c) => c.params)).toEqual([{ id: "a-1", approve: true }]);
     view.getByText("Runs after every merge");
     expect((await settings(conn)).after_merge).toBe(suggestion.command);
+  });
+
+  it("says what the bar will say, and not that the same command runs until then", async () => {
+    const { conn, view } = await show({ about: "Stages the newest build", before: suggestion.command });
+    view.getByText("While it runs, the bar says “Stages the newest build”.");
+    expect(view.container.querySelector(".after-merge-before")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Approve" }));
+    await settle();
+    expect((await settings(conn)).after_merge_about).toBe("Stages the newest build");
   });
 
   it("is declined without changing anything", async () => {

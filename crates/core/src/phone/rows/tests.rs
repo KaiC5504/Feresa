@@ -503,6 +503,7 @@ fn a_command_after_a_merge_can_be_decided_while_it_is_open_and_here() {
         project: "Lighthouse".into(),
         command: "pwsh new.ps1\u{202e}".into(),
         why: "It has a new name.".into(),
+        about: None,
         before: Some("pwsh old.ps1".into()),
         app_paths: None,
         app_paths_before: None,
@@ -560,6 +561,20 @@ fn a_command_after_a_merge_can_be_decided_while_it_is_open_and_here() {
         assert_eq!((card.state, card.note.as_str()), (now, note));
         assert_eq!(card.proposal.unwrap().id, None);
     }
+
+    let described = AfterMerge {
+        about: Some("Stages the newest build".into()),
+        before: Some(it.command.clone()),
+        ..it.clone()
+    };
+    let card = shown(&described, SessionPlace::Here);
+    assert_eq!(
+        card.lines,
+        ["While it runs, the bar says “Stages the newest build”."]
+    );
+    let proposal = card.proposal.unwrap();
+    assert!(proposal.now.is_none());
+    assert_eq!(proposal.new.label, "");
 
     let install = AfterMerge {
         app_paths: Some(vec!["ios".into(), "crates/phone".into()]),
