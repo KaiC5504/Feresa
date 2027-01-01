@@ -2,9 +2,12 @@ import { cleanup, fireEvent, within } from "@solidjs/testing-library";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { makeItem, renderChat, settle, stubLayout } from "../chat/testing";
 import { RpcFailure } from "../client/connection";
+import { FAKE_PIN } from "../client/fake";
 import { CHAT_THREAD_ID } from "../dev/chatFixtures";
 import type { SkillFileShown } from "../protocol/SkillFileShown";
+import type { SkillLockState } from "../protocol/SkillLockState";
 import type { SkillProposal } from "../protocol/SkillProposal";
+import { skillsOf } from "./skillsStore";
 
 beforeAll(stubLayout);
 afterEach(() => {
@@ -37,17 +40,20 @@ const skill = (more: Partial<SkillProposal> = {}): SkillProposal => ({
   ...more,
 });
 
-async function show(more: Partial<SkillProposal> = {}, files = FILES) {
+type Chat = NonNullable<Parameters<typeof renderChat>[0]>;
+
+async function show(more: Partial<SkillProposal> = {}, files = FILES, chat: Chat = {}) {
   const item = makeItem("card", { type: "skill_card", skill_id: "s-1", name: "pdf-tables", status: "done" });
-  const view = renderChat({ items: [item], skills: [skill(more)], skillFiles: files });
+  const view = renderChat({ items: [item], skills: [skill(more)], skillFiles: files, skillLock: "pin", ...chat });
   await settle();
   await settle();
   const root = view.container.querySelector<HTMLElement>('[data-item-id="card"]')!;
   const card = within(root);
   const button = (name: string) => card.getByRole("button", { name }) as HTMLButtonElement;
-  const type = (text: string) => fireEvent.input(card.getByRole("textbox"), { target: { value: text } });
+  const pin = () => card.getByPlaceholderText<HTMLInputElement>("PIN");
+  const type = (text: string) => fireEvent.input(pin(), { target: { value: text } });
   const sent = (method: string) => view.conn.calls.filter((call) => call.method === method).map((call) => call.params);
-  return { ...view, root, card, button, type, sent };
+  return { ...view, root, card, button, pin, type, sent };
 }
 
 describe("a skill's card", () => {
@@ -63,39 +69,107 @@ describe("a skill's card", () => {
     card.getByText("Feresa's scan");
   });
 
-  it("approves only once its exact name is typed, for the place picked", async () => {
-    const { card, button, type, sent } = await show();
+  it("approves with the PIN, for the place picked", async () => {
+    const { card, button, pin, type, sent } = await show();
+    expect(pin().type).toBe("password");
+    expect(pin().autocomplete).toBe("off");
     expect(button("Approve").disabled).toBe(true);
-    type("pdf-table");
-    expect(button("Approve").disabled).toBe(true);
-    fireEvent.keyDown(card.getByRole("textbox"), { key: "Enter" });
+    fireEvent.keyDown(pin(), { key: "Enter" });
     expect(sent("skill.approve")).toEqual([]);
     fireEvent.click(button("This project"));
-    type("pdf-tables");
-    fireEvent.click(button("Approve"));
+    type(FAKE_PIN);
+    fireEvent.keyDown(pin(), { key: "Enter" });
     await settle();
-    expect(sent("skill.approve")).toEqual([
-      { skill_id: "s-1", typed_name: "pdf-tables", place: "this_project", own: false },
-    ]);
+    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", pin: FAKE_PIN, place: "this_project", own: false }]);
     card.getByText("Approved for this project. New sessions can use it.");
     expect(card.queryByRole("button")).toBeNull();
+  });
+
+  it("approves with the button alone where the owner set that", async () => {
+    const { card, button, sent } = await show({}, FILES, { skillLock: "button" });
+    expect(card.queryByPlaceholderText("PIN")).toBeNull();
+    fireEvent.click(button("Approve"));
+    await settle();
+    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", place: "all_projects", own: false }]);
+    card.getByText("Approved for all projects. New sessions can use it.");
+  });
+
+  it("forgets a wrong PIN, says what the core says, and reads the lock again", async () => {
+    const { card, button, pin, type, sent } = await show();
+    type("135791");
+    pin().focus();
+    const before = sent("skill.lock").length;
+    fireEvent.click(button("Approve"));
+    await settle();
+    card.getByText("That is not the PIN. 4 tries left.");
+    expect(pin().value).toBe("");
+    expect(document.activeElement).toBe(pin());
+    expect(button("Approve").disabled).toBe(true);
+    expect(sent("skill.lock")).toHaveLength(before + 1);
+  });
+
+  it("offers to set approving up first, and takes what was set at once", async () => {
+    const onSettings = vi.fn();
+    const { card, button, pin, conn, sent } = await show({}, FILES, { skillLock: "unset", onSettings });
+    expect(card.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(card.queryByPlaceholderText("PIN")).toBeNull();
+    fireEvent.click(button("Set up approving…"));
+    expect(onSettings).toHaveBeenCalledExactlyOnceWith("skills");
+    await skillsOf(conn).setLock({ proof: "button", reset: false });
+    expect(button("Approve").disabled).toBe(false);
+    await skillsOf(conn).setLock({ proof: "pin", pin: "abcdef", reset: false });
+    expect(pin().value).toBe("");
+    expect(sent("skill.lock")).toHaveLength(1);
+  });
+
+  it("keeps the newest of two answers about the lock", async () => {
+    const { button, conn, card } = await show({}, FILES, { skillLock: "button" });
+    const request = conn.request.bind(conn);
+    let answer = (_: SkillLockState) => {};
+    conn.request = ((name, params) =>
+      name === "skill.lock" ? new Promise((resolve) => (answer = resolve as typeof answer)) : request(name, params)) as typeof request;
+    void skillsOf(conn).readLock();
+    await skillsOf(conn).setLock({ proof: "pin", pin: "abcdef", reset: false });
+    answer({ here: true, proof: "button" });
+    await settle();
+    card.getByPlaceholderText("PIN");
+    expect(button("Approve").disabled).toBe(true);
+  });
+
+  it("says why nothing can be approved where the lock cannot be read", async () => {
+    const onSettings = vi.fn();
+    const { card, conn } = await show({ state: "replaced" }, FILES, { onSettings });
+    const request = conn.request.bind(conn);
+    conn.request = (name, params) =>
+      name === "skill.lock" ? Promise.reject(new RpcFailure("bad_request", "Only the window on that device can do this.")) : request(name, params);
+    conn.emit("skill.changed", skill({ revision: 2 }));
+    await settle();
+    await settle();
+    card.getByText("Only the window on that device can do this.");
+    card.getByRole("button", { name: "Reject" });
+    expect(card.queryByRole("button", { name: /Approve|approving/ })).toBeNull();
+    expect(card.queryByPlaceholderText("PIN")).toBeNull();
+  });
+
+  it("offers nothing to approve with on a PC without a skill lock", async () => {
+    const { card } = await show({}, FILES, { skillLock: "absent" });
+    card.getByText("This PC has no skill lock, so no skill can be approved here.");
+    expect(card.queryByRole("button", { name: /Approve|approving/ })).toBeNull();
   });
 
   it("tells the core when it is the owner's own skill", async () => {
     const { card, button, type, sent } = await show();
     fireEvent.click(card.getByRole("checkbox", { name: "My own skill, can be edited freely" }));
-    type("pdf-tables");
+    type(FAKE_PIN);
     fireEvent.click(button("Approve"));
     await settle();
-    expect(sent("skill.approve")).toEqual([
-      { skill_id: "s-1", typed_name: "pdf-tables", place: "all_projects", own: true },
-    ]);
+    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", pin: FAKE_PIN, place: "all_projects", own: true }]);
   });
 
   it("cannot be approved while it is reviewed, and takes the verdict when it comes", async () => {
     const { card, button, type, conn } = await show({ review: { type: "running", started_ms: Date.now() - 24_000 } });
     card.getByText(/^Reviewing… 2\d s$/);
-    type("pdf-tables");
+    type(FAKE_PIN);
     expect(button("Approve").disabled).toBe(true);
     conn.emit("skill.changed", skill({ revision: 2 }));
     await settle();
@@ -120,27 +194,29 @@ describe("a skill's card", () => {
   });
 
   it("stays as it was, with the reason, when the approval did not go through", async () => {
-    const { card, button, type, conn } = await show();
+    const { card, button, pin, type, conn } = await show();
     const request = conn.request.bind(conn);
     let refuse = () => {};
     conn.request = (name, params) =>
       name === "skill.approve"
         ? new Promise((_, reject) => {
-            refuse = () => reject(new RpcFailure("conflict", "Not approved: the Windows prompt was declined."));
+            refuse = () => reject(new RpcFailure("conflict", "Not approved: the skill lock did not answer."));
           })
         : request(name, params);
-    type("pdf-tables");
+    type(FAKE_PIN);
     fireEvent.click(button("Approve"));
     await settle();
-    card.getByText("Windows asks for your permission now.");
+    button("Approving…");
+    expect(pin().readOnly).toBe(true);
     expect(button("Reject").disabled).toBe(true);
     refuse();
     await settle();
-    card.getByText("Not approved: the Windows prompt was declined.");
+    card.getByText("Not approved: the skill lock did not answer.");
+    type(FAKE_PIN);
     expect(button("Approve").disabled).toBe(false);
   });
 
-  it("rejects without a name", async () => {
+  it("rejects without a PIN", async () => {
     const { card, button, sent } = await show();
     fireEvent.click(button("Reject"));
     await settle();

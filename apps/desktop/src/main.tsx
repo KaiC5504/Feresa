@@ -11,6 +11,7 @@ import { createFakeScreens } from "./dev/fakeScreens";
 import { createFakeUpdates } from "./dev/fakeUpdates";
 import { checkUps, fixtures, startPicks } from "./dev/fixtures";
 import { withLanding } from "./dev/landing";
+import { withSkill } from "./dev/skill";
 import type { Dial } from "./devices/hub";
 import { pick } from "./picker/request";
 import { restCaret } from "./shell/caret";
@@ -63,7 +64,8 @@ async function show(ends: (() => void)[]) {
     const asked = new URLSearchParams(location.search);
     const afar = asked.has("afar");
     const seed = { ...fixtures, ...startPicks, checkUps, ...(afar ? besideAfar : {}) };
-    const told = asked.has("landing") ? withLanding(seed) : seed;
+    const landing = asked.has("landing") ? withLanding(seed) : seed;
+    const told = asked.has("skill") ? withSkill(landing, asked.get("skill")!) : landing;
     const fake = createFakeConnection(asked.has("chats") ? withChats(told) : told);
     // The measured checks change what the fakes hold from the page, without mouse or keyboard.
     Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser, feresaUpdates: updates, feresaScreens: screens });

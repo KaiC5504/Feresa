@@ -62,6 +62,7 @@ async function show(front = "page:a", browser: FakeBrowser = createFakeBrowser()
       return () => {};
     },
     exit: async () => {},
+    toFront: () => Promise.resolve(),
     onToast: () => () => {},
   };
   const conn = createFakeConnection(structuredClone(fixtures));

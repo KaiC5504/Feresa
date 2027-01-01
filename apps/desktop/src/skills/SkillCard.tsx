@@ -1,4 +1,4 @@
-import { type Accessor, For, type Setter, Show } from "solid-js";
+import { type Accessor, createSignal, For, Match, type Setter, Show, Switch } from "solid-js";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import { elapsed } from "../chat/items/ToolStep";
 import { useConnection } from "../client/connection";
@@ -7,6 +7,7 @@ import type { SkillPlace } from "../protocol/SkillPlace";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SkillReview } from "../protocol/SkillReview";
 import type { StepStatus } from "../protocol/StepStatus";
+import { useSettings } from "../settings/context";
 import { messageOf } from "../state/app";
 import { useSeconds } from "../state/clock";
 import { Button } from "../ui/Button";
@@ -102,11 +103,13 @@ function Verdict(props: { review: SkillReview }) {
 function Open(props: { skill: SkillProposal; keep: Keep }) {
   const skills = skillsOf(useConnection());
   const moves = useMoves();
+  const openSettings = useSettings();
   const [open, setOpen] = props.keep("open", false);
   const [picked, setPicked] = props.keep<Spot | undefined>("spot", undefined);
   const [place, setPlace] = props.keep<SkillPlace>("place", props.skill.installed ?? "all_projects");
   const [own, setOwn] = props.keep("own", props.skill.approval === "name");
-  const [typed, setTyped] = props.keep("typed", "");
+  // Not kept with the rest: nothing but this field may hold it.
+  const [pin, setPin] = createSignal("");
   const [busy, setBusy] = props.keep<"approve" | "reject" | "review" | undefined>("busy", undefined);
   const [problem, setProblem] = props.keep<string | undefined>("problem", undefined);
 
@@ -131,7 +134,13 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
   };
   const reviewing = () => props.skill.review.type === "running";
   const live = () => moves.placeOf(props.skill.thread_id) === undefined;
-  const ready = () => typed() === props.skill.name && !reviewing() && busy() === undefined;
+  const lock = (): ReturnType<typeof skills.lock> => (live() ? skills.lock() : {});
+  const proof = () => lock().value?.proof;
+  /** Why nothing here can be approved, whatever the owner does on the card. */
+  const barred = () =>
+    lock().value?.here === false ? "This PC has no skill lock, so no skill can be approved here." : lock().problem;
+  const ready = () => proof() !== undefined && (proof() === "button" || pin() !== "") && !reviewing() && busy() === undefined;
+  let pinField: HTMLInputElement | undefined;
 
   function act(kind: "approve" | "reject" | "review", call: () => Promise<unknown>) {
     setBusy(kind);
@@ -141,14 +150,17 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
       (error: unknown) => {
         setBusy();
         setProblem(messageOf(error));
+        // Approve turned itself off and dropped the keyboard.
+        if (kind === "approve" && document.activeElement === document.body) pinField?.focus();
       },
     );
   }
 
   function approve() {
     if (!ready()) return;
+    const typed = proof() === "pin" ? { pin: pin() } : {};
     act("approve", () =>
-      skills.approve({ skill_id: props.skill.id, typed_name: typed(), place: place(), own: own() }),
+      skills.approve({ skill_id: props.skill.id, ...typed, place: place(), own: own() }).finally(() => setPin("")),
     );
   }
 
@@ -254,27 +266,38 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
             >
               {busy() === "reject" ? "Rejecting…" : "Reject"}
             </Button>
-            <input
-              class="draft-field skill-name"
-              aria-label={`Type ${props.skill.name} to approve it`}
-              placeholder={`Type ${props.skill.name}`}
-              autocomplete="off"
-              spellcheck={false}
-              value={typed()}
-              disabled={busy() === "approve"}
-              onInput={(event) => setTyped(event.currentTarget.value)}
-              onKeyDown={(event) => event.key === "Enter" && !event.isComposing && approve()}
-            />
-            <Button kind="primary" size="sm" disabled={!ready()} onClick={approve}>
-              {busy() === "approve" ? "Approving…" : "Approve"}
-            </Button>
+            <Show when={proof() === "pin"}>
+              <input
+                ref={pinField}
+                type="password"
+                class="draft-field skill-pin"
+                aria-label={`Your PIN, to approve ${props.skill.name}`}
+                placeholder="PIN"
+                autocomplete="off"
+                value={pin()}
+                readOnly={busy() === "approve"}
+                onInput={(event) => setPin(event.currentTarget.value)}
+                onKeyDown={(event) => event.key === "Enter" && !event.isComposing && approve()}
+              />
+            </Show>
+            <Switch
+              fallback={
+                <Button kind="primary" size="sm" disabled={!ready()} onClick={approve}>
+                  {busy() === "approve" ? "Approving…" : "Approve"}
+                </Button>
+              }
+            >
+              <Match when={barred()}>{null}</Match>
+              <Match when={lock().value !== undefined && proof() === undefined}>
+                <Button kind="primary" size="sm" onClick={() => openSettings("skills")}>
+                  Set up approving…
+                </Button>
+              </Match>
+            </Switch>
           </span>
         </div>
-        <Show when={busy() === "approve"}>
-          <p class="skill-prompt">Windows asks for your permission now.</p>
-        </Show>
       </Show>
-      <Show when={problem()}>{(text) => <p class="draft-problem">{text()}</p>}</Show>
+      <Show when={problem() ?? barred()}>{(text) => <p class="draft-problem">{text()}</p>}</Show>
     </div>
   );
 }

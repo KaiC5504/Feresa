@@ -59,7 +59,7 @@
   --font-ui: "Geist", system-ui, sans-serif;
   --font-code: "Geist Mono", ui-monospace, monospace;
   --font-title: "Fraunces Variable", Georgia, serif;
-  /* The Appearance page changes the fonts above and the three sizes of text below (state/appearance.ts). */
+  /* The Appearance settings change the fonts above and the three sizes of text below (state/appearance.ts). */
   --font-terminal: "Geist Mono", ui-monospace, monospace;
   --fs: 14px;
   --fs-chat: 14px;

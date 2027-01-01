@@ -1,0 +1,97 @@
+.approving {
+  flex: 1;
+  min-height: 0;
+  padding: 4px var(--pad) var(--pad);
+  overflow-y: auto;
+}
+
+.approving-set {
+  max-width: 620px;
+}
+
+.approving h4 {
+  font-weight: 600;
+}
+
+.approving-ways {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 18px;
+}
+
+.approving-way {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.approving-way:hover {
+  background: var(--composer);
+}
+
+.approving-way:has(:checked) {
+  border-color: var(--text);
+  background: var(--raised);
+}
+
+.approving-way:has(:focus-visible) {
+  outline: 2px solid var(--text-2);
+  outline-offset: 2px;
+}
+
+.approving-way:has(:disabled) {
+  cursor: default;
+}
+
+.approving-way b {
+  display: block;
+  font-weight: 600;
+}
+
+.approving-way b + span,
+.approving-help {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.approving-dot {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  border: 1.5px solid var(--text-3);
+  border-radius: var(--r-pill);
+}
+
+:checked + .approving-dot {
+  border: 5px solid var(--text);
+}
+
+.approving-field {
+  max-width: 300px;
+  margin-bottom: 14px;
+}
+
+.approving-field label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.approving-field .approving-help {
+  margin-top: 6px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.approving-acts {
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}

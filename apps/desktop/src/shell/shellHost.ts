@@ -150,6 +150,7 @@ export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
     hidesPointerWhileTyping: () => bridge.invoke("hides_pointer_while_typing"),
     notify: (n) => bridge.invoke("notify", { n }),
     exit: () => bridge.invoke("exit_app"),
+    toFront: () => command("window_to_front"),
     onToast: (handler) => bridge.listen("feresa://toast", handler),
     onQuit: (handler) => bridge.listen<null>("feresa://quit", () => handler()),
     updateStatus: () => command("update_status"),

@@ -68,7 +68,7 @@ type SidebarProps = {
   /** The devices' icon button at the foot; `selected` while the Devices page shows, or the Phone page behind it. */
   devices?: { selected: boolean; onOpen(): void };
   /** The button beside it, for the fonts, text sizes and zoom. */
-  appearance?: { selected: boolean; onOpen(): void };
+  onSettings?(): void;
   /** What a paired device looks like. */
   deviceKind?(deviceId: string): DeviceKind;
   /** The other device a session runs on. */
@@ -286,15 +286,8 @@ export function Sidebar(props: SidebarProps) {
               aria-current={devices().selected ? "page" : undefined}
               onClick={() => devices().onOpen()}
             />
-            <Show when={props.appearance}>
-              {(appearance) => (
-                <IconButton
-                  icon="sliders"
-                  label="Appearance"
-                  aria-current={appearance().selected ? "page" : undefined}
-                  onClick={() => appearance().onOpen()}
-                />
-              )}
+            <Show when={props.onSettings}>
+              <IconButton icon="sliders" label="Settings" aria-haspopup="dialog" onClick={() => props.onSettings?.()} />
             </Show>
           </div>
         )}

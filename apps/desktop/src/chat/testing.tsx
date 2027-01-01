@@ -22,6 +22,7 @@ import { ChatView } from "./ChatView";
 import { PresenceContext } from "./news";
 import type { ThreadStore } from "./threadStore";
 import { DraftsContext, type DraftsEnv, useDraftsEnv } from "../drafts/context";
+import { type OpenSettings, SettingsContext } from "../settings/context";
 
 /** jsdom has no layout: every element reports this viewport height, and items measure as nothing. */
 export const VIEWPORT_H = 800;
@@ -76,6 +77,8 @@ export function renderChat(
     /** What Claude drafted, by the core. */
     issueDrafts?: IssueDraft[];
     skills?: SkillProposal[];
+    skillLock?: Parameters<typeof createFakeConnection>[0]["skillLock"];
+    onSettings?: OpenSettings;
     afterMerges?: AfterMerge[];
     skillFiles?: Record<string, SkillFileShown>;
     rewinds?: Record<string, RewindFiles>;
@@ -110,6 +113,7 @@ export function renderChat(
     folderSizes: options.folderSizes,
     drafts: options.issueDrafts,
     skills: options.skills,
+    skillLock: options.skillLock,
     afterMerges: options.afterMerges,
     skillFiles: options.skillFiles,
     rewinds: options.rewinds,
@@ -125,9 +129,11 @@ export function renderChat(
     <ConnectionContext.Provider value={conn}>
       <MovesContext.Provider value={{ ...useMoves(), ...options.moves }}>
         <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
+          <SettingsContext.Provider value={options.onSettings ?? (() => {})}>
           <PresenceContext.Provider value={options.present ?? (() => true)}>
             <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} onFork={options.onFork} onOpenAgent={options.onOpenAgent} onOpenChat={options.onOpenChat} />
           </PresenceContext.Provider>
+          </SettingsContext.Provider>
         </DraftsContext.Provider>
       </MovesContext.Provider>
     </ConnectionContext.Provider>
