@@ -32,7 +32,6 @@ const PING: Duration = Duration::from_secs(5);
 /// A phone that was off for this long is woken all the same.
 const WAKE_FOR_S: i64 = 24 * 60 * 60;
 const EXPIRED: &str = "ExpiredProviderToken";
-/// How much of an ask a notification carries, which leaves room for its ids in `MAX_BODY`.
 const NOTE_TITLE_CHARS: usize = 60;
 /// What shows when the phone cannot read the scrambled text.
 const NEEDS_YOU: (&str, &str) = ("Feresa needs you", "Open Feresa to read it");
@@ -420,7 +419,7 @@ impl Push {
     /// An ordinary notification. A repeat takes the place of the one before it.
     pub fn note(ask: &Ask, alert: Alert, from: &Sender, key: &[u8; 32]) -> Push {
         let note = Note {
-            title: visible(&card::cut(&ask.session_title, NOTE_TITLE_CHARS, 1).0),
+            title: visible(&card::cut(&ask.session_title, NOTE_TITLE_CHARS)),
             body: card::wants(ask, from.name.as_deref()),
         };
         let body = json!({
@@ -864,6 +863,7 @@ mod tests {
         assert_eq!(seen.headers["apns-collapse-id"], "item-1");
         assert!(!seen.headers.contains_key("apns-expiration"));
         assert_eq!(seen.body["aps"]["mutable-content"], 1);
+        assert_eq!(seen.body["aps"].get("category"), None, "it has buttons");
         assert_eq!(seen.body["thread"], "t");
         assert_eq!(seen.body["session"], "s");
         assert_eq!(seen.body["item"], "item-1");

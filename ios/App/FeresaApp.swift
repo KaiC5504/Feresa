@@ -83,6 +83,9 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         logLine("note", "\(response.actionIdentifier) pressed for \(item)")
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             Model.shared.show(thread: thread, item: item, on: device, since: response.notification.date)
+        } else if response.actionIdentifier != UNNotificationDismissActionIdentifier {
+            // A button from before iOS was told of none. It takes the notification away, and the ask still waits.
+            await Model.shared.note("Not answered yet", "Open Feresa to answer.", thread: thread, item: item, final: false)
         }
     }
 

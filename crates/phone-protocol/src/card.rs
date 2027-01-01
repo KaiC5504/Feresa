@@ -29,7 +29,9 @@ pub struct Card {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum CardKind {
-    /// Something waits for the owner, which the card opens.
+    /// Something waits for the owner, which the card opens. The plans that a core kept from before say
+    /// `permission`, and one that cannot be read would alert to everything again.
+    #[serde(alias = "permission")]
     Open,
     Working,
 }
@@ -69,9 +71,9 @@ pub struct CardLine {
 impl CardLine {
     fn of(session: &HomeSession, chars: usize) -> CardLine {
         CardLine {
-            title: cut(&session.title, chars, 1).0,
+            title: cut(&session.title, chars),
             line: String::new(),
-            project: Some(cut(&session.project, RING_CHARS, 1).0),
+            project: Some(cut(&session.project, RING_CHARS)),
             icon: session.icon.clone(),
             plan: session.plan,
         }
@@ -133,7 +135,7 @@ pub fn content(home: &[HomeSession], device: Option<&str>) -> Option<Card> {
     let more = counts.1 - sessions.len() as u32;
     let (kind, thread_id, item_id, title, detail) = match (asks.first(), working.first()) {
         (Some(ask), _) => {
-            let title = cut(&ask.session_title, TITLE_CHARS, 1).0;
+            let title = cut(&ask.session_title, TITLE_CHARS);
             let item_id = ask.item_id.clone();
             let detail = wants(ask, device);
             (CardKind::Open, &ask.thread_id, item_id, title, detail)
@@ -195,19 +197,15 @@ pub fn visible(text: &str) -> String {
     text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
 }
 
-/// At most `chars` characters on at most `lines` lines, and whether anything was left out.
-pub fn cut(text: &str, chars: usize, lines: usize) -> (String, bool) {
+/// The first line, at most `chars` characters of it, with a sign that more was there.
+pub fn cut(text: &str, chars: usize) -> String {
     let text = text.trim();
-    let mut kept = text.lines().take(lines).collect::<Vec<_>>().join("\n");
-    let mut left_out = text.lines().nth(lines).is_some();
-    if kept.chars().count() > chars {
-        kept = kept.chars().take(chars).collect();
-        left_out = true;
+    let line = text.lines().next().unwrap_or_default();
+    let kept: String = line.chars().take(chars).collect();
+    if kept == text {
+        return kept;
     }
-    if left_out {
-        kept = format!("{}…", kept.trim_end());
-    }
-    (kept, left_out)
+    format!("{}…", kept.trim_end())
 }
 
 #[cfg(test)]
