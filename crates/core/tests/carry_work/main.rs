@@ -287,6 +287,10 @@ async fn no_hook_runs_on_the_way_there_and_back() {
     let to = log.to_str().unwrap().replace('\\', "/");
     let hooks_there = ["post-index-change", "reference-transaction"];
     for repo in [&devices.pc, &devices.laptop] {
+        // The machine's own settings can name another folder, and the code under test reads them.
+        let folder = repo.join(".git/hooks");
+        let folder = folder.to_str().unwrap();
+        git(repo, &["config", "core.hooksPath", folder]);
         for name in hooks_there {
             let hook = format!("#!/bin/sh\necho {name} >> '{to}'\n");
             write(repo, &format!(".git/hooks/{name}"), hook);
