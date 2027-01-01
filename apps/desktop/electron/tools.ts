@@ -225,7 +225,8 @@ export class Tools {
         this.setMouse(id);
       }
       if (method !== "Page.captureScreenshot") return page.cdp.send(method, params);
-      return { data: jpegOfShot(await page.cdp.send<{ data: string }>(method, { ...params, ...SHOT }), params.quality ?? 85) };
+      const shot = await page.cdp.send<{ data: string }>(method, { ...params, ...SHOT });
+      return { data: await jpegOfShot(page.contents, shot, params.quality ?? 85) };
     },
     browser_screen: ({ id, screen }: { id: string; screen: Screen | null }) => {
       const found = this.get(id);

@@ -71,6 +71,7 @@ async function lives(web, says) {
   await withInstalled("beside", async (installed) => {
     const { layout, app, stage } = installed;
     const { browser: first, pages, old, isSame } = await withPassword(installed, web);
+    await app.page.getByRole("button", { name: "Full screen", exact: true }).click();
     const staged = Date.now();
     stage("after", anotherProgram);
     await until("the update to go in by itself", 90_000, async () => processOf(layout, "after") !== undefined, 1_000);
@@ -101,7 +102,17 @@ async function lives(web, says) {
       };
       await until(`${when}: the page's window to lie over its place`, 10_000, does).catch((error) => fail(`${error.message}: ${seen}`));
     };
+    const exit = page.getByRole("button", { name: "Exit full screen" });
+    await page.mouse.move(400, 400);
+    // Longer than the way out shows over a page that lets the pointer through.
+    await sleep(4_000);
+    const [ex, ey, ew, eh] = await boxOf(exit);
+    const [full] = windowsOf(old, [[ex + ew / 2, ey + eh / 2], [ex + ew / 2, ey + eh + 40]]);
+    if (!near(full.shape, [0, 0, full.client[2], full.client[3]])) fail(`the page does not fill the window: ${JSON.stringify(full)}`);
+    if (ey < 0 || full.shows[0] || !full.shows[1]) fail(`the way out of full screen does not show: ${JSON.stringify([ey, full.shows])}`);
+    await exit.click();
     await lies("after the update");
+    says("it fills the window as it did before the update, with the way out in sight");
 
     await page.getByRole("button", { name: "New tab", exact: true }).click();
     const menu = page.getByRole("menu").first();
@@ -116,19 +127,6 @@ async function lives(web, says) {
     });
     await page.keyboard.press("Escape");
     await until("the hole to close", 5_000, async () => windowsOf(old, [over])[0].shows[0]);
-
-    await page.getByRole("button", { name: "Full screen", exact: true }).click();
-    const exit = page.getByRole("button", { name: "Exit full screen" });
-    await page.mouse.move(400, 400);
-    // Longer than the way out shows over a page that lets the pointer through.
-    await sleep(4_000);
-    const [ex, ey, ew, eh] = await boxOf(exit);
-    const [full] = windowsOf(old, [[ex + ew / 2, ey + eh / 2], [ex + ew / 2, ey + eh + 40]]);
-    if (!near(full.shape, [0, 0, full.client[2], full.client[3]])) fail(`the page does not fill the window: ${JSON.stringify(full)}`);
-    if (ey < 0 || full.shows[0] || !full.shows[1]) fail(`the way out of full screen does not show: ${JSON.stringify([ey, full.shows])}`);
-    await exit.click();
-    await lies("back from full screen");
-    says("it fills the window with the way out in sight");
 
     await page.getByRole("tab", { name: "Chat" }).or(page.getByRole("tab").first()).first().click();
     await until("the page's window to hide behind the chat", 5_000, async () => oldWindow().cloaked !== 0);

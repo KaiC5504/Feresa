@@ -445,7 +445,7 @@ export class Hand {
   private async photo(): Promise<string> {
     if (!this.claude.shell.window?.isMinimized())
       try {
-        return jpegOfShot(await this.cdp<{ data: string }>("Page.captureScreenshot", SHOT, PICTURE_WITHIN), QUALITY);
+        return await jpegOfShot(this.page.contents, await this.cdp<{ data: string }>("Page.captureScreenshot", SHOT, PICTURE_WITHIN), QUALITY);
       } catch {
         // Electron's may come all the same.
       }

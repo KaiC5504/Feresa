@@ -72,7 +72,11 @@ export function pagesAt(port) {
     for (const kind of ["mousePressed", "mouseReleased"]) await send(part, "Input.dispatchMouseEvent", { type: kind, x, y, button: "left", clickCount: 1 });
   };
   const type = async (part, field, text) => {
-    await click(part, field);
+    // Chromium drops every press until the page has painted.
+    await until(`the focus in ${field}`, 15_000, async () => {
+      await click(part, field);
+      return run(part, `document.activeElement === document.querySelector(${JSON.stringify(field)})`);
+    }, 100);
     await send(part, "Input.insertText", { text });
   };
   return { addresses: async () => (await targets()).map(({ url }) => url), send, run, click, type };

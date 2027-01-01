@@ -5,7 +5,7 @@ import { fail, withApp } from "../app.mjs";
 import { reachMain } from "../main-process.mjs";
 import { begin, serveShop, WebPage } from "../pages.mjs";
 
-const COLOURS = [[200, 30, 30], [30, 160, 30], [30, 30, 200], [180, 150, 20], [150, 30, 170], [20, 150, 160]];
+const COLOURS = [[200, 30, 30], [30, 160, 30], [30, 30, 200], [180, 150, 20], [150, 30, 170], [60, 150, 160]];
 const WHITE = [255, 255, 255];
 
 export default async function check(says) {
@@ -32,7 +32,7 @@ async function everywhere(app, isCovered, web, says) {
   const took = [];
   const failed = [];
   const take = async (how, colour) => {
-    const { ms, wrong, size } = await picture(main, page.id, colour ?? COLOURS[took.length % COLOURS.length], how === "for the chat");
+    const { ms, wrong, size } = await picture(main, page.id, colour ?? COLOURS[took.length % COLOURS.length], how.startsWith("for the chat") && (how.endsWith("part of it") ? { clip: { x: 20, y: 400, width: 300, height: 200, scale: 1 } } : {}));
     took.push(`${how} ${ms} ms`);
     // As wide as a phone lays out a page that was not made for one.
     if (how.includes("phone") && size?.[0] !== 980) failed.push(`${how}: the page is ${size}`);
@@ -56,6 +56,7 @@ async function everywhere(app, isCovered, web, says) {
   }
   await take("in front");
   await take("for the chat");
+  await take("for the chat, a part of it");
   const size = async (label) => {
     await press(`document.querySelector('[aria-label="Screen size"]')`);
     await press(`[...document.querySelectorAll('[role^="menuitem"]')].find(({ textContent }) => textContent.startsWith("${label}"))`);
@@ -87,7 +88,7 @@ async function everywhere(app, isCovered, web, says) {
 const inFeresa = (main, script) => main((electron, script) => electron.BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(script), script);
 
 /** Of a page that has just become `colour`; white is that of a page without a background. */
-async function picture(main, id, colour, isForChat) {
+async function picture(main, id, colour, forChat) {
   const background = colour === WHITE ? "" : `rgb(${colour})`;
   const { ms, error, seen, size } = await inFeresa(main, `(async () => {
     const use = (task) => feresaShell.invoke("browser_use", { id: ${JSON.stringify(id)}, task });
@@ -95,10 +96,10 @@ async function picture(main, id, colour, isForChat) {
     await use({ tool: "script", script: "document.documentElement.style.background = '${background}'; 1" });
     const began = performance.now();
     const sent = async () => {
-      const { data } = await feresaShell.invoke("browser_tool", { id: ${JSON.stringify(id)}, method: "Page.captureScreenshot", params: { format: "jpeg", quality: 85 } });
+      const { data } = await feresaShell.invoke("browser_tool", { id: ${JSON.stringify(id)}, method: "Page.captureScreenshot", params: { quality: 85, ...${JSON.stringify(forChat || {})} } });
       return { picture: { data, width: innerWidth, height: innerHeight } };
     };
-    const { picture, error } = await (${isForChat} ? sent() : use({ tool: "screenshot" })).catch((error) => ({ error: String(error) }));
+    const { picture, error } = await (${Boolean(forChat)} ? sent() : use({ tool: "screenshot" })).catch((error) => ({ error: String(error) }));
     const ms = Math.round(performance.now() - began);
     if (error) return { ms, error };
     const image = new Image();
@@ -106,7 +107,7 @@ async function picture(main, id, colour, isForChat) {
     await image.decode();
     const paint = new OffscreenCanvas(image.width, image.height).getContext("2d");
     paint.drawImage(image, 0, 0);
-    const stretched = ${isForChat} ? 0 : Math.abs(image.width / image.height / (picture.width / picture.height) - 1);
+    const stretched = ${Boolean(forChat)} ? 0 : Math.abs(image.width / image.height / (picture.width / picture.height) - 1);
     if (stretched > 0.02) return { ms, error: "a picture of " + [image.width, image.height] + " is said to be " + [picture.width, picture.height] };
     return { ms, size: [picture.width, picture.height], seen: [...paint.getImageData(image.width - 30, image.height - 30, 1, 1).data].slice(0, 3) };
   })()`);
