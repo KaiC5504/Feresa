@@ -23,8 +23,8 @@ type Key = (String, String);
 #[derive(Default)]
 pub(crate) struct Merges(Mutex<HashMap<Key, Vec<Arc<Merge>>>>);
 
-/// How many commits without a known pull request GitHub is asked about at once.
-const MOST_ASKED: usize = 6;
+/// How many commits GitHub is asked about at once.
+pub(super) const MOST_ASKED: usize = 6;
 
 /// What GitHub says of the merges of somebody else's code.
 #[derive(Default)]

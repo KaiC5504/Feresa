@@ -52,7 +52,7 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
-    fn running_on(&self) -> String {
+    pub(crate) fn running_on(&self) -> String {
         format!("{}, in a command that runs on", self.what)
     }
 }
@@ -95,7 +95,6 @@ pub(crate) async fn prints(
         what: read,
         listed,
         files: files.written,
-        copied: files.copied,
     };
     let (session, call) = (id.clone(), call_of(ask).to_owned());
     let keep = move |db: &mut rusqlite::Connection| {

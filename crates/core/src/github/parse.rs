@@ -1140,13 +1140,30 @@ pub(super) fn head(data: Value) -> Result<Option<PullHead>> {
     })
 }
 
-/// The repository a pull request's branch is in, unless that is gone, with the branch and its
-/// newest commit.
-pub(super) fn head_branch(data: Value) -> Result<Option<(Option<GithubRepo>, String, String)>> {
+/// Where the code of a pull request comes from.
+pub(super) struct HeadBranch {
+    /// `None` once that repository is gone.
+    pub from: Option<GithubRepo>,
+    pub branch: String,
+    /// The newest commit.
+    pub now: String,
+    /// The commits it has, and those that were its newest until something else was pushed over them.
+    pub commits: Vec<String>,
+}
+
+pub(super) fn head_branch(data: Value) -> Result<Option<HeadBranch>> {
     repository(&data)?.one("pullRequest", |node| {
         let from = node.0["headRepository"]["nameWithOwner"].as_str();
-        let from = from.and_then(crate::guard::github_repo);
-        Ok((from, node.get("headRefName")?, node.get("headRefOid")?))
+        let list = |of: &str| node.0[of]["nodes"].as_array().into_iter().flatten();
+        let own = list("commits").map(|it| &it["commit"]);
+        let over = list("timelineItems").flat_map(|it| [&it["beforeCommit"], &it["afterCommit"]]);
+        let commits = own.chain(over).filter_map(|it| it["oid"].as_str());
+        Ok(HeadBranch {
+            from: from.and_then(crate::guard::github_repo),
+            branch: node.get("headRefName")?,
+            now: node.get("headRefOid")?,
+            commits: commits.map(str::to_owned).collect(),
+        })
     })
 }
 

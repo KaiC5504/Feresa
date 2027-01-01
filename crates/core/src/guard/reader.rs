@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::instead::OPENERS;
+use super::saved::Line;
 use super::{Folder, Protected, Whose, parts, refusal};
 use crate::commands::{Command, Shell, Word, is_shell, program, split, worktree_added};
 use crate::worktrees::path_key;
@@ -66,6 +67,7 @@ pub(super) struct Reader<'a> {
     nested: usize,
     /// What the command gets to read.
     input: String,
+    pub(super) line: Line,
 }
 
 /// The function that `name() { …` or `function name { …` begins. The first reads as a lone word.
@@ -158,6 +160,7 @@ impl<'a> Reader<'a> {
             made: HashSet::new(),
             nested: 0,
             input: String::new(),
+            line: Line::default(),
         }
     }
 
@@ -191,6 +194,7 @@ impl<'a> Reader<'a> {
             .flat_map(|before| self.listed(&before.words))
             .collect();
         self.input = self.read_by(commands, at);
+        self.begins(command);
         self.redirects(command, false);
         let refusal = self
             .stops_by_name(commands, at)
@@ -313,6 +317,12 @@ impl<'a> Reader<'a> {
         let program = program(first);
         let program = program.as_str();
         self.looks_at(first, program, rest, fed);
+        // What of it is somebody's is only known later.
+        if matches!(program, "gh" | "curl" | "wget" | "iwr" | "irm")
+            || program.starts_with("invoke-")
+        {
+            self.has_printed();
+        }
         self.script_prints(first, program, rest);
         self.uses_files(first, program, rest, if adds { fed } else { &[] });
         let or_fed = |targets: Vec<String>| match targets.is_empty() {
@@ -447,6 +457,7 @@ impl<'a> Reader<'a> {
             cwds: vec![cwd],
             within: Vec::new(),
             nested: self.nested + 1,
+            line: self.line_within(),
             ..self.clone()
         };
         inner.read(commands)

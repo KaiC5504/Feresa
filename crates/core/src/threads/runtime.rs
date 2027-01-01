@@ -24,8 +24,8 @@ use feresa_protocol::{
     FileAttachment, ImageInput, Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged,
     OnThreadAlert, OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId,
     SlashCommand, StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta,
-    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolStep, TurnId,
-    TurnOutcome, UPDATING,
+    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolResult, ToolStep,
+    TurnId, TurnOutcome, UPDATING,
 };
 use rusqlite::Connection;
 use tokio::runtime::Handle;
@@ -2271,13 +2271,31 @@ impl ThreadTask {
         if step.status == StepStatus::Denied {
             return outside::code::never_ran(core, session, &id.0).await;
         }
-        let file = match step.kind {
-            ToolKind::Read => &step.input["file_path"],
-            ToolKind::Search => &step.input["path"],
-            _ => return,
-        };
-        if let Some(file) = file.as_str().filter(|_| step.status == StepStatus::Done) {
-            outside::file_read(core, session, Path::new(file)).await;
+        if step.status != StepStatus::Done {
+            return;
+        }
+        let path = |name: &str| step.input[name].as_str().map(Path::new);
+        match step.kind {
+            ToolKind::Read => {
+                if let Some(file) = path("file_path") {
+                    outside::file_read(core, session, file).await;
+                }
+            }
+            ToolKind::Write => {
+                if let Some(file) = path("file_path") {
+                    outside::file_written(core, file).await;
+                }
+            }
+            // It names only files without this.
+            ToolKind::Search if step.input["output_mode"] == "content" => {
+                let folder = path("path")
+                    .map_or_else(|| Path::new(&self.workdir).to_owned(), Path::to_owned);
+                outside::file_read(core, session, &folder).await;
+                if let Some(ToolResult::Text { text, .. }) = &step.result {
+                    outside::lines_found(core, session, &folder, text).await;
+                }
+            }
+            _ => {}
         }
     }
 

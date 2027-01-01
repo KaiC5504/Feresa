@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 pub use self::advisor::{Advice, ClaudeOutsideAdvisor, NoOutsideAdvisor, OutsideAdvisor, Passage};
+pub(crate) use self::code::Changes;
 pub(crate) use self::code::{Held, LOOK_UP, holds, takes};
 pub(crate) use self::listed::{Listed, Prints, prints};
 pub(crate) use self::merged::Merges;
@@ -544,6 +545,48 @@ pub(crate) async fn file_read(core: &Core, id: &SessionId, file: &Path) {
     });
     if let Err(err) = keep.await {
         tracing::error!(session = %id.0, "what a read file holds is not known: {err:#}");
+    }
+}
+
+/// The session's agents have written this file anew.
+pub(crate) async fn file_written(core: &Core, file: &Path) {
+    let file = file.to_owned();
+    let keep = core.store.call(move |db| match store::holds_none(db)? {
+        true => Ok(()),
+        false => store::holds_no_more(db, &path_key(&file)),
+    });
+    if let Err(err) = keep.await {
+        tracing::error!("what a written file holds is not known: {err:#}");
+    }
+}
+
+/// The session's agents have got these lines of files below `folder`, each after its file's name.
+pub(crate) async fn lines_found(core: &Core, id: &SessionId, folder: &Path, found: &str) {
+    let (own, folder, found) = (id.clone(), folder.to_owned(), found.to_owned());
+    let keep = core.store.call(move |db| {
+        if store::holds_none(db)? {
+            return Ok(());
+        }
+        let folder = path_key(&folder);
+        let found = found.replace('\\', "/").to_lowercase();
+        for (file, held) in store::files_held(db)? {
+            let below = file.strip_prefix(&folder);
+            let Some(below) = below.and_then(|it| it.strip_prefix('/')) else {
+                continue;
+            };
+            let is_its = |line: &str| {
+                let after = line.strip_prefix(&file);
+                let after = after.or_else(|| line.trim_start_matches("./").strip_prefix(below));
+                after.is_some_and(|after| after.starts_with([':', '-']))
+            };
+            if found.lines().any(is_its) {
+                store::has_read(db, &own, &held)?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(err) = keep.await {
+        tracing::error!(session = %id.0, "what a search found is not known: {err:#}");
     }
 }
 

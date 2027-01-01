@@ -766,20 +766,22 @@ pub(crate) async fn heads_since(
     since: i64,
 ) -> Result<Vec<String>, RpcError> {
     let data = gql(core, queries::HEAD_BRANCH, item_vars(repo, number)).await?;
-    let (from, branch, now) = parse::head_branch(data)
+    let it = parse::head_branch(data)
         .map_err(unreadable)?
         .ok_or_else(|| missing_item(GithubKind::Pull, number))?;
-    let from = from.ok_or_else(|| unavailable("The pull request's repository is gone."))?;
-    let mut heads = vec![now];
-    for push in pushes(core, &from, &branch).await? {
-        if parse::time_ms(&push.at) < since {
-            continue;
+    let was_at = match &it.from {
+        Some(from) => {
+            let pushes = pushes(core, from, &it.branch).await?.into_iter();
+            let pushes = pushes.filter(|push| parse::time_ms(&push.at) >= since);
+            pushes.flat_map(|push| [push.before, push.after]).collect()
         }
-        for head in [push.before, push.after] {
-            let is_commit = head.contains(|c| c != '0');
-            if is_commit && !heads.contains(&head) {
-                heads.push(head);
-            }
+        // The list of pushes went with the repository.
+        None => it.commits,
+    };
+    let mut heads = vec![it.now];
+    for head in was_at {
+        if head.contains(|c| c != '0') && !heads.contains(&head) {
+            heads.push(head);
         }
     }
     Ok(heads)
@@ -823,6 +825,8 @@ pub(crate) async fn changed_at(
     let found = parse::changed(files.as_bytes()).map_err(unreadable)?;
     match found.len() {
         1..MOST_COMPARED => return Ok(found),
+        // Its commits took out again what they brought.
+        0 if said["ahead_by"].as_u64() > Some(0) => return Ok(found),
         // As once the branch has the commit.
         0 => return Err(github_unavailable("GitHub does not tell what it changed.")),
         _ => {}

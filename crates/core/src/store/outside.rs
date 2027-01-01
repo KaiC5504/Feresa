@@ -2,12 +2,14 @@
 //! small letters.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use feresa_protocol::{OutsideOpinion, SessionId};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{exec, now_ms, rows};
+use crate::guard::Wrote;
 use crate::outside::Listed;
 
 /// Everything kept about one repository.
@@ -134,10 +136,7 @@ pub struct Printing {
     pub what: Vec<String>,
     /// What to look at again once it ended, as somebody can have written meanwhile.
     pub(crate) listed: Vec<Listed>,
-    /// The files it writes, each with whether nothing stays of what was in it.
-    pub files: Vec<(String, bool)>,
-    /// What it only copies from one file to another.
-    pub copied: Vec<String>,
+    pub(crate) files: Vec<Wrote>,
 }
 
 /// Claude Code tells of no end of a command that was cut off.
@@ -154,7 +153,9 @@ pub fn begins_printing(
 ) -> anyhow::Result<()> {
     for (old, it) in all_printing(db, id)? {
         if now_ms() - it.since_ms > ENDED_MS {
-            has_printed(db, id, &old, &it.what, &[])?;
+            let mut what = it.what;
+            what.extend(it.listed.iter().map(Listed::running_on));
+            has_printed(db, id, &old, &what, &[])?;
         }
     }
     let sql = "INSERT OR REPLACE INTO outside_printing (session_id, call, json)
@@ -181,7 +182,7 @@ pub fn printing(db: &Connection, id: &SessionId, call: &str) -> anyhow::Result<O
 }
 
 /// The command has ended, or Claude Code no longer waits for it. `what` of strangers it printed is
-/// read now, and is in the files it wrote, as is the `code` it printed.
+/// read now, and is in the files that it went to, as is the `code` it printed.
 pub fn has_printed(
     db: &Connection,
     id: &SessionId,
@@ -195,16 +196,25 @@ pub fn has_printed(
     };
     let sql = "DELETE FROM outside_files WHERE at < ?1";
     exec(db, sql, [now() - FILES_KEPT])?;
-    let held: Vec<String> = [what, code, &it.copied].concat();
-    for (path, is_whole) in &it.files {
-        let mut held = held.clone();
-        if !is_whole {
-            held.splice(0..0, held_by(db, path)?);
+    for file in &it.files {
+        let path = &file.path;
+        let gets_some = file.holds || !file.copied.is_empty();
+        let stays = !file.whole || (file.gone && Path::new(path).exists());
+        if !gets_some && stays {
+            continue;
         }
+        let mut held = match file.whole {
+            true => Vec::new(),
+            false => held_by(db, path)?,
+        };
+        if file.holds {
+            held.extend([what, code].concat());
+        }
+        held.extend(file.copied.iter().cloned());
         let mut seen = HashSet::new();
         held.retain(|one| seen.insert(one.clone()));
         held.drain(..held.len().saturating_sub(MOST_READ));
-        exec(db, "DELETE FROM outside_files WHERE path = ?1", [path])?;
+        holds_no_more(db, path)?;
         if !held.is_empty() {
             let sql = "INSERT INTO outside_files (path, what, at) VALUES (?1, ?2, ?3)";
             exec(db, sql, params![path, held.join("\n"), now()])?;
@@ -235,6 +245,11 @@ pub fn files_held(db: &Connection) -> anyhow::Result<Vec<(String, Vec<String>)>>
         let what: String = row.get(1)?;
         Ok((row.get(0)?, what.lines().map(str::to_owned).collect()))
     })
+}
+
+/// Something else is in the file now.
+pub fn holds_no_more(db: &Connection, path: &str) -> anyhow::Result<()> {
+    exec(db, "DELETE FROM outside_files WHERE path = ?1", [path])
 }
 
 pub fn holds_none(db: &Connection) -> anyhow::Result<bool> {

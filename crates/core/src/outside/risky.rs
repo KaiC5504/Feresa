@@ -371,6 +371,8 @@ struct Segment {
     takes: Vec<String>,
     /// `NAME= command`, which sets nothing.
     sets_empty: bool,
+    /// Another program can see the variable, as its name is in capitals or is PowerShell's `$env:`.
+    sets_for_all: bool,
 }
 
 #[derive(Default)]
@@ -536,6 +538,10 @@ impl Frame {
         if self.now.sets.is_some() || !is_name(&word.text) {
             return false;
         }
+        self.now.sets_for_all = match word.text.starts_with('$') {
+            true => word.text.starts_with("$env:"),
+            false => texts::is_for_all(&word.raw),
+        };
         self.now.sets = Some(word.text.trim_end_matches('+').into());
         self.word = None;
         self.now.items.clear();
@@ -1444,9 +1450,17 @@ impl Study {
         let name = name.rsplit([':', '$']).next().unwrap_or(name);
         let raw = value.first().and_then(word_of);
         let raw = raw.map_or("", |word| word.raw.as_str());
-        self.variable_run(name, raw, &known.flow, depth);
+        // That command sees the variable whatever its name.
+        let has_command = by_shell
+            && rest.iter().any(|item| match item {
+                Item::Word(word) => !word.glued && texts::assigned(word).is_none(),
+                _ => false,
+            });
+        if segment.sets_for_all || has_command {
+            self.variable_run(name, raw, &known.flow, depth);
+        }
         self.values.insert(name.into(), known);
-        let rest = self.more_set(rest, segment, depth);
+        let rest = self.more_set(rest, segment, has_command, depth);
         if rest.is_empty() {
             return Flow::default();
         }
@@ -1458,6 +1472,7 @@ impl Study {
         &mut self,
         mut items: &'a [Item],
         segment: &Segment,
+        has_command: bool,
         depth: usize,
     ) -> &'a [Item] {
         while let Some(Item::Word(word)) = items.first()
@@ -1475,7 +1490,9 @@ impl Study {
             if word.quoted {
                 flow.holds.add(self.if_run(text, depth));
             }
-            self.variable_run(name, text, &flow, depth);
+            if has_command || texts::is_for_all(&word.raw[..name.len()]) {
+                self.variable_run(name, text, &flow, depth);
+            }
             let known = Value {
                 flow,
                 text: text.to_lowercase().chars().take(300).collect(),

@@ -1,14 +1,15 @@
 //! The code of others, from their pull requests or on a branch. It runs in a session only once the
 //! owner allows it, and what of it would run by itself as an agent starts is left out until then.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{FileChange, GithubRepo, SessionId};
 
-use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use tokio::time::{Instant, timeout_at};
 
 use super::commits::Brought;
@@ -291,7 +292,9 @@ async fn found(
 const ONE_BY_ONE: &str = "Feresa stopped this: it would bring code by somebody other than the owner and run code at once, before anybody can see what came. Run what brings the code first, by itself, and the rest in the next command, which may ask the owner.";
 
 /// How many states of one pull request a diff is compared with.
-const MOST_HEADS: usize = 12;
+const MOST_HEADS: usize = 200;
+/// For how many commits it stays known what they changed.
+const MOST_KNOWN: usize = 1000;
 /// This PC's clock and GitHub's need not agree, in seconds.
 const CLOCKS_APART: i64 = 120;
 
@@ -335,7 +338,8 @@ async fn read_again(
             return Some(it);
         };
         let mut now = now?;
-        if !is_same {
+        // One an earlier Feresa printed has no time.
+        if !is_same && it.since > 0 {
             let look = github::heads_since(core, &repo, now.number, since_ms(it.since));
             let Ok(Ok(heads)) = timeout_at(until, look).await else {
                 return Some(it);
@@ -346,7 +350,9 @@ async fn read_again(
             let is_new = |head: &String| !has_head(&it.pull, head) && *head != now.head;
             let between: Vec<String> = heads.into_iter().filter(is_new).collect();
             if !between.is_empty() {
-                let home = home(core, id).await.ok()?;
+                let Ok(home) = home(core, id).await else {
+                    return Some(it);
+                };
                 let between = between.join(" ");
                 let its = changes_at(core, &home, &between, None, &now, &head.base, until);
                 let its = its
@@ -424,8 +430,44 @@ async fn with_changes(
     Some(it)
 }
 
+/// What each commit of a repository changed beside a branch, which stays. Whoever waits for many of
+/// them gets on with every look, also when the time of one runs out.
+#[derive(Default)]
+pub(crate) struct Changes(Mutex<HashMap<[String; 3], Vec<String>>>);
+
+async fn changed_at(
+    core: &Core,
+    repo: &GithubRepo,
+    onto: &str,
+    head: &str,
+    until: Instant,
+) -> Option<Vec<String>> {
+    let key = [repo_key(repo), onto.to_owned(), head.to_owned()];
+    let known = core.outside_changes.0.lock().unwrap().get(&key).cloned();
+    if known.is_some() {
+        return known;
+    }
+    let look = github::changed_at(core, repo, onto, head);
+    match timeout_at(until, look).await.ok()? {
+        Ok(files) => {
+            let its = commits::changes_in(&files);
+            let mut known = core.outside_changes.0.lock().unwrap();
+            if known.len() >= MOST_KNOWN {
+                known.clear();
+            }
+            known.insert(key, its.clone());
+            Some(its)
+        }
+        Err(err) => {
+            tracing::warn!("what {head} changed is not known: {}", err.message);
+            None
+        }
+    }
+}
+
 /// What the pull request changed at each of these commits, `None` when GitHub does not tell of all.
-/// With `since`, in seconds, or where none is known, every commit it was at from then on counts too.
+/// With `since`, in seconds, every commit it was at from then on counts too. Where neither is known,
+/// its newest one does.
 pub(super) async fn changes_at(
     core: &Core,
     home: &Path,
@@ -438,7 +480,12 @@ pub(super) async fn changes_at(
     let repo = github_repo(&now.repo)?;
     let heads = heads.split(' ').filter(|head| !head.is_empty());
     let mut heads: Vec<String> = heads.map(str::to_owned).collect();
-    if let Some(since) = since.or(heads.is_empty().then_some(0)) {
+    // An earlier Feresa kept no time.
+    let since = since.filter(|since| *since > 0);
+    if since.is_none() && heads.is_empty() {
+        heads.push(now.head.clone());
+    }
+    if let Some(since) = since {
         let look = github::heads_since(core, &repo, now.number, since_ms(since));
         match timeout_at(until, look).await.ok()? {
             Ok(more) => heads.extend(more),
@@ -464,16 +511,12 @@ pub(super) async fn changes_at(
         {
             return Some(None);
         }
-        let look = github::changed_at(core, &repo, onto, &head);
-        match timeout_at(until, look).await.ok()? {
-            Ok(files) => Some(Some((head, commits::changes_in(&files)))),
-            Err(err) => {
-                tracing::warn!("what {head} changed is not known: {}", err.message);
-                None
-            }
-        }
+        let its = changed_at(core, &repo, onto, &head, until).await?;
+        Some(Some((head, its)))
     });
-    let found: Option<Vec<_>> = join_all(looks).await.into_iter().collect();
+    let looks = stream::iter(looks.collect::<Vec<_>>()).buffered(merged::MOST_ASKED);
+    let found: Vec<Option<_>> = looks.collect().await;
+    let found: Option<Vec<_>> = found.into_iter().collect();
     Some(found?.into_iter().flatten().collect())
 }
 

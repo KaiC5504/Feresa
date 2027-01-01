@@ -1,5 +1,15 @@
 query HeadBranch($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { headRefName headRefOid headRepository { nameWithOwner } }
+    pullRequest(number: $number) {
+      headRefName
+      headRefOid
+      headRepository { nameWithOwner }
+      commits(last: 100) { nodes { commit { oid } } }
+      timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: 100) {
+        nodes {
+          ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } }
+        }
+      }
+    }
   }
 }

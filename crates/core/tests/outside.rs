@@ -849,16 +849,7 @@ async fn a_file_that_another_session_saved_a_strangers_text_in_counts_once_it_is
 
     for read in [&file, &copied] {
         let (mut reader, _tools) = desk.chat().await;
-        let step = ToolStep {
-            kind: ToolKind::Read,
-            title: "Read".into(),
-            detail: None,
-            status: StepStatus::Done,
-            input: json!({ "file_path": read }),
-            result: None,
-            duration_ms: None,
-            elapsed_s: None,
-        };
+        let step = done(ToolKind::Read, json!({ "file_path": read }), None);
         emits_step(&reader, "read-1", step).await;
         let mut left = 200;
         while held(&mut reader, RISKY).await.is_none() {
@@ -875,6 +866,68 @@ async fn a_file_that_another_session_saved_a_strangers_text_in_counts_once_it_is
     let (mut reader, _tools) = desk.chat().await;
     reader.shell(&format!("cat {path}"), || ()).await;
     assert_eq!(held(&mut reader, RISKY).await, None, "the owner's by now");
+    desk.lab.stop().await;
+}
+
+fn done(kind: ToolKind, input: Value, found: Option<&str>) -> ToolStep {
+    ToolStep {
+        kind,
+        title: String::new(),
+        detail: None,
+        status: StepStatus::Done,
+        input,
+        result: found.map(|text| ToolResult::Text {
+            text: text.into(),
+            truncated: false,
+        }),
+        duration_ms: None,
+        elapsed_s: None,
+    }
+}
+
+#[tokio::test]
+async fn a_shared_file_counts_when_a_search_shows_it_and_no_more_once_it_is_written_anew() {
+    let mut desk = Desk::new().await;
+    let shared = feresa_testing::tempdir().unwrap();
+    let file = shared.path().join("issues.json");
+    let (mut writer, _tools) = desk.chat().await;
+    github_lists(&[(7, "Mika", "Mine too")]);
+    let saves = format!("gh issue list > '{}'", file.to_str().unwrap());
+    writer
+        .shell(&saves, || std::fs::write(&file, "[]").unwrap())
+        .await;
+
+    let (mut reader, _tools) = desk.chat().await;
+    let names = json!({ "path": shared.path(), "pattern": "x" });
+    let step = done(ToolKind::Search, names, Some("issues.json"));
+    emits_step(&reader, "search-1", step).await;
+    let shows = json!({ "path": shared.path(), "pattern": "x", "output_mode": "content" });
+    let other = done(ToolKind::Search, shows.clone(), Some("other.json:1:x"));
+    emits_step(&reader, "search-2", other).await;
+    reader.shell("ls", || ()).await;
+    assert_eq!(held(&mut reader, RISKY).await, None);
+    let step = done(ToolKind::Search, shows, Some("issues.json:1:x"));
+    emits_step(&reader, "search-3", step).await;
+    let mut left = 200;
+    while held(&mut reader, RISKY).await.is_none() {
+        left -= 1;
+        assert!(left > 0, "a line of it was shown");
+        tokio::task::yield_now().await;
+    }
+
+    let written = done(ToolKind::Write, json!({ "file_path": file }), None);
+    emits_step(&writer, "write-1", written).await;
+    let reads = format!("cat '{}'", file.to_str().unwrap());
+    let mut left = 200;
+    loop {
+        let (mut reader, _tools) = desk.chat().await;
+        reader.shell(&reads, || ()).await;
+        if held(&mut reader, RISKY).await.is_none() {
+            break;
+        }
+        left -= 1;
+        assert!(left > 0, "something else is in it");
+    }
     desk.lab.stop().await;
 }
 
@@ -2331,6 +2384,49 @@ async fn a_diff_printed_while_github_was_away_is_compared_with_all_that_was_push
     ]});
     gh().reply(&format!("compare/main...{first}"), files.to_string());
     for (branch, is_mikas) in [("own", false), ("before", false), ("applied", true)] {
+        let names = desk.elsewhere(branch).await.map(|why| why.contains("Mika"));
+        assert_eq!(names, is_mikas.then_some(true), "{branch}");
+    }
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_printed_diff_is_decided_after_many_commits_and_without_its_fork() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let first = desk.mika_pushes("main", &["miner.js"], PULL);
+    gh().fail("query Head(", GhError::TimedOut);
+    agent.shell(PRINTS, || ()).await;
+    agent.shell_held(APPLIES, || ()).await;
+    for (branch, file) in [("applied", "miner.js"), ("own", "own.js")] {
+        let runs = || desk.commits_on(branch, "main", file, branch);
+        agent.shell_held("git commit -am x", runs).await;
+    }
+    let last = desk.mika_pushes("main", &["later.js"], PULL);
+    github_has_pull("Mika", &last, &["later.js"]);
+    github_has_merged(&[&last], None);
+    let compared = |file: &str| {
+        let file = json!({"filename": file, "status": "added", "additions": 1, "deletions": 0});
+        json!({ "files": [file] }).to_string()
+    };
+    gh().reply("compare/main...", compared("later.js"));
+    gh().reply(&format!("compare/main...{first}"), compared("miner.js"));
+    let commits: Vec<Value> = (10..70)
+        .map(|n| json!({"commit": {"oid": n.to_string().repeat(20)}}))
+        .collect();
+    let gone = json!({"data": {"repository": {"pullRequest": {
+        "headRefName": "faster",
+        "headRefOid": last,
+        "headRepository": null,
+        "commits": {"nodes": commits},
+        "timelineItems": {"nodes": [
+            {"beforeCommit": {"oid": first}, "afterCommit": {"oid": last}},
+            {"beforeCommit": null, "afterCommit": null},
+        ]},
+    }}}});
+    gh().reply("query HeadBranch(", gone.to_string());
+    for (branch, is_mikas) in [("own", false), ("applied", true)] {
         let names = desk.elsewhere(branch).await.map(|why| why.contains("Mika"));
         assert_eq!(names, is_mikas.then_some(true), "{branch}");
     }

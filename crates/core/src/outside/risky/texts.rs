@@ -194,6 +194,12 @@ pub(super) fn assigned(word: &Word) -> Option<(&str, &str)> {
     is_name.then(|| (name, &word.raw[name.len() + 1..]))
 }
 
+/// Whether a variable of this name can be one that other programs read, and is not only the
+/// shell's own.
+pub(super) fn is_for_all(name: &str) -> bool {
+    !name.contains(|c: char| c.is_ascii_lowercase())
+}
+
 /// The value of an option, in the word after it or behind its `=`.
 fn option_value<'a>(
     before: &str,
@@ -416,7 +422,10 @@ impl Study {
             let code = if at > command.first {
                 in_word(command.name, &verbs, before, word)
             } else {
-                assigned(word).and_then(|(name, value)| in_variable(name, value))
+                let is_seen =
+                    |name: &str| at < command.first || is_for_all(&word.raw[..name.len()]);
+                let set = assigned(word).filter(|(name, _)| is_seen(name));
+                set.and_then(|(name, value)| in_variable(name, value))
             };
             if let Some(code) = code {
                 if given.fetched && is_filled(command, at) {

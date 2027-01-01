@@ -36,9 +36,9 @@ pub(crate) use code::{By, Code, Named, Runs, Taken, github_repo, pull_ref, repo_
 use instead::Instead;
 use merge::Merges;
 pub(crate) use reader::Added;
-use reader::{Reader, fits};
-pub(crate) use saved::Files;
+use reader::Reader;
 use saved::Saved;
+pub(crate) use saved::{Files, Wrote};
 pub(crate) use servers::commands_in;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

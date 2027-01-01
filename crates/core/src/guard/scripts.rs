@@ -124,8 +124,13 @@ impl Reader<'_> {
             folder,
             whose,
             lines,
+            is_long,
         } = task;
-        let there = Reader::new(Shell::Bash, &folder.to_string_lossy(), self.protected);
+        if is_long {
+            self.may_print(&whose);
+        }
+        let mut there = Reader::new(Shell::Bash, &folder.to_string_lossy(), self.protected);
+        there.line = self.line.clone();
         there.reads_in(&lines, Kind::Shell(Shell::Bash), &whose, None);
         true
     }
@@ -171,12 +176,19 @@ impl Reader<'_> {
         }
         let asks = ["gh", "github.com"].iter().any(|it| text.contains(it));
         let starts = self.protected.scripts_within > 1
-            && MAY_START.iter().chain(&RUNNERS).any(|it| text.contains(it));
-        if !asks && !starts {
+            && (MAY_START.iter().any(|it| text.contains(it)) || names_runner(text));
+        let folder = folder.map(path_key);
+        let shows = match kind {
+            Kind::Shell(_) => self.may_show(text),
+            Kind::Code | Kind::JavaScript => {
+                self.shows_in(text, folder.as_deref());
+                false
+            }
+        };
+        if !asks && !starts && !shows {
             return;
         }
         let mut text = text.replace("\r\n", "\n");
-        let folder = folder.map(|folder| path_key(folder));
         if let Some(folder) = &folder {
             text = with_folder(&text, folder);
         }
@@ -184,6 +196,7 @@ impl Reader<'_> {
             Kind::Shell(shell) => shell,
             Kind::Code | Kind::JavaScript => Shell::Bash,
         };
+        let its_line = self.line_within();
         let inner = Protected {
             temp: self.protected.temp.clone(),
             tmp: self.protected.tmp.clone(),
@@ -219,6 +232,7 @@ impl Reader<'_> {
                 break;
             }
             let mut reader = Reader::new(shell, self.cwd(), &inner);
+            reader.line = its_line.clone();
             if let Some(folder) = &folder {
                 reader.sets("psscriptroot", folder);
             }
@@ -238,6 +252,11 @@ impl Reader<'_> {
             });
         }
     }
+}
+
+fn names_runner(text: &str) -> bool {
+    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
+    words.any(|word| RUNNERS.contains(&word))
 }
 
 /// What a program that runs scripts takes them for.

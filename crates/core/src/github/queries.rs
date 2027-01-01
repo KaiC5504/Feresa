@@ -78,7 +78,7 @@ pub(super) const PULL_SIZE: &str = include_str!("queries/pull_size.graphql");
 
 pub(super) const HEAD: &str = include_str!("queries/head.graphql");
 
-/// Where a pull request's branch is, and its newest commit.
+/// Where a pull request's branch is, and its commits with those that were pushed over.
 pub(super) const HEAD_BRANCH: &str = include_str!("queries/head_branch.graphql");
 
 /// Who wrote the items with these ids, of any repository, and with `comments` those beside them.
