@@ -152,7 +152,7 @@ set -euo pipefail
 HERE=~/.mac-dev/feresa
 LOGS=$HERE/logs
 app="$HERE/DerivedData/Build/Products/Release-iphoneos/Feresa.app"
-read -r was build < "$HERE/signed" 2>/dev/null || exit __NOT_BUILT__
+read -r was build 2>/dev/null < "$HERE/signed" || exit __NOT_BUILT__
 [ "$was" = "$tree" ] && codesign --verify --deep --strict "$app" 2>/dev/null || exit __NOT_BUILT__
 [ -z "$(find "$HERE/profiles" -name '*.mobileprovision' -newer "$HERE/signed")" ] || exit __NOT_BUILT__
 echo "build $build is ready"

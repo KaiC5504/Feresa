@@ -506,9 +506,13 @@ impl Work {
     }
 
     async fn until_line(&mut self, part: &str) {
+        self.until_lines(part, 1).await;
+    }
+
+    async fn until_lines(&mut self, part: &str, many: usize) {
         let started = Instant::now();
-        while !self.lines().await.iter().any(|line| line.contains(part)) {
-            assert!(started.elapsed() < TIMEOUT, "no line with {part:?}");
+        while count(&self.lines().await, part) < many {
+            assert!(started.elapsed() < TIMEOUT, "no {many} with {part:?}");
             feresa_testing::look_again().await;
         }
     }
@@ -1399,8 +1403,9 @@ async fn an_iphone_that_is_away_is_tried_until_it_is_there() {
     until("it is tried again", || lines_of(&tries).len() > 2).await;
     work.lands("docs/b").await;
     work.passes();
-    let newest = || lines_of(&tries).last() == Some(&work.head);
-    until("the newest merge is tried", newest).await;
+    let says = "iPhone app not installed yet: unlock the iPhone";
+    work.until_lines(says, 2).await;
+    assert_eq!(lines_of(&tries).last(), Some(&work.head));
     work.lab = work.lab.restart().await;
     work.client = work.lab.client().await;
     let before = lines_of(&tries).len();
@@ -1410,11 +1415,7 @@ async fn an_iphone_that_is_away_is_tried_until_it_is_there() {
     work.until_line("iPhone app: installed build 8").await;
     work.until_nothing_waits().await;
     let lines = work.lines().await;
-    assert_eq!(
-        count(&lines, "iPhone app not installed yet: unlock the iPhone"),
-        2,
-        "once for each merge"
-    );
+    assert_eq!(count(&lines, says), 2, "once for each merge");
     assert_eq!(count(&lines, "installed build 8"), 1);
     work.lab.stop().await;
 }
