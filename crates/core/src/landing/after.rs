@@ -1,17 +1,20 @@
 //! The command a project runs after a merge. The owner sets or approves it; a chat can only
 //! suggest one. It runs once for all that was merged meanwhile, as only the newest build counts.
 
+use std::collections::HashSet;
+use std::collections::hash_map::Entry;
 use std::path::Path;
 use std::sync::Arc;
 
 use feresa_protocol::{
-    AfterMerge, AfterMergeDecideParams, AfterMergeProposeParams, AfterMergeState, NoticeKind,
-    OnAfterMergeChanged, Project, ProjectId, RpcError, SessionId,
+    AfterMerge, AfterMergeDecideParams, AfterMergeProposeParams, AfterMergeState, Empty, Landing,
+    NoticeKind, OnAfterMergeChanged, Project, ProjectId, RpcError, SessionId,
 };
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::{millis, tell};
+use super::{millis, show_now, tell};
 use crate::router::{bad_request, conflict, not_found, refuse};
 use crate::runs::Shell;
 use crate::store::landings::{self as store, Kept, Step};
@@ -131,8 +134,59 @@ pub(crate) async fn decide(
     .await
 }
 
-/// Starts each project's command that is due and does not run yet.
-pub(super) fn start_due(core: &Arc<Core>, all: &[Kept], commands: &mut JoinSet<()>) {
+/// A project's command from when it is due.
+#[derive(Default)]
+pub(super) struct Running {
+    /// The sessions it runs for, and their pull requests. None before it has started.
+    of: Vec<(SessionId, Option<u32>)>,
+    /// Takes the session the owner stopped it in.
+    stop: Option<oneshot::Sender<SessionId>>,
+}
+
+/// The command that runs for the session.
+pub(super) fn runs_for(core: &Core, session: &SessionId) -> Option<Landing> {
+    let running = lock(&core.landings.running);
+    let mut of = running.values().flat_map(|it| it.of.iter().rev());
+    let (_, pull) = of.find(|(of, _)| of == session)?;
+    Some(Landing {
+        session_id: session.clone(),
+        pull: *pull,
+        done: 0,
+        total: 0,
+        runs: true,
+        trouble: None,
+    })
+}
+
+/// From the owner, in one of the sessions it runs for.
+pub(crate) fn stop(core: &Core, session: SessionId) -> Result<Empty, RpcError> {
+    let mut running = lock(&core.landings.running);
+    let is_its = |it: &&mut Running| it.of.iter().any(|(of, _)| *of == session);
+    let stop = running.values_mut().find(is_its).map(|it| it.stop.take());
+    match stop {
+        // A second press finds it stopping already.
+        Some(stop) => stop.map(|stop| stop.send(session)),
+        None => return Err(conflict("What runs after the merge has ended already.")),
+    };
+    Ok(Empty {})
+}
+
+enum Ended {
+    /// How long it took.
+    Done(String),
+    Stopped(SessionId),
+    /// What the chat is told.
+    Failed(String),
+}
+
+/// Starts each project's command that is due and does not run yet. What is `stuck` cannot be merged
+/// for now, so no command waits for it.
+pub(super) fn start_due(
+    core: &Arc<Core>,
+    all: &[Kept],
+    stuck: &HashSet<i64>,
+    commands: &mut JoinSet<()>,
+) {
     let mut due: Vec<(ProjectId, i64)> = Vec::new();
     for kept in all {
         if let Step::Merged { at_ms } = kept.step
@@ -142,13 +196,15 @@ pub(super) fn start_due(core: &Arc<Core>, all: &[Kept], commands: &mut JoinSet<(
         }
     }
     for (project, since_ms) in due {
-        let more_to_come = all.iter().any(|it| it.waits() && it.project == project);
+        let comes = |it: &Kept| it.waits() && !stuck.contains(&it.id);
+        let more_to_come = all.iter().any(|it| comes(it) && it.project == project);
         if more_to_come && now_ms() - since_ms < millis(core.config.landing.gather) {
             continue;
         }
-        if !lock(&core.landings.running).insert(project.clone()) {
-            continue;
-        }
+        match lock(&core.landings.running).entry(project.clone()) {
+            Entry::Occupied(_) => continue,
+            Entry::Vacant(free) => free.insert(Running::default()),
+        };
         let is_due = |it: &Kept| matches!(it.step, Step::Merged { .. });
         let its = |it: &&Kept| is_due(it) && it.project == project;
         let ids: Vec<i64> = all.iter().filter(its).map(|it| it.id).collect();
@@ -197,20 +253,30 @@ impl Runs {
             return Ok(());
         }
         let ended = match &found {
-            Some((project, command)) => Some(self.run(project, command).await),
+            Some((project, command)) => Some(self.seen(&merged, project, command).await),
             None => None,
         };
         let mut told = None;
         match ended {
             None => {}
-            Some(Ok(took)) => {
+            Some(Ended::Done(took)) => {
                 let text = format!("What runs after a merge is done ({took})");
                 if let Some(newest) = merged.last() {
                     let say = core.threads.say(core, &newest.chat, NoticeKind::Info, text);
                     say.await;
                 }
             }
-            Some(Err(why)) => told = self.tell_one(&merged, &why).await,
+            Some(Ended::Stopped(session)) => {
+                let its = merged.iter().rfind(|kept| kept.session == session);
+                if let Some(kept) = its {
+                    let text = "You stopped what runs after a merge before it had ended";
+                    let say = core
+                        .threads
+                        .say(core, &kept.chat, NoticeKind::Info, text.into());
+                    say.await;
+                }
+            }
+            Some(Ended::Failed(why)) => told = self.tell_one(&merged, &why).await,
         }
         ids = merged.iter().map(|kept| kept.id).collect();
         let next = core.store.call(move |db| {
@@ -254,12 +320,49 @@ impl Runs {
         None
     }
 
-    /// How long it took, or what the chat is told of its failure.
-    async fn run(&self, project: &Project, command: &str) -> Result<String, String> {
+    /// Runs it while the sessions of `merged` show that it does.
+    async fn seen(&self, merged: &[Kept], project: &Project, command: &str) -> Ended {
+        let (stop, stopped) = oneshot::channel();
+        let of = merged.iter().map(|kept| (kept.session.clone(), kept.pull));
+        self.shows(of.collect(), Some(stop)).await;
+        let ended = self.run(project, command, stopped).await;
+        self.shows(Vec::new(), None).await;
+        ended
+    }
+
+    async fn shows(
+        &self,
+        of: Vec<(SessionId, Option<u32>)>,
+        stop: Option<oneshot::Sender<SessionId>>,
+    ) {
+        let mut sessions: Vec<SessionId> = of.iter().map(|(session, _)| session.clone()).collect();
+        if let Some(it) = lock(&self.core.landings.running).get_mut(&self.project) {
+            let before = std::mem::replace(it, Running { of, stop });
+            sessions.extend(before.of.into_iter().map(|(session, _)| session));
+        }
+        for session in sessions {
+            if let Err(err) = show_now(&self.core, &session).await {
+                tracing::error!("showing what runs after a merge failed: {err:#}");
+            }
+        }
+    }
+
+    async fn run(
+        &self,
+        project: &Project,
+        command: &str,
+        stopped: oneshot::Receiver<SessionId>,
+    ) -> Ended {
         let started = Instant::now();
         let mut printed = Vec::new();
         let limit = self.core.config.landing.command;
-        let ended = tokio::time::timeout(limit, execute(project, command, &mut printed)).await;
+        let (ended, stopped) = {
+            let run = tokio::time::timeout(limit, execute(project, command, &mut printed));
+            tokio::select! {
+                ended = run => (ended, None),
+                Ok(session) = stopped => (Ok(Ok(0)), Some(session)),
+            }
+        };
         let log = self.core.config.data_dir.join("after-merge");
         let log = log.join(format!("{}.log", project.id.0));
         let text = String::from_utf8_lossy(&printed).into_owned();
@@ -279,14 +382,17 @@ impl Runs {
         if let Ok(Err(err)) = wrote {
             tracing::warn!("cannot write {}: {err}", log.display());
         }
+        if let Some(session) = stopped {
+            return Ended::Stopped(session);
+        }
         let Some(how) = how else {
             let took = started.elapsed().as_secs();
-            return Ok(match took / 60 {
+            return Ended::Done(match took / 60 {
                 0 => format!("{took}s"),
                 minutes => format!("{minutes}m {}s", took % 60),
             });
         };
-        Err(format!(
+        Ended::Failed(format!(
             "the command that runs after a merge in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner. The session is not shown as safe to remove before you call finish_session again.",
             project.name,
             log.display(),

@@ -1,12 +1,13 @@
 import { type Accessor, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
 import { draftsOf } from "../drafts/draftsStore";
+import { afterMergeOf } from "../landing/afterMergeStore";
 import type { Item } from "../protocol/Item";
 import { skillsOf } from "../skills/skillsStore";
 import { sameIds, type ThreadStore } from "./threadStore";
 
 /** A card in the chat the owner has not decided on. `itemId` is its place in the chat. */
-export type WaitingCard = { itemId: string; kind: "approval" | "draft" | "skill"; id: string; title: string };
+export type WaitingCard = { itemId: string; kind: "approval" | "draft" | "skill" | "command"; id: string; title: string };
 
 /** The steps that wait for the owner's OK with nothing under them in the chat but one another. */
 export function asksAtEnd(store: ThreadStore): string[] {
@@ -20,7 +21,7 @@ export function asksAtEnd(store: ThreadStore): string[] {
 }
 
 /**
- * The drafts not posted, the skills not decided on and the steps that wait for the owner's OK out of
+ * The drafts not posted, the skills and commands not decided on and the steps that wait for the owner's OK out of
  * sight, in the whole chat, oldest first. The core names those before the first message loaded; the rest
  * are read from the chat itself.
  */
@@ -36,6 +37,7 @@ export function createWaitingCards(
 ): Accessor<WaitingCard[]> {
   const drafts = draftsOf(conn);
   const skills = skillsOf(conn);
+  const commands = afterMergeOf(conn);
 
   const [older, setOlder] = createSignal<Item[]>([]);
   const first = createMemo(() => store.ids()[0]);
@@ -72,6 +74,11 @@ export function createWaitingCards(
       const entry = skills.entry(body.skill_id);
       if (entry.state === "ready" && entry.value.state === "open")
         return [{ itemId, kind: "skill", id: body.skill_id, title: entry.value.name }];
+    }
+    if (body.type === "after_merge_card" && body.suggestion_id !== undefined) {
+      const entry = commands.entry(body.suggestion_id);
+      if (entry.state === "ready" && entry.value.state === "open" && !isAway(entry.value.thread_id))
+        return [{ itemId, kind: "command", id: body.suggestion_id, title: entry.value.command }];
     }
     if (body.type === "approval" && body.state === "pending" && !inSight().includes(itemId))
       return [{ itemId, kind: "approval", id: itemId, title: body.title }];

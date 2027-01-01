@@ -823,7 +823,7 @@ export function createFakeConnection(seed: {
       return {
         id: `check-${project_id}`,
         made: seed.projectTemps?.[project_id],
-        merging: landings.filter((it) => its.has(it.session_id)).map((it) => it.pull),
+        merging: landings.filter((it) => its.has(it.session_id) && !it.runs).map((it) => it.pull!),
       };
     },
     "project.remove": ({ project_id }) => {
@@ -932,7 +932,7 @@ export function createFakeConnection(seed: {
       const worktree = session.worktree;
       const made = seed.made?.[session_id];
       const id = `check-${session_id}`;
-      const waits = landings.filter((it) => it.session_id === session_id).map((it) => it.pull);
+      const waits = landings.filter((it) => it.session_id === session_id && !it.runs).map((it) => it.pull!);
       const merging = waits.length > 0 ? waits : undefined;
       if (!worktree?.made_by_feresa) return made === undefined && merging === undefined ? {} : { id, made, merging };
       return {
@@ -1513,6 +1513,11 @@ export function createFakeConnection(seed: {
       return { text: `Feresa ${cancel ? "does not merge" : "merges"} #${session.pull.number}.` };
     },
     "landing.list": () => landings,
+    "landing.stop": ({ session_id }) => {
+      landings = landings.filter((l) => l.session_id !== session_id);
+      changed("landing.changed", { session_id });
+      return {};
+    },
     "landing.cancel": ({ session_id }) => {
       landings = landings.filter((l) => l.session_id !== session_id);
       changed("landing.changed", { session_id });

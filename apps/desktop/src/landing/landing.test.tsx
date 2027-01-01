@@ -48,6 +48,26 @@ describe("the bar of a pull request that merges by itself", () => {
     await waitFor(() => expect(bar()).toBeNull());
   });
 
+  it("says why GitHub cannot be asked, until it can", async () => {
+    const trouble = "gh is signed out. Run gh auth login.";
+    const { conn } = await open({ landings: [landing({ trouble })] });
+    expect(within(bar()!).getByRole("status").textContent).toBe(`Can’t merge yet: ${trouble}`);
+    conn.emit("landing.changed", { session_id: "toast", now: landing() });
+    await settle();
+    expect(within(bar()!).queryByRole("status")).toBeNull();
+  });
+
+  it("shows the command that runs after the merge, and stops it", async () => {
+    const { conn } = await open({ landings: [landing({ runs: true, done: 0, total: 0 })] });
+    expect(bar()!.querySelector("strong")!.textContent).toBe("#521 is merged");
+    expect(bar()!.textContent).toContain("Running the command that follows");
+    fireEvent.click(within(bar()!).getByRole("button", { name: "Stop" }));
+    await settle();
+    expect(called(conn, "landing.stop").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
+    expect(called(conn, "landing.cancel")).toEqual([]);
+    await waitFor(() => expect(bar()).toBeNull());
+  });
+
   it("is called off with Cancel, and says when that failed", async () => {
     const { conn } = await open({ landings: [landing()] });
     const cancel = () => within(bar()!).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;

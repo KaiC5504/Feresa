@@ -30,5 +30,7 @@ function createLandings(conn: Connection) {
   return {
     of: (session: SessionId) => landings().get(session),
     cancel: (session: SessionId) => conn.request("landing.cancel", { session_id: session }),
+    /** Ends the command that runs after the merge. */
+    stop: (session: SessionId) => conn.request("landing.stop", { session_id: session }),
   };
 }

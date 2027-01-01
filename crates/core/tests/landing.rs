@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use feresa_agents::Input;
 use feresa_core::github::{FakeGh, GhOutput};
+use feresa_core::store::sessions;
 use feresa_core::{CoreConfig, LandingTimes};
 use feresa_protocol::*;
 use feresa_testing::until;
@@ -162,6 +163,16 @@ async fn has_looked() {
     .await;
 }
 
+struct Another {
+    session: Session,
+    head: String,
+}
+
+fn other_is(head: &str, check: (&str, Option<&str>)) {
+    let (_, now) = github_says(13, "OPEN", head, &[check], false);
+    gh().reply("number=13", now);
+}
+
 struct Work {
     lab: Lab,
     client: Client,
@@ -229,6 +240,43 @@ impl Work {
         };
         let said = self.client.call::<LandingAsk>(params).await?;
         Ok(said.text)
+    }
+
+    /// Another session of the project, whose pull request 13 waits for its checks.
+    async fn another_waits(&mut self) -> (Another, ThreadId, Agent) {
+        let project = self.project.clone();
+        let session = self.client.session(&project, true).await;
+        let (chat, agent) = self.lab.chat(&mut self.client, &session).await;
+        let folder = Path::new(&session.workdir);
+        lab::git(folder, &["commit", "-q", "--allow-empty", "-m", "other"]);
+        let head = lab::git(folder, &["rev-parse", "HEAD"]).trim().to_owned();
+        let branch = lab::git(folder, &["branch", "--show-current"]);
+        let (pulls, _) = github_says(13, "OPEN", &head, &[], false);
+        gh().reply(&format!("branch={}", branch.trim()), pulls);
+        other_is(&head, RUNS);
+        gh().reply("pr merge 13", "");
+        let params = LandingAskParams {
+            thread_id: chat.clone(),
+            subject: "Merge: the other (#13)".into(),
+            body: "It is there.".into(),
+            cancel: false,
+        };
+        self.client.call::<LandingAsk>(params).await.unwrap();
+        (Another { session, head }, chat, agent)
+    }
+
+    /// What the bar over the message box shows of this session.
+    async fn until_shown(&mut self, what: &str, is_it: impl Fn(Option<&Landing>) -> bool) {
+        let started = Instant::now();
+        loop {
+            let all = self.waiting().await;
+            let its = all.iter().find(|it| it.session_id == self.session.id);
+            if is_it(its) {
+                return;
+            }
+            assert!(started.elapsed() < TIMEOUT, "{what}: {its:?}");
+            feresa_testing::look_again().await;
+        }
     }
 
     async fn ends_turn(&self) {
@@ -397,7 +445,10 @@ async fn it_merges_once_every_check_has_passed_and_leaves_the_chat_alone() {
             break now;
         }
     };
-    assert_eq!((counted.pull, counted.done, counted.total), (12, 1, 2));
+    assert_eq!(
+        (counted.pull, counted.done, counted.total),
+        (Some(12), 1, 2)
+    );
     assert_eq!(counted.session_id, work.session.id);
     assert_eq!(work.waiting().await, [counted]);
     has_looked().await;
@@ -937,6 +988,87 @@ async fn a_command_that_fails_is_shown_elsewhere_once_its_session_is_gone() {
 }
 
 /// Only the newest build counts, so the command waits for what is about to be merged.
+/// It cannot be merged for now, so a command that waits for it would wait for nothing.
+#[tokio::test]
+async fn a_merge_that_waits_on_another_device_holds_up_no_command() {
+    let mut work = Work::new().await;
+    work.runs_after_a_merge("echo ran >> ran.txt").await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    let (other, _, _agent) = work.another_waits().await;
+    let id = other.session.id.clone();
+    let moved = SessionPlace::Moved {
+        device_id: DeviceId("laptop".into()),
+        device: "Laptop".into(),
+    };
+    let store = &work.lab.core().store;
+    let put = store.call(move |db| {
+        let (_, epoch) = sessions::place(db, &id)?.unwrap();
+        sessions::set_place(db, &id, &moved, epoch)
+    });
+    put.await.unwrap().unwrap();
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.until_line("What runs after a merge is done").await;
+    assert_eq!(ran(&work.lab), 1);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_owner_stops_the_command_and_the_session_is_safe_then() {
+    let mut work = Work::new().await;
+    work.runs_after_a_merge("echo began > began.txt; sleep 1000")
+        .await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    assert!(work.finishes().await.later);
+    work.ends_turn().await;
+    let stop = LandingCancelParams {
+        session_id: work.session.id.clone(),
+    };
+    let early = work.client.call::<LandingStop>(stop.clone()).await;
+    assert!(early.is_err(), "nothing runs yet");
+    work.is_on_github();
+    pull_is("OPEN", &work.head, &[PASSED]);
+    let began = work.lab.repo().join("began.txt");
+    until("the command runs", || began.exists()).await;
+    let runs = |it: Option<&Landing>| it.is_some_and(|it| it.runs && it.pull == Some(12));
+    work.until_shown("it runs", runs).await;
+    work.client.call::<LandingStop>(stop).await.unwrap();
+    work.until_line("You stopped what runs after a merge").await;
+    work.until_shown("it is over", |it| it.is_none()).await;
+    work.until_card().await;
+    assert!(work.is_safe().await);
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_github_that_cannot_be_asked_is_shown_until_it_can() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    work.until_shown("it waits", |it| it.is_some_and(|it| it.trouble.is_none()))
+        .await;
+    let signed_out = GhOutput {
+        status: 4,
+        stdout: Vec::new(),
+        stderr: b"To get started with GitHub CLI, please run: gh auth login".to_vec(),
+    };
+    gh().reply_with("query Landing(", signed_out);
+    let says = |it: Option<&Landing>| it.and_then(|it| it.trouble.clone());
+    work.until_shown("it is signed out", |it| {
+        says(it).is_some_and(|why| why.contains("signed out"))
+    })
+    .await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.until_shown("it can be asked again", |it| {
+        it.is_some_and(|it| it.trouble.is_none())
+    })
+    .await;
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
 #[tokio::test]
 async fn it_runs_once_for_merges_that_follow_each_other() {
     let mut work = Work::new().await;
@@ -944,31 +1076,9 @@ async fn it_runs_once_for_merges_that_follow_each_other() {
     pull_is("OPEN", &work.head, &[RUNS]);
     work.hands_over().await.unwrap();
 
-    let project = work.project.clone();
-    let other = work.client.session(&project, true).await;
-    let (chat, _agent) = work.lab.chat(&mut work.client, &other).await;
-    let folder = Path::new(&other.workdir);
-    lab::git(folder, &["commit", "-q", "--allow-empty", "-m", "other"]);
-    let head = lab::git(folder, &["rev-parse", "HEAD"]).trim().to_owned();
-    let branch = lab::git(folder, &["branch", "--show-current"]);
-    let (pulls, _) = github_says(13, "OPEN", &head, &[], false);
-    gh().reply(&format!("branch={}", branch.trim()), pulls);
-    let other_is = |check| {
-        let (_, now) = github_says(13, "OPEN", &head, &[check], false);
-        gh().reply("number=13", now);
-    };
-    other_is(RUNS);
-    gh().reply("pr merge 13", "");
-    let params = LandingAskParams {
-        thread_id: chat.clone(),
-        subject: "Merge: the other (#13)".into(),
-        body: "It is there.".into(),
-        cancel: false,
-    };
-    work.client.call::<LandingAsk>(params).await.unwrap();
+    let (other, chat, _agent) = work.another_waits().await;
 
     pull_is("OPEN", &work.head, &[PASSED]);
-    other_is(RUNS);
     work.until_line("Merged #12").await;
     has_looked().await;
     assert_eq!(ran(&work.lab), 0);
@@ -977,7 +1087,7 @@ async fn it_runs_once_for_merges_that_follow_each_other() {
     work.client = work.lab.client().await;
     has_looked().await;
     assert_eq!(ran(&work.lab), 0);
-    other_is(PASSED);
+    other_is(&other.head, PASSED);
     let first = std::mem::replace(&mut work.chat, chat);
     work.until_line("What runs after a merge is done").await;
     assert_eq!(ran(&work.lab), 1);

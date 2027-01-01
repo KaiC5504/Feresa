@@ -28,14 +28,25 @@ pub fn after_merge_id_in(text: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
 }
 
-/// A pull request that waits for its checks.
+/// A pull request that waits for its checks, or the command that runs after its merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Landing {
     pub session_id: SessionId,
-    pub pull: u32,
+    /// Absent for work that went to the main branch without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pull: Option<u32>,
     /// The checks that have ended, out of `total`; both are 0 until GitHub lists some.
     pub done: u32,
     pub total: u32,
+    /// It is merged, and the project's command runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub runs: bool,
+    /// Why GitHub cannot be asked about it, such as `gh` being signed out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trouble: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

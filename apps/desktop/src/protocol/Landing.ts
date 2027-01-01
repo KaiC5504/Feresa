@@ -2,10 +2,22 @@
 import type { SessionId } from "./SessionId";
 
 /**
- * A pull request that waits for its checks.
+ * A pull request that waits for its checks, or the command that runs after its merge.
  */
-export type Landing = { session_id: SessionId, pull: number, 
+export type Landing = { session_id: SessionId, 
+/**
+ * Absent for work that went to the main branch without one.
+ */
+pull?: number, 
 /**
  * The checks that have ended, out of `total`; both are 0 until GitHub lists some.
  */
-done: number, total: number, };
+done: number, total: number, 
+/**
+ * It is merged, and the project's command runs.
+ */
+runs?: boolean, 
+/**
+ * Why GitHub cannot be asked about it, such as `gh` being signed out.
+ */
+trouble?: string, };

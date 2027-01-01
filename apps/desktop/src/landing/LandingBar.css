@@ -98,10 +98,15 @@
   margin-left: auto;
 }
 
-.landing-problem {
+.landing-problem,
+.landing-trouble {
   padding: 0 8px 10px 26px;
   color: var(--del);
   font-size: 12.5px;
+}
+
+.landing-trouble {
+  color: var(--warn);
 }
 
 @container (max-width: 560px) {
