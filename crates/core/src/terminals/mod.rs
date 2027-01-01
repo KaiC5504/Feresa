@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{env, fs, io, mem};
@@ -56,6 +56,10 @@ const SCROLLBACK_CHARS: usize = 1_000_000;
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 pub(crate) const START_SIZE: (u16, u16) = (80, 24);
 const SHELL_END: Duration = Duration::from_secs(5);
+/// How long a shell that is starting is waited for before it counts as busy.
+const SHELL_START: Duration = Duration::from_secs(10);
+/// How long after it was typed a command may not have started yet.
+const TYPED_STARTS: Duration = Duration::from_secs(3);
 /// The console is opened asking to inherit the cursor, so its first output asks where the
 /// cursor is, and the shell waits until it hears back. The core answers as the shell's initial
 /// input, since no client may be attached, and keeps the question from the clients, whose
@@ -203,10 +207,11 @@ impl Terminals {
         id: &TerminalId,
         data: &str,
     ) -> impl Future<Output = Result<(), RpcError>> + Send + use<> {
-        let term = self.get(id);
-        if let Ok(term) = &term {
-            term.write(data);
-        }
+        let term = self.get(id).and_then(|term| {
+            let session = &term.stored.session_id;
+            let typed = core.session_work.unless_going(session, || term.write(data));
+            typed.map(|()| term)
+        });
         let core = core.clone();
         async move {
             let term = term?;
@@ -274,6 +279,26 @@ impl Terminals {
             .filter(|(_, pid)| tree.as_ref().map_or(true, |tree| tree.has_children(*pid)))
             .map(|(term, _)| term.record())
             .collect()
+    }
+
+    /// As `busy`, but first waits for a shell that is starting, and until what was typed last has
+    /// had time to start a program. Only for a session in which nothing more can be typed.
+    pub(crate) async fn busy_at_rest(
+        &self,
+        core: &Arc<Core>,
+        id: &SessionId,
+    ) -> Result<Vec<Terminal>, RpcError> {
+        for term in self.in_session(id) {
+            let started = tokio::time::timeout(SHELL_START, term.starting.lock()).await;
+            if started.is_err() {
+                return Ok(vec![term.record()]);
+            }
+            let typed = now_ms() - term.typed_ms.load(Ordering::Relaxed);
+            let typed = Duration::from_millis(u64::try_from(typed).unwrap_or(0));
+            tokio::time::sleep(TYPED_STARTS.saturating_sub(typed)).await;
+        }
+        let (core, id) = (core.clone(), id.clone());
+        blocking(move || core.terminals.busy(&id)).await
     }
 
     /// Ends the session's shells with everything they started and writes their scrollback; the

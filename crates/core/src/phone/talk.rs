@@ -37,7 +37,6 @@ use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, 
 use super::{terminals, web};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
-use crate::handlers::sessions;
 use crate::landing::install;
 use crate::router::internal;
 use crate::threads::Command;
@@ -450,7 +449,7 @@ impl Talk {
             Request::DeleteSession { session_id } => {
                 let core = self.core.clone();
                 self.see_through(id, async move {
-                    let deleted = sessions::delete_finished(&core, SessionId(session_id)).await;
+                    let deleted = core.delete_finished(SessionId(session_id)).await;
                     deleted.map_or_else(refused, |it| {
                         let stays = [it.branch_stays, it.folders_stay].into_iter().flatten();
                         let note = stays.collect::<Vec<_>>().join("\n");

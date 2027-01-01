@@ -505,28 +505,41 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
     delete_as(&ctx.core, params, false).await
 }
 
-/// Deletes a session that is safe to remove, and nothing else: for who sees no more of it than
-/// that, and can agree to no loss. One that is gone already is deleted too.
-pub(crate) async fn delete_finished(
-    core: &Arc<Core>,
-    session_id: SessionId,
-) -> Result<SessionDeleted, RpcError> {
-    let params = SessionDeleteParams {
-        session_id,
-        delete_branch: true,
-        force: false,
-        agreed: None,
-    };
-    let id = params.session_id.clone();
-    let deleted = delete_as(core, params, true).await;
-    let is_gone = |it: RpcError| it.code == ErrorCode::NotFound;
-    if deleted.is_err() && core.session(&id).await.is_err_and(is_gone) {
-        return Ok(SessionDeleted::default());
+impl Core {
+    /// Deletes a session that is safe to remove, and nothing else: for who sees no more of it than
+    /// that, and can agree to no loss. One that is gone already is deleted too.
+    pub async fn delete_finished(
+        self: &Arc<Self>,
+        session_id: SessionId,
+    ) -> Result<SessionDeleted, RpcError> {
+        let id = session_id.clone();
+        let params = SessionDeleteParams {
+            session_id,
+            delete_branch: true,
+            force: false,
+            agreed: None,
+        };
+        let deleted = async {
+            let _going = self.hold_to_delete(&id).await?;
+            // Asked first too, so what works in the session is held no longer than this takes.
+            ensure_finished(self, &id).await?;
+            delete_as(self, params, true).await
+        };
+        let deleted = deleted.await;
+        if deleted.is_err() {
+            let is_gone = |it: RpcError| it.code == ErrorCode::NotFound;
+            if self.session(&id).await.is_err_and(is_gone) {
+                return Ok(SessionDeleted::default());
+            }
+            // A chat that was about to start its agent was kept from it.
+            self.threads.wake(self, &id).await;
+        }
+        deleted
     }
-    deleted
 }
 
 /// Refuses unless the session is still marked safe to remove and nothing of it is left to do.
+/// That stays so only while the session is held for its delete.
 async fn ensure_finished(core: &Arc<Core>, id: &SessionId) -> Result<(), RpcError> {
     if !core.session(id).await?.safe_to_remove {
         return Err(conflict("It is not marked as safe to remove any more."));
@@ -534,16 +547,15 @@ async fn ensure_finished(core: &Arc<Core>, id: &SessionId) -> Result<(), RpcErro
     if let Some(stage) = stage(core, id).await? {
         return Err(conflict(stage.left()));
     }
-    let of = id.clone();
-    for chat in core.db(move |db| threads::list(db, &of)).await? {
-        let doing = core.threads.doing(&chat.id).await;
-        if doing.turn.is_some() || !doing.background.is_empty() {
-            return Err(conflict("Something is still running in it."));
-        }
+    let running = core.threads.running(core, id, None).await;
+    if !running.map_err(internal)?.is_empty() {
+        return Err(conflict("Something is still running in it."));
     }
-    let (of, asked) = (id.clone(), core.clone());
-    let busy = tokio::task::spawn_blocking(move || asked.terminals.busy(&of)).await;
-    if !busy.map_err(|err| internal(err.into()))?.is_empty() {
+    let unsent = core.threads.has_unsent(core, id).await;
+    if unsent.map_err(internal)? {
+        return Err(conflict("A message in it was not sent yet."));
+    }
+    if !core.terminals.busy_at_rest(core, id).await?.is_empty() {
         return Err(conflict("A program is still running in its terminal."));
     }
     Ok(())
@@ -554,7 +566,7 @@ async fn delete_as(
     params: SessionDeleteParams,
     only_finished: bool,
 ) -> Result<SessionDeleted, RpcError> {
-    let (session, _working) = core.work_unless(&params.session_id, on_the_move).await?;
+    let (session, _working) = core.work_to_delete(&params.session_id).await?;
     let session = with_its_branch(core, session).await;
     let id = params.session_id.clone();
     let reused = core.db(move |db| store::reuses_branch(db, &id)).await?;
@@ -573,9 +585,6 @@ async fn delete_as(
         " Delete the session again to see all it would lose."
     };
     let ensure_nothing_lost = async |shared: bool| {
-        if only_finished {
-            ensure_finished(core, &session.id).await?;
-        }
         let stage = stage(core, &session.id).await?;
         if let Some(number) = stage.and_then(Stage::merging)
             && !agreed.covers_merge(number)
@@ -596,6 +605,9 @@ async fn delete_as(
                     folder.path.display()
                 )));
             }
+        }
+        if only_finished {
+            ensure_finished(core, &session.id).await?;
         }
         Ok(())
     };

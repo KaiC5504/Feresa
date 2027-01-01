@@ -492,7 +492,7 @@ impl Model {
                 _ => None,
             },
             safe_to_remove: session.safe_to_remove
-                && !matches!(mark, Mark::Running | Mark::NeedsYou),
+                && !matches!(mark, Mark::Running | Mark::NeedsYou | Mark::Failed),
             ..base
         })
     }

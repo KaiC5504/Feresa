@@ -267,6 +267,8 @@ pub(crate) struct Doing {
     /// `Chat` or `Question` while a turn runs or the owner's answer is waited for.
     pub turn: Option<RunningKind>,
     pub background: Vec<BackgroundTask>,
+    /// A message waits in the chat's queue.
+    pub unsent: bool,
 }
 
 /// Which of a chat's items a watcher needs, wherever they are in it.

@@ -2,14 +2,15 @@
 
 use std::path::{Path, PathBuf};
 
+use feresa_core::meanwhile::meanwhile;
 use feresa_core::store::landings::{self, Kept, Step};
-use feresa_core::store::sessions;
+use feresa_core::store::{sessions, threads};
 use feresa_phone_protocol::{HomeSession, Mark, Reply, Request};
 use feresa_protocol::*;
 use feresa_testing::until;
 
 use super::acts::git;
-use super::lab::{Lab, Link, Phone};
+use super::lab::{Agent, Lab, Link, Phone, Window};
 
 struct Desk {
     lab: Lab,
@@ -101,6 +102,41 @@ impl Desk {
         assert!(self.branch_file().is_file());
     }
 
+    /// Marks it safe to remove whatever goes on in it.
+    async fn mark(&self) {
+        let id = self.session.id.clone();
+        let core = &self.lab.running.core;
+        let marked = core.commit(move |db, _| sessions::set_safe_to_remove(db, &id, true));
+        marked.await.unwrap();
+    }
+
+    async fn terminal(&mut self) -> TerminalId {
+        let started = self.link.ask(Request::StartTerminal {
+            thread_id: self.chat.id.0.clone(),
+            cols: 80,
+            rows: 24,
+        });
+        let Reply::Terminal { terminal_id } = started.await else {
+            panic!("no terminal");
+        };
+        TerminalId(terminal_id)
+    }
+
+    async fn says(&mut self, text: &str) -> ItemId {
+        let said = said(&self.chat.id, text);
+        let sent = self.lab.window.call::<ThreadSend>(said).await;
+        sent.unwrap().item_id
+    }
+
+    /// Its agent is in a turn, and a second message waits for the end of it.
+    async fn with_one_queued(&mut self) -> (Agent, ItemId) {
+        let first = self.says("go").await;
+        let agent = self.lab.agent().await;
+        agent.takes(&first.0).await;
+        agent.begins("turn").await;
+        (agent, self.says("And then this").await)
+    }
+
     async fn is_listed(&mut self) -> bool {
         let params = SessionListParams { project_id: None };
         let listed = self.lab.window.call::<SessionList>(params).await.unwrap();
@@ -118,6 +154,16 @@ impl Desk {
 
     fn branch(&self) -> &str {
         &self.session.worktree.as_ref().unwrap().branch
+    }
+}
+
+fn said(chat: &ThreadId, text: &str) -> ThreadSendParams {
+    ThreadSendParams {
+        thread_id: chat.clone(),
+        text: text.into(),
+        images: vec![],
+        mentions: vec![],
+        attachments: vec![],
     }
 }
 
@@ -157,6 +203,7 @@ async fn a_session_that_is_not_marked_safe_stays() {
 #[tokio::test]
 async fn work_that_turned_up_since_keeps_a_finished_session() {
     let mut desk = Desk::finished().await;
+    desk.terminal().await;
     let (folder, branch) = (desk.workdir().to_owned(), desk.branch().to_owned());
     std::fs::write(folder.join("b.txt"), "late\n").unwrap();
     desk.is_kept("This worktree has changes that are not committed.")
@@ -169,6 +216,8 @@ async fn work_that_turned_up_since_keeps_a_finished_session() {
         format!("The branch {branch} is not merged, so deleting it would lose its commits.");
     desk.is_kept(&unmerged).await;
     desk.shows(true).await;
+    let terminals = desk.lab.running.core.terminals.list(&desk.session.id);
+    assert_eq!(terminals.len(), 1, "a refusal closed its terminal");
     desk.lab.stop().await;
 }
 
@@ -236,22 +285,19 @@ async fn a_session_on_its_way_to_another_device_stays() {
 #[tokio::test]
 async fn a_program_in_its_terminal_keeps_a_finished_session() {
     let mut desk = Desk::finished().await;
-    let started = desk.link.ask(Request::StartTerminal {
-        thread_id: desk.chat.id.0.clone(),
-        cols: 80,
-        rows: 24,
-    });
-    let Reply::Terminal { terminal_id } = started.await else {
-        panic!("no terminal");
-    };
+    let TerminalId(terminal_id) = desk.terminal().await;
+    let ran = desk.lab.folders.path().join("ran.txt");
+    let program = format!(
+        "cmd /c 'echo on> \"{}\" & ping -n 600 127.0.0.1'\r",
+        ran.display()
+    );
     let typed = desk.link.ask(Request::TerminalInput {
         thread_id: desk.chat.id.0.clone(),
         terminal_id,
-        data: "ping -n 600 127.0.0.1\r".into(),
+        data: program,
     });
     assert_eq!(typed.await, Reply::Done {});
-    let (core, id) = (desk.lab.running.core.clone(), desk.session.id.clone());
-    until("the program runs", || !core.terminals.busy(&id).is_empty()).await;
+    until("the program runs", || ran.exists()).await;
     desk.is_kept("A program is still running in its terminal.")
         .await;
     desk.lab.stop().await;
@@ -269,13 +315,125 @@ async fn an_agent_at_work_keeps_a_session_marked_safe() {
         |one: &HomeSession| one.mark == Mark::Running && one.line.as_deref() != Some("Starting");
     let works = |home: &[HomeSession]| home.iter().any(works);
     link.home_until(home, works).await;
-    let id = desk.session.id.clone();
-    let marked = desk
-        .lab
-        .running
-        .core
-        .commit(move |db, _| sessions::set_safe_to_remove(db, &id, true).map(drop));
-    marked.await.unwrap();
+    desk.mark().await;
     desk.is_kept("Something is still running in it.").await;
+    desk.lab.stop().await;
+}
+
+/// Sends a message, starts a terminal and types in the one there is at each step git takes while
+/// the session is deleted, before its chats and terminals are ended or after.
+async fn nothing_starts(after_the_stop: bool) {
+    let mut desk = Desk::finished().await;
+    let terminal_id = desk.terminal().await;
+    let core = desk.lab.running.core.clone();
+    let mut window = Window::connect(&desk.lab.running).await;
+    let (chat, session_id) = (desk.chat.id.clone(), desk.session.id.clone());
+    let (tried, tries) = std::sync::mpsc::channel();
+    let act = {
+        let core = core.clone();
+        move |_| {
+            let stopped = core.terminals.list(&session_id).is_empty();
+            if stopped != after_the_stop {
+                return;
+            }
+            let all = async {
+                let sent = window.call::<ThreadSend>(said(&chat, "One more thing"));
+                tried.send(sent.await.map(drop)).unwrap();
+                let started = window.call::<TerminalCreate>(TerminalCreateParams {
+                    session_id: session_id.clone(),
+                    host: None,
+                    run: None,
+                });
+                tried.send(started.await.map(drop)).unwrap();
+                if !stopped {
+                    let typed =
+                        window.call::<feresa_protocol::TerminalInput>(TerminalInputParams {
+                            terminal_id: terminal_id.clone(),
+                            data: "ping -n 600 127.0.0.1\r".into(),
+                        });
+                    tried.send(typed.await.map(drop)).unwrap();
+                }
+            };
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(all));
+        }
+    };
+    let deleted = meanwhile(act, core.delete_finished(desk.session.id.clone())).await;
+    let tries: Vec<_> = tries.try_iter().collect();
+    assert!(!tries.is_empty(), "git took no step there");
+    for tried in tries {
+        let refused = tried.expect_err("it was let in and is gone with the session");
+        assert_eq!(refused.message, "This session is being deleted.");
+    }
+    deleted.unwrap();
+    assert!(!desk.is_listed().await);
+    desk.lab.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_starts_in_a_session_while_its_delete_checks_it() {
+    nothing_starts(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_starts_in_a_session_once_its_delete_has_ended_its_chats() {
+    nothing_starts(true).await;
+}
+
+#[tokio::test]
+async fn two_deletes_of_a_session_at_once_both_say_it_is_gone() {
+    let mut desk = Desk::finished().await;
+    let core = desk.lab.running.core.clone();
+    let delete = || core.delete_finished(desk.session.id.clone());
+    let (one, other) = tokio::join!(delete(), delete());
+    assert!(one.is_ok() && other.is_ok(), "{one:?} {other:?}");
+    assert!(!desk.is_listed().await);
+    desk.lab.stop().await;
+}
+
+const NOT_SENT: &str = "A message in it was not sent yet.";
+
+#[tokio::test]
+async fn a_message_left_by_an_agent_that_ended_for_good_keeps_a_session() {
+    let mut desk = Desk::new().await;
+    // Without a conversation to go on with, the agent is not started again.
+    drop(desk.with_one_queued().await);
+    let (link, home) = (&mut desk.link, &mut desk.home);
+    let failed = |home: &[HomeSession]| home.iter().any(|one| one.mark == Mark::Failed);
+    link.home_until(home, failed).await;
+    desk.mark().await;
+    desk.is_kept(NOT_SENT).await;
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_open_to_change_keeps_a_session() {
+    let mut desk = Desk::new().await;
+    let (agent, item_id) = desk.with_one_queued().await;
+    let hold = QueueHoldParams {
+        thread_id: desk.chat.id.clone(),
+        item_id,
+        hold: true,
+    };
+    desk.lab.window.call::<QueueHold>(hold).await.unwrap();
+    agent.ends("turn").await;
+    let (link, home) = (&mut desk.link, &mut desk.home);
+    let rests = |home: &[HomeSession]| home.iter().any(|one| one.mark == Mark::Finished);
+    link.home_until(home, rests).await;
+    desk.mark().await;
+    desk.is_kept(NOT_SENT).await;
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_that_failed_has_no_bin() {
+    let mut desk = Desk::finished().await;
+    let (id, core) = (desk.chat.id.clone(), desk.lab.running.core.clone());
+    let fails = core.commit(move |db, out| {
+        let failed = threads::set_status(db, &id, ThreadStatus::Failed)?;
+        Ok(failed.map(|change| change.announce(out)))
+    });
+    fails.await.unwrap();
+    desk.shows(false).await;
+    assert_eq!(desk.home[0].mark, Mark::Failed);
     desk.lab.stop().await;
 }

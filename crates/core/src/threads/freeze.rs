@@ -191,7 +191,7 @@ impl Threads {
                 Ok(doing) => doing.unwrap_or_default(),
                 Err(_) => Doing {
                     turn: Some(RunningKind::Chat),
-                    background: Vec::new(),
+                    ..Doing::default()
                 },
             };
             doing.turn = doing.turn.or(unheld.then_some(RunningKind::Chat));
@@ -218,6 +218,27 @@ impl Threads {
             }));
         }
         Ok(running)
+    }
+
+    /// Whether a chat of the session has a message that waits for its agent.
+    pub(crate) async fn has_unsent(&self, core: &Core, id: &SessionId) -> anyhow::Result<bool> {
+        let (_, threads) = read_chats(core, id).await?;
+        for thread in threads {
+            let (reply, doing) = oneshot::channel();
+            self.tell(&thread.id, Command::Doing { reply });
+            let unsent = match doing.await {
+                Ok(doing) => doing.unsent,
+                // It is not loaded, so all it has is stored.
+                Err(_) => {
+                    let stored = move |db: &mut _| items::has_queued(db, &thread.id);
+                    core.store.call(stored).await?
+                }
+            };
+            if unsent {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Lists an agent that has started until it has exited.

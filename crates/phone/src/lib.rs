@@ -337,8 +337,18 @@ impl Phone {
         let Some(device) = self.all.with_session(&session_id) else {
             return Ok(None);
         };
+        let of = session_id.clone();
         match device.call(Request::DeleteSession { session_id }).await? {
-            Reply::Deleted { note } => Ok(note),
+            Reply::Deleted { note } => {
+                let left = self.all.leftovers(&of, &device).into_iter();
+                let left = left.map(|name| {
+                    format!(
+                        "Its files from before it moved are still on {name}. Delete them there."
+                    )
+                });
+                let notes: Vec<String> = note.into_iter().chain(left).collect();
+                Ok((!notes.is_empty()).then(|| notes.join("\n")))
+            }
             _ => Err(broken()),
         }
     }

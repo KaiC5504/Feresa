@@ -9,7 +9,6 @@ use super::title;
 use crate::Core;
 use crate::prefs;
 use crate::router::{Router, no_such_chat, not_found, refuse};
-use crate::session_work::not_here;
 use crate::store::threads::{self as store, ThreadChange};
 use crate::store::{items, new_id, sessions};
 
@@ -72,9 +71,10 @@ pub(crate) async fn make_as(
     id: ThreadId,
     params: ThreadCreateParams,
 ) -> Result<Thread, RpcError> {
+    let work = core.session_work.clone();
     core.change(move |db, out| {
         let session = sessions::get(db, &params.session_id)?;
-        if let Some(refused) = session.and_then(|session| not_here(&session.place)) {
+        if let Some(refused) = session.and_then(|session| work.refuses(&session)) {
             return Err(refuse(refused));
         }
         let change = store::create_as(db, id, &params.session_id, params.agent)?;
