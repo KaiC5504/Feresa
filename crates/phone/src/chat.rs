@@ -221,11 +221,15 @@ fn said(rows: &[Row]) -> impl Iterator<Item = &str> {
     })
 }
 
-/// A card decided on the phone, as the PC will show it.
+/// A card decided on the phone, as the PC will show it. One that the PC has closed already keeps
+/// the PC's words.
 fn close(card: &mut PcCard, state: AskState) {
     let Some(proposal) = &mut card.proposal else {
         return;
     };
+    if card.state != PcCardState::Open {
+        return;
+    }
     proposal.id = None;
     let (now, note) = match state {
         AskState::Pending => return,
@@ -321,6 +325,17 @@ mod tests {
             };
             assert_eq!(card.proposal.as_ref().unwrap().id, None);
         }
+
+        // The PC's own card can come before its answer to the press.
+        let mut told = card("one");
+        let RowBody::Card { card } = &mut told.body else {
+            panic!("it is a card");
+        };
+        (card.state, card.note) = (PcCardState::Done, "Runs after every merge".into());
+        let mut chat = Chat::new(None);
+        chat.take_page(read_to(1, vec![told.clone()]));
+        assert!(chat.set_ask_state("one", AskState::Allowed));
+        assert_eq!(chat.page.unwrap().rows, [told]);
     }
 
     #[test]
