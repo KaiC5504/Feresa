@@ -303,6 +303,8 @@ export function DeleteSessionDialog(props: {
   device?: string;
   /** Checks what is left of it here from before it moved there, when something is. */
   checkHere?(): Promise<DeleteCheck | undefined>;
+  /** The branch Feresa made for it here, when it did. */
+  branchHere?: string;
   check(): Promise<DeleteCheck>;
   /** Of what the session made. */
   sizes(): Promise<MadeSize[]>;
@@ -347,8 +349,10 @@ export function DeleteSessionDialog(props: {
   const branchStaysHere = () => {
     const checked = here();
     if (checked === undefined) return undefined;
-    if (checked.unreadable !== undefined) return "Its branch on this device stays, as Git could not read the worktree.";
-    if (checked.shared && ownWorktree()) return "Its worktree folder and branch on this device stay: another session works there.";
+    if (props.branchHere !== undefined) {
+      if (checked.unreadable !== undefined) return `Branch ${props.branchHere} stays on this device: Git could not read its worktree.`;
+      if (checked.shared) return `Branch ${props.branchHere} and its worktree folder stay on this device: another session works there.`;
+    }
     const kept = checked.worktree;
     return kept?.branch_kept && kept.branch !== "" ? `Branch ${kept.branch} stays on this device: it was yours before this session.` : undefined;
   };

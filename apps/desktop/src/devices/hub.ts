@@ -358,6 +358,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     device: () => undefined,
     movedTo: () => undefined,
     checkHere: async () => undefined,
+    branchHere: () => undefined,
     deleteSession: (params) => local.request("session.delete", params),
     connectionTo: () => undefined,
     projectOn: () => undefined,
@@ -677,6 +678,11 @@ function joinCores(local: Connection, dial: Dial) {
       return place?.type === "moved" ? place.device_id : undefined;
     },
     checkHere,
+    /** The branch Feresa made on this device for a session that moved away. */
+    branchHere(sessionId: string) {
+      const worktree = own.lists.sessions.find((s) => s.id === sessionId)?.worktree;
+      return worktree?.made_by_feresa ? worktree.branch : undefined;
+    },
     deleteSession,
     /** That device's core alone, with the project ids this window uses. */
     connectionTo: (deviceId: string) => fars().get(deviceId)?.conn,

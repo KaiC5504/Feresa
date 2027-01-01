@@ -714,6 +714,29 @@ async fn deleting_a_moved_session_changed_since_still_refuses() {
 }
 
 #[tokio::test]
+async fn commits_on_a_branch_the_session_had_left_did_not_move_and_are_named() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    let folder = lab.session_at(&lab.pc).await.unwrap().workdir;
+    write(Path::new(&folder), "login.txt", "done\n");
+    git(Path::new(&folder), &["commit", "-q", "-a", "-m", "done"]);
+    git(Path::new(&folder), &["switch", "-q", "-c", "other", "main"]);
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+
+    let check = delete_check(&mut lab).await;
+    assert_ne!(check.branch, "other");
+    assert_eq!(
+        (check.uncommitted, check.unpushed, check.merged),
+        (0, 1, false)
+    );
+    let refused = delete(&mut lab).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
 async fn a_branch_that_went_on_here_since_the_move_goes_only_once_agreed() {
     let mut lab = moved_with_changes().await;
     let folder = lab.session_at(&lab.pc).await.unwrap().workdir;

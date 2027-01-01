@@ -745,7 +745,7 @@ pub(crate) async fn sent_of(core: &Core, session: &Session) -> anyhow::Result<Se
         false
     });
     Ok(if whole {
-        Sent::All
+        Sent::All(work.head)
     } else {
         Sent::UpTo(work.head)
     })

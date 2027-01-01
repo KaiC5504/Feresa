@@ -308,7 +308,7 @@ describe("the sessions of another device", () => {
     deleteChecks: { toast: { path: "C:\\w\\toast", branch: "toast-here", uncommitted: 0, unbranched: 0, unpushed: 0, merged: true, branch_kept: false, ...more } },
   });
   const tickIn = (dialog: HTMLElement) => within(dialog).getByRole<HTMLInputElement>("checkbox");
-  const pressed = async (dialog: HTMLElement, name: string) =>
+  const pressed = async (dialog: HTMLElement, name: string | RegExp) =>
     fireEvent.click(await vi.waitFor(() => enabled(within(dialog).getByRole("button", { name }))));
 
   it("take their branch on both devices along, or on neither", async () => {
@@ -343,6 +343,43 @@ describe("the sessions of another device", () => {
     await pressed(dialog, "Delete session");
     await vi.waitFor(() => expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast" }]));
     expect(called(laptop, "session.delete")[0]!.params).toMatchObject({ delete_branch: true });
+  });
+
+  it("name a branch here that is pushed and not merged, apart from what is saved nowhere else", async () => {
+    await withMoved(branchOf({ merged: false }), branchOf({ branch: "toast" }));
+    const dialog = await askToDelete("Now on the laptop");
+    await vi.waitFor(() => within(dialog).getByText("Branch toast-here on this device not merged"));
+    expect(within(dialog).queryByText("Lost on this device, saved nowhere else:")).toBeNull();
+    within(dialog).getByRole("button", { name: "Delete anyway" });
+  });
+
+  it.each([
+    [{ shared: true }, "Branch notify and its worktree folder stay on this device: another session works there."],
+    [{ unreadable: "Git is broken." }, "Branch notify stays on this device: Git could not read its worktree."],
+  ])("say why the branch here stays: %o", async (check, words) => {
+    const { conn } = await withMoved({}, branchOf({ branch: "toast" }));
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => (method === "session.delete_check" ? (check as never) : request(method, params));
+    const dialog = await askToDelete("Now on the laptop");
+    await vi.waitFor(() => within(dialog).getByText(words));
+    within(dialog).getByLabelText("Also delete branch toast");
+    await pressed(dialog, /^Delete/);
+    await vi.waitFor(() => expect(called(conn, "session.delete")).toHaveLength(1));
+    expect((called(conn, "session.delete")[0]!.params as SessionDeleteParams).delete_branch).toBeUndefined();
+  });
+
+  it("name the commits that turned up on the branch here after the check", async () => {
+    const seed = branchOf({});
+    const { conn, view } = await withMoved(seed);
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => {
+      if (method !== "session.delete") return request(method, params);
+      Object.assign(seed.deleteChecks!.toast!, { unpushed: 1, merged: false });
+      throw new RpcFailure("conflict", "The branch toast-here is not merged.");
+    };
+    await pressed(await askToDelete("Now on the laptop"), "Delete session");
+    const told = await vi.waitFor(() => view.getByText(/is deleted on Laptop/));
+    expect(told.textContent).toContain("\nBranch toast-here: 1 commit found nowhere else\n");
   });
 
   it("offer the branch here alone when the one on the laptop was the owner's", async () => {
