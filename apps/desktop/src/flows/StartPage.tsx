@@ -74,6 +74,7 @@ export function StartPage(props: {
   devices?: StartDevices;
   /** Where to look for what Claude keeps failing on. */
   trips?: TripPlace[];
+  onOpenSession?(sessionId: string): void;
   onStart(start: Start): void;
   onLeave(): void;
 }) {
@@ -370,7 +371,7 @@ export function StartPage(props: {
           </div>
         )}
       </Show>
-      <Show when={missing() === undefined && props.trips}>{(places) => <TripList places={places()} />}</Show>
+      <Show when={missing() === undefined && props.trips}>{(places) => <TripList places={places()} onOpen={(sessionId) => props.onOpenSession?.(sessionId)} />}</Show>
     </section>
   );
 }

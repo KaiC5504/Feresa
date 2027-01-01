@@ -426,6 +426,26 @@ pub const MIGRATIONS: &[&str] = &[
         json TEXT NOT NULL
     );
     ",
+    // 32: the sessions that fix what commands keep failing on, and what chats are told when one
+    // fails on it again
+    "
+    ALTER TABLE trips ADD COLUMN answer TEXT;
+    ALTER TABLE trips ADD COLUMN tried INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE trip_fixes (
+        trip_id INTEGER PRIMARY KEY REFERENCES trips (id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        fixed_ms INTEGER,
+        done TEXT,
+        answer TEXT,
+        shown INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE trip_told (
+        trip_id INTEGER NOT NULL REFERENCES trips (id) ON DELETE CASCADE,
+        reader TEXT NOT NULL,
+        told_ms INTEGER NOT NULL,
+        PRIMARY KEY (trip_id, reader)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -512,7 +532,7 @@ mod tests {
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
         for schema in [
-            9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30,
+            9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31,
         ] {
             moves_up_from(schema).await;
         }

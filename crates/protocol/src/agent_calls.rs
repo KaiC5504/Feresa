@@ -55,6 +55,7 @@ agent_calls! {
     SkillPropose: |_| true;
     ProjectPropose: |_| true;
     SessionFinish: |_| true;
+    TripFixed: |_| true;
     LandingAsk: |_| true;
     AfterMergePropose: |_| true;
     FolderAsk: |_| true;

@@ -1069,7 +1069,7 @@ impl ThreadTask {
                 core.programs.answered(&self.id, &ask);
                 outside::code::ended(&core, &self.session_id, &ask).await;
                 let (project, session) = (&self.project_id, &self.session_id);
-                trips::count(&core, project, session, &self.id, workdir, &ask).await;
+                let known = trips::count(&core, project, session, &self.id, workdir, &ask).await;
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 let closed = core.browser.take_closed(&self.id);
                 let reminder = ask.agent_id.is_none().then(|| {
@@ -1078,6 +1078,7 @@ impl ThreadTask {
                 });
                 let told: Vec<String> = closed
                     .into_iter()
+                    .chain(known)
                     .chain(warning.clone())
                     .chain(reminder.flatten())
                     .collect();
@@ -1765,6 +1766,7 @@ impl ThreadTask {
             tracing::error!("cannot read the project of {}: {err:#}", self.id.0);
             false
         });
+        let fixes = trips::is_fixing(&self.core, &self.session_id).await;
         let without_folders_own = outside::code::changes_agents(&self.core, &self.session_id).await;
         let mut rules = match no_project {
             true => format!("{}\n{}", crate::mcp::RULES, crate::chats::RULES),
@@ -1781,7 +1783,7 @@ impl ThreadTask {
             mode: self.state.meta.mode.clone(),
             continue_interrupted,
             mcp: if self.kind == AgentKind::Claude {
-                self.mcp_launch(no_project)
+                self.mcp_launch(no_project, fixes)
             } else {
                 None
             },
@@ -1927,7 +1929,7 @@ impl ThreadTask {
 
     /// `feresa-core mcp` for this chat, from the core's own program: it reaches this core through
     /// `core.json` in the data folder, so it keeps working across a core restart.
-    fn mcp_launch(&self, no_project: bool) -> Option<McpLaunch> {
+    fn mcp_launch(&self, no_project: bool, fixes: bool) -> Option<McpLaunch> {
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(err) => {
@@ -1947,6 +1949,9 @@ impl ThreadTask {
         ];
         if no_project {
             args.push(crate::mcp::NO_PROJECT.into());
+        }
+        if fixes {
+            args.push(crate::mcp::FIXES.into());
         }
         Some(McpLaunch {
             command: dunce::simplified(&exe).to_path_buf(),

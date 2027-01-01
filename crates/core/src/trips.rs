@@ -2,17 +2,22 @@
 //! that is not installed. Only the cause and how often is kept, nothing of what a command printed.
 
 mod causes;
+pub(crate) mod fix;
 mod install;
+mod places;
 
 use std::path::{Path, PathBuf};
 
 use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{
-    ProjectId, RpcError, SessionId, ThreadId, Trip, TripId, TripInstalled, TripKind,
+    Empty, OnTripsChanged, ProjectId, RpcError, SessionId, ThreadId, Trip, TripId, TripInstalled,
+    TripKind,
 };
 use serde_json::Value;
+use tokio::sync::Notify;
 
 pub use self::causes::Cause;
+pub(crate) use self::fix::{is_fixing, keep_going};
 pub use self::install::{Installer, Missing, Package, SystemInstaller};
 use crate::Core;
 use crate::commands::Shell;
@@ -23,11 +28,18 @@ use crate::store::{now_ms, outside};
 /// The most that is read of what a command printed, from its end, where a failure stands.
 const MAX_READ: usize = 64 * 1024;
 
-/// One install at a time, as two of pip or winget get in each other's way.
 #[derive(Default)]
-pub struct Installs(tokio::sync::Mutex<()>);
+pub struct Trips {
+    /// One install at a time, as two of pip or winget get in each other's way.
+    installing: tokio::sync::Mutex<()>,
+    /// Held while a session is made for a cause, so that it gets only one.
+    starting: tokio::sync::Mutex<()>,
+    /// Woken when there can be something for Feresa to have fixed by itself.
+    changed: Notify,
+}
 
-/// Counts what a command that has ended failed on.
+/// Counts what a command that has ended failed on. Answers what its Claude is to know of it from
+/// an earlier fix.
 pub(crate) async fn count(
     core: &Core,
     project: &ProjectId,
@@ -35,9 +47,9 @@ pub(crate) async fn count(
     thread: &ThreadId,
     workdir: &str,
     ask: &HookAsk,
-) {
+) -> Option<String> {
     if !matches!(ask.tool.as_str(), "Bash" | "PowerShell") {
-        return;
+        return None;
     }
     let command = ask.input["command"].as_str().unwrap_or_default().to_owned();
     let (shell, printed) = (Shell::of(&ask.tool), printed(ask));
@@ -54,25 +66,52 @@ pub(crate) async fn count(
     });
     let causes = causes.await.unwrap_or_default();
     if causes.is_empty() {
-        return;
+        return None;
     }
+    let reader = match &ask.agent_id {
+        Some(agent) => format!("{}/{agent}", thread.0),
+        None => thread.0.clone(),
+    };
     let (project, session, thread) = (project.clone(), session.clone(), thread.clone());
     let counted = core.store.call(move |db| {
         // What fails there can be a name that a stranger chose.
-        if !outside::was_read(db, &session)?.is_empty()
-            || !outside::code_of(db, &session)?.is_empty()
-        {
-            return Ok(());
-        }
+        let is_ours = !outside::has_any(db, &session)?;
         let tx = db.transaction()?;
+        let mut told = Vec::new();
         for cause in &causes {
-            store::add(&tx, cause, &project, &thread, now_ms())?;
+            let known = store::known(&tx, cause, &project, &session, &reader, now_ms())?;
+            if known.counts && is_ours {
+                store::add(&tx, cause, &project, &thread, now_ms())?;
+            }
+            if let Some(answer) = known.answer {
+                let what = words(cause.kind, &cause.name);
+                told.push(format!("Feresa knows this failure, {what}: {answer}"));
+            }
         }
-        Ok(tx.commit()?)
+        tx.commit()?;
+        Ok(told)
     });
-    if let Err(err) = counted.await {
-        tracing::error!("what a command failed on is not counted: {err:#}");
+    match counted.await {
+        Ok(told) => {
+            core.trips.changed.notify_one();
+            (!told.is_empty()).then(|| told.join("\n"))
+        }
+        Err(err) => {
+            tracing::error!("what a command failed on is not counted: {err:#}");
+            None
+        }
     }
+}
+
+/// As the owner reads it on the list.
+fn words(kind: TripKind, name: &str) -> String {
+    let fails = match kind {
+        TripKind::PythonLibrary | TripKind::NodePackage | TripKind::Program => "is not installed",
+        TripKind::Path => "is not there",
+        TripKind::NotBash => "does not work in Bash",
+        TripKind::NotPowershell => "does not work in PowerShell",
+    };
+    format!("{name} {fails}")
 }
 
 fn printed(ask: &HookAsk) -> String {
@@ -111,13 +150,18 @@ pub(crate) async fn list(core: &Core) -> Result<Vec<Trip>, RpcError> {
         Some(installer) if !missing.is_empty() => installer.here(missing).await,
         _ => Vec::new(),
     };
-    let (kept, fixed) = tokio::task::spawn_blocking(move || {
+    let (kept, fixed, mut places) = tokio::task::spawn_blocking(move || {
+        // One with a fix leaves once its Claude says so, or the owner takes it off.
         let is_fixed = |trip: &Kept| match on_device(trip) {
+            _ if trip.fix.as_ref().is_some_and(|fix| !fix.came_back) => false,
             Some(missing) => here.contains(&missing),
             None => trip.kind == TripKind::Path && is_there(trip),
         };
-        kept.into_iter()
-            .partition::<Vec<_>, _>(|trip| !is_fixed(trip))
+        let (kept, fixed) = kept
+            .into_iter()
+            .partition::<Vec<_>, _>(|trip| !is_fixed(trip));
+        let places = places::of(&kept);
+        (kept, fixed, places)
     })
     .await
     .map_err(|err| internal(err.into()))?;
@@ -125,33 +169,39 @@ pub(crate) async fn list(core: &Core) -> Result<Vec<Trip>, RpcError> {
         core.db(move |db| fixed.iter().try_for_each(|trip| store::clear(db, &trip.id)))
             .await?;
     }
-    let trips = kept.into_iter().map(|trip| {
+    let mut trips = Vec::new();
+    for trip in kept {
         let package = package(&trip);
-        Trip {
+        trips.push(Trip {
+            found_in: places.remove(&trip.id),
+            fix: match &trip.fix {
+                Some(fix) => Some(fix::shown(core, fix).await.map_err(internal)?),
+                None => None,
+            },
             install: package
                 .filter(|_| installer.is_some())
                 .map(Package::command_line),
             name: package.map_or(trip.name, |it| it.shown.to_owned()),
             id: trip.id,
             kind: trip.kind,
-            project: trip.project.map(|(name, _)| name),
+            project: trip.project.map(|project| project.name),
             times: trip.times,
             chats: trip.chats,
             since_ms: trip.since_ms,
-        }
-    });
-    Ok(trips.collect())
+        });
+    }
+    Ok(trips)
 }
 
 fn is_there(trip: &Kept) -> bool {
     match &trip.project {
-        Some((_, folder)) => Path::new(folder).join(&trip.name).exists(),
+        Some(project) => Path::new(&project.folder).join(&trip.name).exists(),
         None => Path::new(&trip.name).exists(),
     }
 }
 
 pub(crate) async fn install(core: &Core, id: TripId) -> Result<TripInstalled, RpcError> {
-    let _one = core.installs.0.lock().await;
+    let _one = core.trips.installing.lock().await;
     let found = {
         let id = id.clone();
         core.db(move |db| store::get(db, &id, now_ms())).await?
@@ -170,5 +220,12 @@ pub(crate) async fn install(core: &Core, id: TripId) -> Result<TripInstalled, Rp
 }
 
 pub(crate) async fn clear(core: &Core, id: TripId) -> Result<(), RpcError> {
-    core.db(move |db| store::clear(db, &id)).await
+    core.change(move |db, out| {
+        store::clear(db, &id)?;
+        out.broadcast::<OnTripsChanged>(&Empty {});
+        Ok(())
+    })
+    .await?;
+    core.trips.changed.notify_one();
+    Ok(())
 }

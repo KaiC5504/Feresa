@@ -1,10 +1,10 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
-//! --thread <id> [--no-project]`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
+//! --thread <id> [--no-project] [--fixes-failure]`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, two for the issues Feresa keeps itself, one that proposes issues
 //! to work on together, one that has the chat's pull request merged, one that proposes what runs after
 //! a merge, one that proposes a skill on a PC with a skill lock, one that proposes to make a
 //! chat without a project one, one that reads a
-//! paired iPhone's log, one that finishes the session, one that sets the steps of its work, one
+//! paired iPhone's log, one that finishes the session, one that says a repeated failure is fixed, one that sets the steps of its work, one
 //! that opens a file for the owner, two for the programs the session started, one that moves it to
 //! another device, six for the window's web pages, three for its iOS simulator, three for another
 //! device's screen, three for the Windows apps in its tabs and one that reads a longer guide. It
@@ -31,7 +31,7 @@ use feresa_protocol::{
     ProgramStopParams, ProgramsList, ProgramsListParams, ProjectPropose, RunningKind, RunningThing,
     ScreenUse, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
     SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SkillPropose, ThreadGet,
-    ThreadGetParams, ThreadId, after_merge_result_text, draft_result_text, drafted_text,
+    ThreadGetParams, ThreadId, TripFixed, after_merge_result_text, draft_result_text, drafted_text,
     project_result_text, skill_result_text,
 };
 use serde::Deserialize;
@@ -50,6 +50,8 @@ use crate::store::now_ms;
 
 /// Given to the server of a chat without a project.
 pub const NO_PROJECT: &str = "--no-project";
+/// Given to the server of a session started to fix what commands keep failing on.
+pub const FIXES: &str = "--fixes-failure";
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
 /// What holds in every chat, whatever its agent; given to the agent as it starts. Claude Code keeps
@@ -86,7 +88,12 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 /// Answers stdin's requests until it closes.
-pub fn serve(data_dir: PathBuf, thread_id: ThreadId, no_project: bool) -> io::Result<()> {
+pub fn serve(
+    data_dir: PathBuf,
+    thread_id: ThreadId,
+    no_project: bool,
+    fixes: bool,
+) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -94,6 +101,7 @@ pub fn serve(data_dir: PathBuf, thread_id: ThreadId, no_project: bool) -> io::Re
         data_dir,
         thread_id,
         no_project,
+        fixes,
         runtime,
         patience: CALL_TIMEOUT,
         comes_back: calls::COMES_BACK,
@@ -119,6 +127,7 @@ struct Server {
     data_dir: PathBuf,
     thread_id: ThreadId,
     no_project: bool,
+    fixes: bool,
     runtime: tokio::runtime::Runtime,
     /// How long most calls to the core may take.
     patience: Duration,
@@ -145,9 +154,9 @@ impl Server {
         let result = match method {
             "initialize" => Ok(initialized(params, self.has_phone())),
             "ping" => Ok(json!({})),
-            "tools/list" => {
-                Ok(json!({ "tools": tools(has_skill_lock(), self.has_phone(), self.no_project) }))
-            }
+            "tools/list" => Ok(
+                json!({ "tools": tools(has_skill_lock(), self.has_phone(), self.no_project, self.fixes) }),
+            ),
             "tools/call" => self.call_tool(params),
             _ => Err((METHOD_NOT_FOUND, format!("Unknown method {method}."))),
         };
@@ -179,6 +188,7 @@ impl Server {
             "propose_skill" => self.propose_skill(arguments),
             "propose_project" => self.propose_project(arguments),
             "finish_session" => self.finish(arguments),
+            "failure_fixed" => self.failure_fixed(arguments),
             "merge_when_passed" => self.merge_when_passed(arguments),
             "propose_after_merge" => self.propose_after_merge(arguments),
             "ask_to_delete" => self.ask_to_delete(arguments),
@@ -384,6 +394,12 @@ impl Server {
         };
         let report = self.call_within::<SessionFinish>(params, FINISH_TIMEOUT)?;
         Ok(report.text())
+    }
+
+    fn failure_fixed(&self, arguments: Value) -> Result<String, String> {
+        let params = self.of_this_chat("failure_fixed", arguments)?;
+        self.call_within::<TripFixed>(params, FINISH_TIMEOUT)?;
+        Ok("Noted. It leaves the owner's list once the work is merged, or now when nothing waits for that. Now call finish_session.".into())
     }
 
     fn merge_when_passed(&self, arguments: Value) -> Result<String, String> {
@@ -923,7 +939,12 @@ fn text(description: &str) -> Value {
     json!({"type": "string", "description": description})
 }
 
-pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> Vec<Value> {
+pub(crate) fn tools(
+    has_skill_lock: bool,
+    has_phone: bool,
+    no_project: bool,
+    fixes: bool,
+) -> Vec<Value> {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
         "Always one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. Feresa adds the label of the title's category and \"rare\" itself, so leave those out. On GitHub any others must exist in the repository.",
@@ -1072,6 +1093,17 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
                 "prompt": text("The first message for a new session in the project, written for the owner to send: that PLAN.md holds what was decided, and what to begin with."),
             }),
             &["name", "prompt"],
+        ));
+    }
+    if fixes {
+        tools.push(tool(
+            "failure_fixed",
+            "Say that what this session was started to fix is fixed. Call it before finish_session, and when there is a pull request after merge_when_passed: it leaves the owner's list once that is merged, and comes back if the fix does not hold.",
+            json!({
+                "done": text("What was done, for the owner, in a few plain words, such as \"The script has the right path\" or \"Only a wrong guess\"."),
+                "answer": text("Only when nothing could be corrected and Claude would guess wrong again: the right way, in one or two short sentences, such as \"It is in apps/desktop; run npm there.\" Feresa says it to every chat at the moment a command fails on this again."),
+            }),
+            &["done"],
         ));
     }
     tools.extend([
@@ -1391,6 +1423,7 @@ mod tests {
         Server {
             data_dir: data_dir.to_path_buf(),
             no_project: false,
+            fixes: false,
             thread_id: ThreadId("t-1".into()),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
