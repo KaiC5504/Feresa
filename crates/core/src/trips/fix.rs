@@ -116,12 +116,8 @@ async fn first_message(
             });
         }
     }
-    if let Some(done) = trip
-        .fix
-        .as_ref()
-        .filter(|fix| fix.is_fixed)
-        .and_then(|fix| fix.done.as_ref())
-    {
+    let own = trip.clone();
+    if let Some(done) = core.db(move |db| store::earlier(db, &own)).await? {
         known.push(format!(
             "An earlier fix did not hold: {}",
             serde_json::json!(done)

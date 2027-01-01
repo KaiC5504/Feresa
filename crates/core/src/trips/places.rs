@@ -43,8 +43,25 @@ fn last(path: &str) -> &str {
 }
 
 fn look(root: &Path, names: &[&str]) -> Vec<Option<Vec<String>>> {
+    let mut found = look_in(root, names, true);
+    let is_missed = |found: &Option<Vec<String>>| found.as_ref().is_some_and(Vec::is_empty);
+    let missed: Vec<usize> = (0..names.len())
+        .filter(|at| is_missed(&found[*at]))
+        .collect();
+    if !missed.is_empty() {
+        // Such as an `.env`, which git ignores and worktrees do not get.
+        let names: Vec<&str> = missed.iter().map(|at| names[*at]).collect();
+        for (at, places) in missed.into_iter().zip(look_in(root, &names, false)) {
+            found[at] = places;
+        }
+    }
+    found
+}
+
+fn look_in(root: &Path, names: &[&str], without_ignored: bool) -> Vec<Option<Vec<String>>> {
     let mut found = vec![Vec::new(); names.len()];
     let mut walk = WalkBuilder::new(root);
+    walk.standard_filters(without_ignored);
     walk.hidden(false).filter_entry(|entry| {
         let name = entry.file_name().to_str();
         !name.is_some_and(|name| MADE.contains(&name))
@@ -95,10 +112,17 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "").unwrap();
         }
-        let found = look(
-            root,
-            &["package.json", "plan.md", "mod.rs", "gone.md", "old"],
-        );
+        fs::write(root.join(".ignore"), ".env").unwrap();
+        fs::write(root.join("docs/.env"), "").unwrap();
+        let names = [
+            "package.json",
+            "plan.md",
+            "mod.rs",
+            "gone.md",
+            "old",
+            ".env",
+        ];
+        let found = look(root, &names);
         let places = |names: &[&str]| Some(names.iter().map(|it| (*it).to_owned()).collect());
         assert_eq!(
             found,
@@ -107,6 +131,7 @@ mod tests {
                 places(&["", "docs/old"]),
                 None,
                 places(&[]),
+                places(&["docs"]),
                 places(&["docs"]),
             ]
         );

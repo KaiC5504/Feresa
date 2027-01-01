@@ -123,12 +123,42 @@ describe("what Claude keeps failing on", () => {
         ]),
       },
     ]);
-    expect(names()).toEqual(["a is not there", "b is not there", "d is not there"]);
+    expect(names()).toEqual(["a is not there", "c is not there", "d is not there"]);
     screen.getByText("Claude needs you");
+    screen.getByText("Stopped before it was fixed");
+    fireEvent.click(screen.getByRole("button", { name: "Take c off the list" }));
+    await vi.waitFor(() => expect(names()).toEqual(["a is not there", "b is not there", "d is not there"]));
     screen.getByText("The fix did not hold · 8 times in 4 chats · since 20 Dec");
     screen.getByRole("button", { name: "Let Claude fix b" });
     screen.getByText(done);
     expect(screen.queryByRole("button", { name: "Open the session that fixes d" })).toBeNull();
+  });
+
+  it("offers no session on a device whose Feresa cannot start one", async () => {
+    const conn = fakeWith([pgrep]);
+    const request = conn.request;
+    conn.request = (async (method: never, params: never) => {
+      if (method === "trips.by_itself") throw new RpcFailure("bad_request", "Unknown method trips.by_itself.");
+      return request(method, params);
+    }) as typeof request;
+    await show([{ id: "l", name: "Laptop", conn }]);
+    expect(names()).toEqual(["pgrep does not work in Bash"]);
+    expect(screen.queryByRole("button", { name: /^Let Claude fix/ })).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("says that it is on while any device is, and turns them all off", async () => {
+    const [here, laptop] = [fakeWith([pgrep]), fakeWith([])];
+    await laptop.request("trips.set_by_itself", { on: true });
+    await show([
+      { id: "here", conn: here },
+      { id: "l", name: "Laptop", conn: laptop },
+    ]);
+    const toggle = screen.getByRole("switch", { name: "Fix these by itself" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    await vi.waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    expect(await laptop.request("trips.by_itself", {})).toEqual({ on: false });
   });
 
   it("turns fixing by itself on for every device, and can be turned off with nothing on the list", async () => {

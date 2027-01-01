@@ -1096,12 +1096,15 @@ async fn what_a_session_fixed_leaves_the_failures_once_it_is_merged() {
     );
 
     pull_is("OPEN", &work.head, &[RUNS]);
-    work.hands_over().await.unwrap();
     let fixed = TripFixedParams {
         thread_id: work.chat.clone(),
         done: "The script has the right path".into(),
         answer: None,
     };
+    let early = work.client.call::<TripFixed>(fixed.clone()).await;
+    let early = early.unwrap_err().message;
+    assert!(early.contains("#12"), "nobody merges it yet: {early}");
+    work.hands_over().await.unwrap();
     work.client.call::<TripFixed>(fixed).await.unwrap();
     work.ends_turn().await;
     let stands = work.fix().await;

@@ -12,6 +12,9 @@ use crate::trips::Cause;
 const FORGOTTEN_AFTER_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// One chat's wrong guess is no cause to fix.
 const CHATS_TO_LIST: u32 = 2;
+/// What fails this soon after the answer can have been asked for before it was read, as several
+/// commands of one message are.
+const READ_AFTER_MS: i64 = 2 * 60 * 1000;
 /// How long a fix shows what was done.
 const FIXED_SHOWS_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -71,6 +74,7 @@ pub fn known(
     project: &ProjectId,
     session: &SessionId,
     reader: &str,
+    now_ms: i64,
 ) -> anyhow::Result<Known> {
     let project = if cause.in_project { &project.0 } else { "" };
     let sql = "SELECT t.id, t.answer, f.session_id,
@@ -101,11 +105,13 @@ pub fn known(
             counts: !is_older,
         });
     }
-    let sql = "INSERT OR IGNORE INTO trip_told (trip_id, reader) VALUES (?1, ?2)";
-    let is_first = db.execute(sql, params![id, reader])? > 0;
+    let sql = "INSERT OR IGNORE INTO trip_told (trip_id, reader, told_ms) VALUES (?1, ?2, ?3)";
+    exec(db, sql, params![id, reader, now_ms])?;
+    let sql = "SELECT told_ms FROM trip_told WHERE trip_id = ?1 AND reader = ?2";
+    let told_ms: Option<i64> = row(db, sql, params![id, reader], |row| row.get(0))?;
     Ok(Known {
         answer,
-        counts: !is_first,
+        counts: told_ms.is_some_and(|told_ms| now_ms - told_ms > READ_AFTER_MS),
     })
 }
 
@@ -120,6 +126,7 @@ pub fn add(
     let sql = "DELETE FROM trips WHERE last_ms < ?1 AND answer IS NULL
          AND id NOT IN (SELECT trip_id FROM trip_fixes)";
     exec(db, sql, [old])?;
+    begin_anew(db, old)?;
     let project = if cause.in_project { &project.0 } else { "" };
     let id: i64 = db.query_row(
         "INSERT INTO trips (kind, name, project_id, times, since_ms, last_ms)
@@ -134,6 +141,19 @@ pub fn add(
     )?;
     let sql = "INSERT OR IGNORE INTO trip_chats (trip_id, thread_id) VALUES (?1, ?2)";
     exec(db, sql, params![id, thread.0])
+}
+
+/// What has an earlier fix is kept when it is forgotten, and then counts as one never seen.
+fn begin_anew(db: &Connection, old: i64) -> anyhow::Result<()> {
+    const QUIET: &str = "last_ms < ?1 AND times > 0
+         AND id NOT IN (SELECT trip_id FROM trip_fixes WHERE fixed_ms IS NULL)";
+    let sql =
+        format!("DELETE FROM trip_chats WHERE trip_id IN (SELECT id FROM trips WHERE {QUIET})");
+    exec(db, &sql, [old])?;
+    let sql = format!(
+        "UPDATE trips SET times = 0, was_listed = answer IS NOT NULL, tried = 0 WHERE {QUIET}"
+    );
+    exec(db, &sql, [old])
 }
 
 const LISTED: &str = "SELECT t.id, t.kind, t.name, p.name, p.path, t.times, t.chats, t.since_ms,
@@ -218,8 +238,11 @@ pub fn get(db: &Connection, id: &TripId, now_ms: i64) -> anyhow::Result<Option<K
 
 /// Takes one off the list; its next failure counts from one again.
 pub fn clear(db: &Connection, id: &TripId) -> anyhow::Result<()> {
-    let sql = "UPDATE trips SET times = 0, was_listed = 1 WHERE id = ?1";
-    exec(db, sql, [&id.0])?;
+    // One that only still shows its fix comes back as any other does.
+    let sql = "UPDATE trips SET times = 0, was_listed = was_listed
+             OR (SELECT count(*) FROM trip_chats WHERE trip_id = trips.id) >= ?2
+         WHERE id = ?1";
+    exec(db, sql, params![id.0, CHATS_TO_LIST])?;
     exec(db, "DELETE FROM trip_chats WHERE trip_id = ?1", [&id.0])?;
     let sql = "DELETE FROM trip_fixes WHERE trip_id = ?1 AND fixed_ms IS NULL";
     exec(db, sql, [&id.0])?;
@@ -287,6 +310,21 @@ pub fn fixed(db: &Connection, id: &TripId, now_ms: i64) -> anyhow::Result<()> {
     exec(db, "DELETE FROM trip_told WHERE trip_id = ?1", [&id.0])?;
     let sql = "UPDATE trip_fixes SET fixed_ms = ?2, shown = 1 WHERE trip_id = ?1";
     exec(db, sql, params![id.0, now_ms])
+}
+
+/// What the last fix did, for the next one to read: nothing when a stranger's words can be in it, or
+/// nobody can tell any more.
+pub fn earlier(db: &Connection, trip: &Kept) -> anyhow::Result<Option<String>> {
+    let Some(Fix {
+        session: Some(session),
+        done: Some(done),
+        is_fixed: true,
+        ..
+    }) = &trip.fix
+    else {
+        return Ok(None);
+    };
+    Ok((!outside::has_any(db, session)?).then(|| done.clone()))
 }
 
 /// Claude Code's ids of the newest chats that failed on it, without those that a stranger's words

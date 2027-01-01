@@ -79,7 +79,7 @@ pub(crate) async fn count(
         let tx = db.transaction()?;
         let mut told = Vec::new();
         for cause in &causes {
-            let known = store::known(&tx, cause, &project, &session, &reader)?;
+            let known = store::known(&tx, cause, &project, &session, &reader, now_ms())?;
             if known.counts && is_ours {
                 store::add(&tx, cause, &project, &thread, now_ms())?;
             }

@@ -442,6 +442,7 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE TABLE trip_told (
         trip_id INTEGER NOT NULL REFERENCES trips (id) ON DELETE CASCADE,
         reader TEXT NOT NULL,
+        told_ms INTEGER NOT NULL,
         PRIMARY KEY (trip_id, reader)
     ) WITHOUT ROWID;
     ",

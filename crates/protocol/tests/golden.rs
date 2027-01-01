@@ -901,6 +901,7 @@ fn event_names_are_unique_and_match_the_table() {
         "files.asked",
         "skill.changed",
         "project.proposal_changed",
+        "trips.changed",
         "landing.changed",
         "after_merge.changed",
         "devices.changed",

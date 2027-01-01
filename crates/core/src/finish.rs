@@ -83,8 +83,8 @@ async fn check(
     // Held to the end: a move must not pack what this removes.
     let (session, _working) = core.work_in(id).await?;
     let session = with_its_branch(core, session).await;
-    let id = session.id.clone();
-    let by_itself = core.db(move |db| work_through::is_by_itself(db, &id));
+    let of = session.id.clone();
+    let by_itself = core.db(move |db| work_through::is_by_itself(db, &of));
     let handed = handed_over(core, &session).await?;
     let waits = landing::stage_in(&handed).and_then(Stage::merging);
     // GitHub can still call one open that Feresa has just merged.
@@ -134,6 +134,10 @@ async fn check(
         (Some(stage), report) if report.safe => not_safe(vec![stage.left()], report.facts),
         (_, report) => report,
     };
+    // Also where the owner merged it on GitHub.
+    if report.safe {
+        trips::fix::merged(core, id).await.map_err(internal)?;
+    }
     Ok((report, stands))
 }
 

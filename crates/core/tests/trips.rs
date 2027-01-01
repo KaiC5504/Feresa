@@ -9,12 +9,15 @@ use std::time::Duration;
 
 use feresa_agents::Input;
 use feresa_agents::driver::HookAnswer;
+use feresa_core::github::FakeGh;
 use feresa_core::store::{outside, projects, trips, work_through};
 use feresa_core::trips::{Cause, Installer, Missing, Package};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use lab::{Agent, Client, Lab};
 
+const NO_PULLS: &str =
+    r#"{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[]}}}}"#;
 const NO_PILLOW: &str = "Exit code 1\nTraceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\nModuleNotFoundError: No module named 'PIL'";
 const NO_JQ: &str = "Exit code 127\n/usr/bin/bash: line 1: jq: command not found";
 
@@ -53,6 +56,9 @@ struct Chats {
 async fn chats() -> Chats {
     let mut lab = Lab::with(|config| {
         config.installer = Some(Arc::new(Shelf::default()));
+        let gh = FakeGh::new();
+        gh.reply("query BranchPulls(", NO_PULLS);
+        config.gh = gh;
         config.trips_look_every = Duration::from_millis(50);
     })
     .await;
@@ -71,6 +77,16 @@ async fn chats() -> Chats {
 }
 
 impl Chats {
+    /// Every chat has had the time to read what it was told.
+    async fn have_read(&self) {
+        let long_ago = self
+            .lab
+            .core()
+            .store
+            .call(|db| Ok(db.execute("UPDATE trip_told SET told_ms = 0", [])?));
+        long_ago.await.unwrap();
+    }
+
     /// Both chats fail on it, which lists it.
     async fn both_fail(&mut self, command: &str, error: &str) {
         self.first.failed(command, command, error).await;
@@ -280,6 +296,41 @@ async fn what_has_not_failed_for_two_weeks_is_forgotten() {
     chats.lab.stop().await;
 }
 
+#[tokio::test]
+async fn what_came_back_and_then_was_quiet_for_two_weeks_begins_anew() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let chats = chats().await;
+    let (project, session) = (chats.session.project_id.clone(), chats.session.id.clone());
+    let looked = chats.lab.core().store.call(move |db| {
+        let cause = Cause {
+            kind: TripKind::Program,
+            name: "pgrep".into(),
+            in_project: false,
+        };
+        let fails = |db: &_, chat: &str, day| {
+            trips::add(db, &cause, &project, &ThreadId(chat.into()), day * DAY)?;
+            trips::listed(db, day * DAY)
+        };
+        fails(db, "one", 0)?;
+        let first = fails(db, "two", 0)?.remove(0);
+        trips::begin_fix(db, &first.id, &session)?;
+        trips::set_done(db, &first.id, "Done", None)?;
+        trips::fixed(db, &first.id, 0)?;
+        fails(db, "three", 2)?;
+        let back = fails(db, "four", 2)?;
+        let once = fails(db, "five", 17)?;
+        Ok((back, once, fails(db, "six", 17)?))
+    });
+    let (back, once, twice) = looked.await.unwrap();
+    assert!(back[0].tried && back[0].fix.as_ref().unwrap().came_back);
+    assert_eq!(once, [], "one chat's failure is not listed");
+    assert_eq!(
+        (twice[0].times, twice[0].chats, twice[0].tried),
+        (2, 2, false)
+    );
+    chats.lab.stop().await;
+}
+
 const NO_PACKAGE: &str = "Exit code 1\ncat: package.json: No such file or directory";
 const NO_PGREP: &str = "Exit code 127\n/usr/bin/bash: line 1: pgrep: command not found";
 
@@ -389,6 +440,16 @@ async fn a_click_has_claude_fix_it_and_every_chat_hears_the_answer() {
     );
     chats
         .first
+        .failed("c2", "cat package.json", NO_PACKAGE)
+        .await;
+    assert_eq!(
+        state(&chats.list().await[0]),
+        Some(TripFixState::Fixed),
+        "asked for before the answer was read"
+    );
+    chats.have_read().await;
+    chats
+        .first
         .failed("e", "cat package.json", NO_PACKAGE)
         .await;
     assert_eq!(
@@ -423,6 +484,7 @@ async fn a_fixed_cause_leaves_the_list_and_sessions_from_before_do_not_bring_it_
         };
         let newer = chats.client.call::<SessionCreate>(params).await.unwrap();
         let (_, mut agent) = chats.lab.chat(&mut chats.client, &newer).await;
+        assert_eq!(chats.list().await, [], "one chat's failure is not listed");
         agent.failed(call, "cat package.json", NO_PACKAGE).await;
     }
     assert_eq!(
@@ -507,13 +569,17 @@ async fn in_a_project_on_github_it_goes_up_to_the_merge() {
             .await
             .contains("You have my go-ahead for the merge")
     );
-    let marked = &chats.lab.core().store;
+    let (marked, id) = (&chats.lab.core().store, session.clone());
     assert!(
         marked
-            .call(move |db| work_through::is_by_itself(db, &session))
+            .call(move |db| work_through::is_by_itself(db, &id))
             .await
             .unwrap()
     );
+    // It was only a wrong guess, so there is nothing to merge.
+    let answer = Some("It is in apps/desktop.");
+    chats.fixed(&session, answer).await.unwrap();
+    assert_eq!(state(&chats.list().await[0]), Some(TripFixState::Fixed));
     chats.lab.stop().await;
 }
 
@@ -540,6 +606,28 @@ async fn by_itself_feresa_takes_one_cause_at_a_time_and_each_only_once() {
             .collect();
         assert_eq!(under_way.len(), 1, "{list:?}");
         let session = under_way[0].fix.clone().unwrap().session_id.unwrap();
+        if done.is_empty() {
+            let ended = ThreadEvent::TurnEnded {
+                turn_id: TurnId("t1".into()),
+                outcome: TurnOutcome::Completed,
+                usage: None,
+            };
+            agent.emit(ended).await;
+            let status = ThreadStatus::Idle;
+            agent.emit(ThreadEvent::Status { status }).await;
+            let stopped = |it: &Trip| state(it) == Some(TripFixState::Stopped);
+            while !chats.list().await.iter().any(stopped) {
+                feresa_testing::look_again().await;
+            }
+            feresa_testing::pause(
+                Duration::from_millis(300),
+                "the next one would only begin later",
+            )
+            .await;
+            let list = chats.list().await;
+            let begun = list.iter().filter(|it| it.fix.is_some());
+            assert_eq!(begun.count(), 1, "it waits for the owner: {list:?}");
+        }
         done.push((session.clone(), agent));
         chats
             .fixed(&session, Some("Use the other one."))
@@ -556,9 +644,12 @@ async fn by_itself_feresa_takes_one_cause_at_a_time_and_each_only_once() {
         feresa_testing::look_again().await;
     }
 
-    for call in ["again", "and again"] {
-        chats.first.failed(call, "pgrep node", NO_PGREP).await;
-    }
+    chats.first.failed("again", "pgrep node", NO_PGREP).await;
+    chats.have_read().await;
+    chats
+        .first
+        .failed("and again", "pgrep node", NO_PGREP)
+        .await;
     let list = chats.list().await;
     let back: Vec<_> = list
         .iter()

@@ -47,6 +47,8 @@ const FAILS: Record<TripKind, string> = {
 const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
+const waits = ({ fix }: Row) => fix?.state === "needs_you" || fix?.state === "stopped";
+
 /** What is known of the cause. */
 function hint({ fix, found_in }: Row) {
   if (fix?.state === "fixed") return fix.done;
@@ -110,10 +112,11 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
   createEffect(on(reached, () => props.places.forEach(follow)));
 
   const able = () => props.places.filter((place) => byItself().has(place.id));
-  const allByItself = () => able().length > 0 && able().every((place) => byItself().get(place.id));
+  // One that is on uses tokens, so the switch says so, and turns it off.
+  const anyByItself = () => able().some((place) => byItself().get(place.id));
   const flip = () =>
     switching.run(async () => {
-      const to = !allByItself();
+      const to = !anyByItself();
       await Promise.all(able().map((place) => place.conn.request("trips.set_by_itself", { on: to })));
       setByItself(new Map(able().map((place) => [place.id, to])));
     });
@@ -121,7 +124,8 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
   const rows = createMemo(() => {
     const all = props.places
       .flatMap((place) => (found().get(place.id) ?? []).map((trip): Row => ({ ...trip, id: `${place.id} ${trip.id}`, place, trip })))
-      .sort((a, b) => b.times - a.times);
+      // One that waits for the owner keeps Feresa from the others, so it is always seen.
+      .sort((a, b) => Number(waits(b)) - Number(waits(a)) || b.times - a.times);
     const fixed = all.filter((row) => row.fix?.state === "fixed");
     const open = all.filter((row) => row.fix?.state !== "fixed");
     // What was just fixed has a row, however much is left.
@@ -178,9 +182,11 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
         </div>
         <Switch
           fallback={
-            <Button kind="primary" size="sm" label={`Let Claude fix ${own.row.name}`} disabled={ask.busy()} onClick={() => void fix()}>
-              {ask.busy() ? "Starting…" : "Let Claude fix it"}
-            </Button>
+            <Show when={byItself().has(place.id)}>
+              <Button kind="primary" size="sm" label={`Let Claude fix ${own.row.name}`} disabled={ask.busy()} onClick={() => void fix()}>
+                {ask.busy() ? "Starting…" : "Let Claude fix it"}
+              </Button>
+            </Show>
           }
         >
           <Match when={standing()}>
@@ -221,7 +227,7 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
 
   return (
     <div class="trips-place">
-      <Show when={rows().length > 0 || note() || allByItself()}>
+      <Show when={rows().length > 0 || note() || anyByItself()}>
         <section class="trips card card-flush" aria-label="Claude keeps failing on">
           <div class="trips-head ui-row">
             <h2 class="trips-title ui-grow">{rows().length > 0 ? "Claude keeps failing on" : "Nothing Claude keeps failing on"}</h2>
@@ -230,7 +236,7 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
                 type="button"
                 class="trips-switch ui-inline"
                 role="switch"
-                aria-checked={allByItself()}
+                aria-checked={anyByItself()}
                 title="Feresa starts one session at a time, once for each, and installs what it knows. This uses tokens without a click."
                 disabled={switching.busy()}
                 onClick={() => void flip()}
