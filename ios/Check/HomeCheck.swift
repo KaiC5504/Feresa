@@ -2,6 +2,18 @@ import XCTest
 
 /// Home and its places, a session and its bar, a chat written in and left with a swipe. Run by `scripts/mac.py sim --home`.
 final class HomeCheck: XCTestCase {
+    /// The app still grows out of its icon when Home's words are there already.
+    @MainActor
+    private func waitForSize(of app: XCUIApplication) {
+        let home = app.buttons["Home"].firstMatch
+        for _ in 0..<60 where !home.isHittable || home.frame.width < 44 { usleep(250_000) }
+        var before = CGRect.null
+        for _ in 0..<20 where home.frame != before {
+            before = home.frame
+            usleep(250_000)
+        }
+    }
+
     /// By the button: in a row with one text only, that text is no element of its own.
     @MainActor
     private func sessionRow(_ session: String, in app: XCUIApplication) -> XCUIElement {
@@ -15,11 +27,10 @@ final class HomeCheck: XCTestCase {
         app.launch()
         let title = app.staticTexts["2 need you"].firstMatch
         XCTAssert(title.waitForExistence(timeout: 20), "the title does not say that two wait")
+        waitForSize(of: app)
         XCTAssert(app.staticTexts["1 failed, 1 finished, 3 working"].exists, "nothing says what else goes on")
         for name in ["Home", "Files", "Devices", "New session"] {
             let button = app.buttons[name].firstMatch
-            // The app still grows out of its icon when its words are there already.
-            for _ in 0..<40 where !button.isHittable || button.frame.width < 44 { usleep(250_000) }
             XCTAssert(button.isHittable, "\(name) is not there")
             XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 44, "\(name) is too small to touch")
         }
@@ -82,6 +93,7 @@ final class HomeCheck: XCTestCase {
         }
         let light = project("Lighthouse"), harbor = project("Harbor")
         XCTAssert(light.waitForExistence(timeout: 20), "Quiet did not show")
+        waitForSize(of: app)
         XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "the newest is not first at first")
         let above = light.frame.minY
         drag(light, by: 500)
@@ -660,6 +672,7 @@ final class HomeCheck: XCTestCase {
         let maps = sessionRow("Offline maps", in: app), logs = sessionRow("Old logs", in: app)
         let remove = app.buttons["Delete session"].firstMatch
         XCTAssert(bin("Offline maps").waitForExistence(timeout: 20), "a session that is safe to remove has no bin")
+        waitForSize(of: app)
         XCTAssertFalse(bin("Shorter readme").exists, "one that is not safe has a bin")
         let size = bin("Offline maps").frame.size
         XCTAssert(size.width >= 44 && size.height >= 44, "the bin is too small to tap: \(size)")
