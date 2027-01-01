@@ -331,13 +331,36 @@ impl Work {
         assert!(set.is_ok());
     }
 
-    /// Claude says that the work is finished.
+    /// The session is there to fix a failure. Returns what its Claude says once it did.
+    async fn is_to_fix(&mut self) -> TripFixedParams {
+        let (project, session) = (self.project.id.clone(), self.session.id.clone());
+        let begun = self.lab.core().store.call(move |db| {
+            let cause = Cause {
+                kind: TripKind::Path,
+                name: "package.json".into(),
+                in_project: true,
+            };
+            for chat in ["one", "two"] {
+                trips::add(db, &cause, &project, &ThreadId(chat.into()), trips_now())?;
+            }
+            let trip = trips::listed(db, trips_now())?.remove(0);
+            trips::begin_fix(db, &trip.id, &session)
+        });
+        begun.await.unwrap();
+        TripFixedParams {
+            thread_id: self.chat.clone(),
+            done: "The script has the right path".into(),
+            answer: None,
+        }
+    }
+
     /// How the session's fix of the one failure stands.
     async fn fix(&mut self) -> TripFix {
         let list = self.client.call::<TripsList>(Empty {}).await.unwrap();
         list[0].fix.clone().unwrap()
     }
 
+    /// Claude says that the work is finished.
     async fn finishes(&mut self) -> FinishReport {
         let done = Completed {
             issue: None,
@@ -1238,20 +1261,7 @@ async fn only_a_command_the_owner_approved_runs() {
 #[tokio::test]
 async fn what_a_session_fixed_leaves_the_failures_once_it_is_merged() {
     let mut work = Work::new().await;
-    let (project, session) = (work.project.id.clone(), work.session.id.clone());
-    let begun = work.lab.core().store.call(move |db| {
-        let cause = Cause {
-            kind: TripKind::Path,
-            name: "package.json".into(),
-            in_project: true,
-        };
-        for chat in ["one", "two"] {
-            trips::add(db, &cause, &project, &ThreadId(chat.into()), trips_now())?;
-        }
-        let trip = trips::listed(db, trips_now())?.remove(0);
-        trips::begin_fix(db, &trip.id, &session)
-    });
-    begun.await.unwrap();
+    let fixed = work.is_to_fix().await;
     let report = work.finishes().await;
     assert!(
         !report.safe && report.left[0].contains("failure_fixed"),
@@ -1259,11 +1269,6 @@ async fn what_a_session_fixed_leaves_the_failures_once_it_is_merged() {
     );
 
     pull_is("OPEN", &work.head, &[RUNS]);
-    let fixed = TripFixedParams {
-        thread_id: work.chat.clone(),
-        done: "The script has the right path".into(),
-        answer: None,
-    };
     let early = work.client.call::<TripFixed>(fixed.clone()).await;
     let early = early.unwrap_err().message;
     assert!(early.contains("#12"), "nobody merges it yet: {early}");
@@ -1280,6 +1285,24 @@ async fn what_a_session_fixed_leaves_the_failures_once_it_is_merged() {
     }
     let done = work.fix().await.done;
     assert_eq!(done.as_deref(), Some("The script has the right path"));
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn what_a_session_fixed_leaves_the_failures_too_when_it_is_merged_by_hand() {
+    let mut work = Work::new().await;
+    let fixed = work.is_to_fix().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    work.client.call::<TripFixed>(fixed).await.unwrap();
+    work.asks(true).await.unwrap();
+    assert!(!work.finishes().await.safe);
+    assert_ne!(work.fix().await.state, TripFixState::Fixed);
+
+    let on_main = ["update-ref", "refs/heads/main", &work.head];
+    work.lab.git(&on_main);
+    assert!(work.finishes().await.safe);
+    assert_eq!(work.fix().await.state, TripFixState::Fixed);
     work.lab.stop().await;
 }
 

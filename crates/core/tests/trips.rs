@@ -625,7 +625,8 @@ async fn by_itself_feresa_takes_one_cause_at_a_time_and_each_only_once() {
             )
             .await;
             let list = chats.list().await;
-            let begun = list.iter().filter(|it| it.fix.is_some());
+            let fixes = list.iter().filter_map(|it| it.fix.as_ref());
+            let begun = fixes.filter(|fix| fix.session_id.is_some());
             assert_eq!(begun.count(), 1, "it waits for the owner: {list:?}");
         }
         done.push((session.clone(), agent));
