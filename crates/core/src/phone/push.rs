@@ -412,6 +412,7 @@ impl Push {
                 sessions: Vec::new(),
                 more: 0,
                 device: None,
+                asks: None,
             },
         };
         let mut aps = card_body("end", &nothing, key, now_ms);
@@ -516,20 +517,18 @@ impl Push {
 }
 
 fn card_body(event: &str, card: &Card, key: &[u8; 32], now_ms: i64) -> Value {
+    let line = |session: &CardLine| CardLine {
+        title: visible(&session.title),
+        project: session.project.as_deref().map(visible),
+        ..session.clone()
+    };
     let text = CardText {
         title: visible(&card.text.title),
         detail: visible(&card.text.detail),
-        sessions: card
-            .text
-            .sessions
-            .iter()
-            .map(|session| CardLine {
-                title: visible(&session.title),
-                line: visible(&session.line),
-            })
-            .collect(),
+        sessions: card.text.sessions.iter().map(line).collect(),
         more: card.text.more,
         device: card.text.device.clone(),
+        asks: card.text.asks.as_ref().map(line),
     };
     json!({
         "event": event,

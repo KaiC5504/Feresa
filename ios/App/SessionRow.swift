@@ -60,45 +60,68 @@ struct SessionRow: View {
             Icon(model.home.devices.first { $0.name == place }?.icon ?? .desktop, size: 20).foregroundStyle(Color.text3)
                 .accessibilityElement()
                 .accessibilityLabel("Moved to \(place)")
+        } else if namesProject, !session.project.isEmpty {
+            SessionFace(session: session, isOff: isOff, icon: session.icon.flatMap { model.icons.here.contains($0) ? $0 : nil })
         } else if isOff {
             StatusMark(kind: session.mark == .running ? .idle : session.mark.kind).grayscale(1).compositingGroup().opacity(0.6)
-        } else if session.mark == .running {
-            WorkRing(plan: session.plan)
         } else {
             StatusMark(kind: session.mark.kind)
         }
     }
 }
 
-/// How far a session is through its plan. Without a plan a short arc goes round.
-private struct WorkRing: View {
-    let plan: PlanProgress?
+/// The project's icon. While an agent works its edge fills with the steps, or a short part of it goes round without any;
+/// anything else that is to be seen is a small mark at its corner.
+private struct SessionFace: View {
+    let session: HomeSession
+    let isOff: Bool
+    let icon: String?
     @State private var turns = false
     @Environment(\.accessibilityReduceMotion) private var still
+    private static let size: CGFloat = 34
+    private static let line: CGFloat = 2.5
+    private static let around = size + 8
+
+    private var works: Bool { session.mark == .running && !isOff }
 
     var body: some View {
-        ZStack {
-            Circle().stroke(Color(hex: 0x3a3a3a), lineWidth: 3)
-            if let plan {
-                arc(Double(plan.done) / Double(max(plan.steps, 1)))
-                    .rotationEffect(.degrees(-90))
+        ProjectFace(project: session.project, icon: icon, size: Self.size)
+            .grayscale(isOff ? 1 : 0)
+            .opacity(isOff ? 0.55 : 1)
+            .overlay { if works { edge.frame(width: Self.around, height: Self.around) } }
+            .overlay(alignment: .bottomTrailing) {
+                if session.mark != .running, session.mark != .idle {
+                    StatusMark(kind: session.mark.kind, size: 13)
+                        .grayscale(isOff ? 1 : 0)
+                        .frame(width: 20, height: 20)
+                        .background(Color.sheet, in: .circle)
+                        .offset(x: 6, y: 6)
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel((isOff && session.mark == .running ? .idle : session.mark.kind).words)
+            .accessibilityValue(works ? session.plan.map { Steps($0).words } ?? "" : "")
+    }
+
+    private var edge: some View {
+        let radius = Self.size * 0.24 + 3, side = Self.around - Self.line
+        let shape = Edge(radius: radius)
+        return ZStack {
+            shape.stroke(Color(hex: 0x3a3a3a), lineWidth: Self.line)
+            if let plan = session.plan {
+                shape.trim(from: 0, to: Steps(plan).part)
+                    .stroke(Color.frost, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
                     .animation(still ? nil : .glide, value: plan.done)
             } else if !still {
-                arc(0.18)
-                    .rotationEffect(.degrees(turns ? 270 : -90))
+                let length = 4 * (side - 2 * radius) + 2 * .pi * radius
+                shape
+                    .stroke(Color.frost, style: StrokeStyle(
+                        lineWidth: Self.line, lineCap: .round, dash: [length * 0.18, length * 0.82], dashPhase: turns ? -length : 0))
                     .animation(.linear(duration: 5).repeatForever(autoreverses: false), value: turns)
                     .onAppear { turns = true }
             }
-            Star(centre: CGPoint(x: 8, y: 8), reach: 8).fill(Color.frost).frame(width: 14, height: 14)
         }
-        .frame(width: 29, height: 29)
-        .accessibilityElement()
-        .accessibilityLabel("Running")
-        .accessibilityValue(plan.map { "\($0.done) of \($0.steps) steps done" } ?? "")
-    }
-
-    private func arc(_ part: Double) -> some View {
-        Circle().trim(from: 0, to: min(part, 1)).stroke(Color.frost, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        .padding(Self.line / 2)
     }
 }
 

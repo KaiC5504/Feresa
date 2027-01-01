@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Ask, AskKind, Group, HomeSession};
+use crate::{Ask, AskKind, Group, HomeSession, PlanProgress};
 
 /// The `ActivityAttributes` type's name in the app.
 pub const ATTRIBUTES: &str = "FeresaCard";
@@ -12,8 +12,10 @@ pub const ATTRIBUTES: &str = "FeresaCard";
 const DETAIL_COLUMNS: usize = 38;
 const DETAIL_LINES: usize = 3;
 const TITLE_CHARS: usize = 60;
-const LINE_CHARS: usize = 60;
-const WORKING_SHOWN: usize = 2;
+/// What fits under a ring, and a little more for the wider iPhones.
+const RING_CHARS: usize = 24;
+/// Three rings, then up to four small icons in the place of a fourth. Apple takes 4 KB at most.
+const WORKING_SHOWN: usize = 7;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -45,19 +47,43 @@ pub enum CardKind {
 pub struct CardText {
     pub title: String,
     pub detail: String,
+    /// What works, while nothing waits.
     pub sessions: Vec<CardLine>,
     /// Working sessions left out of `sessions`.
     pub more: u32,
     /// The device it speaks for, when the phone has more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// The session that waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<CardLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CardLine {
     pub title: String,
+    /// Empty: an app that reads no `project` draws it beside the title.
     pub line: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The project's, as on `HomeSession`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanProgress>,
+}
+
+impl CardLine {
+    fn of(session: &HomeSession, chars: usize) -> CardLine {
+        CardLine {
+            title: cut(&session.title, chars, 1).0,
+            line: String::new(),
+            project: Some(cut(&session.project, RING_CHARS, 1).0),
+            icon: session.icon.clone(),
+            plan: session.plan,
+        }
+    }
 }
 
 /// The card's `content-state` as it travels: only the scrambled `sealed` says anything about
@@ -103,13 +129,15 @@ pub fn content(home: &[HomeSession], device: Option<&str>) -> Option<Card> {
         .iter()
         .filter(|session| session.group == Group::Working)
         .collect();
+    let asking = asks.first().and_then(|ask| {
+        let mut sessions = home.iter();
+        sessions.find(|session| session.session_id == ask.session_id)
+    });
+    let shown_working = if asks.is_empty() { WORKING_SHOWN } else { 0 };
     let sessions: Vec<CardLine> = working
         .iter()
-        .take(WORKING_SHOWN)
-        .map(|session| CardLine {
-            title: cut(&session.title, TITLE_CHARS, 1).0,
-            line: cut(session.line.as_deref().unwrap_or("Working"), LINE_CHARS, 1).0,
-        })
+        .take(shown_working)
+        .map(|session| CardLine::of(session, RING_CHARS))
         .collect();
     let counts = (asks.len() as u32, working.len() as u32);
     let more = counts.1 - sessions.len() as u32;
@@ -156,6 +184,7 @@ pub fn content(home: &[HomeSession], device: Option<&str>) -> Option<Card> {
             sessions,
             more,
             device: device.map(str::to_owned),
+            asks: asking.map(|session| CardLine::of(session, TITLE_CHARS)),
         },
     })
 }
@@ -433,8 +462,33 @@ mod tests {
             (card.item_id.as_str(), card.kind),
             ("older", CardKind::Permission)
         );
-        assert_eq!((card.waiting, card.working, card.text.more), (2, 3, 1));
-        assert_eq!(card.text.sessions.len(), 2);
+        assert_eq!((card.waiting, card.working), (2, 3));
+        assert!(card.text.sessions.is_empty(), "only what waits shows");
+        let asks = card.text.asks.unwrap();
+        assert_eq!(
+            (&*asks.title, asks.project.as_deref()),
+            ("Queue", Some("Feresa"))
+        );
+    }
+
+    #[test]
+    fn what_works_is_told_with_its_project_icon_and_steps() {
+        let plan = Some(PlanProgress { done: 1, steps: 4 });
+        let one = HomeSession {
+            icon: Some("0a1b".into()),
+            line: Some("Running python".into()),
+            plan,
+            ..session(Group::Working, vec![])
+        };
+        let card = content(&vec![one; WORKING_SHOWN + 2], None).unwrap();
+        assert_eq!(card.text.sessions.len(), WORKING_SHOWN);
+        assert_eq!((card.text.more, card.text.asks), (2, None));
+        let first = &card.text.sessions[0];
+        assert_eq!(
+            (&*first.title, first.project.as_deref()),
+            ("Queue", Some("Feresa"))
+        );
+        assert_eq!((first.icon.as_deref(), first.plan), (Some("0a1b"), plan));
     }
 
     #[test]

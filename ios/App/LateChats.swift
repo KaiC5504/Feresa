@@ -42,7 +42,7 @@ import SwiftUI
         let sessions = Way.allCases.flatMap { way in waits.map { (way, $0) } }.enumerated().map { at, chat in
             let id = "\(chat.0.rawValue)-\(chat.1)"
             return HomeSession(
-                sessionId: id, threadId: id, title: id, project: "Lighthouse", group: .quiet,
+                sessionId: id, threadId: id, title: id, project: "Lighthouse", icon: nil, group: .quiet,
                 mark: read.contains(id) ? .idle : .finished, line: nil, asks: [], atMs: now - Int64(at) * 60_000,
                 branch: nil, issues: [], pull: nil, plan: nil, movedTo: nil, epoch: nil)
         }

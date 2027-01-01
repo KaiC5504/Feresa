@@ -128,6 +128,10 @@ pub enum Request {
         picture_id: String,
         at: u64,
     },
+    /// The icon of a project on Home, a square; answers `Picture`, whole.
+    ProjectIcon {
+        icon: String,
+    },
     /// What taking the chat back to before one of the owner's messages would do; answers
     /// `RewindCheck`.
     RewindCheck {

@@ -307,6 +307,7 @@ fn session(
         thread_id: format!("demo-{id}-chat"),
         title: title.into(),
         project: project.into(),
+        icon: (project == "Lighthouse").then(|| "de30".into()),
         group,
         mark: match group {
             Group::NeedsYou => Mark::NeedsYou,

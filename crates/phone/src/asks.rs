@@ -138,6 +138,19 @@ impl Phone {
         Ok(options)
     }
 
+    /// The icon of a project on Home, from the device its session is on.
+    pub async fn project_icon(
+        &self,
+        device: Option<String>,
+        icon: String,
+    ) -> Result<Vec<u8>, PhoneError> {
+        let device = self.all.one(device.as_deref())?;
+        let Reply::Picture { data, .. } = device.call(Request::ProjectIcon { icon }).await? else {
+            return Err(broken());
+        };
+        BASE64.decode(data).map_err(|_| broken())
+    }
+
     /// A picture in a chat, kept on the phone once it has come.
     pub async fn picture(
         &self,
