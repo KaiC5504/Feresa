@@ -612,7 +612,8 @@ async fn a_message_the_old_device_may_have_goes_to_that_one_alone() {
         removed: Vec::new(),
     });
     until("the laptop has the other", || sent_to(&laptop) == ["after"]).await;
-    assert_eq!(waiting(&phone), [("maybe".to_owned(), pc_id)]);
+    let old = [("maybe".to_owned(), pc_id)];
+    until("only the PC's own waits", || waiting(&phone) == old).await;
 
     let pc = off.on().await;
     pc.said().on_send = OnAnswer::Confirm;
