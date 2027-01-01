@@ -45,12 +45,14 @@ final class LiveCheck: XCTestCase {
         try XCTUnwrap(stop, "no way to stop it").tap()
         waits("Stop did not press Ctrl and C") { acts.contains("keys <3>") }
         XCTAssert(app.textFields["Type a command"].waitForExistence(timeout: 5), "the command did not end")
-        app.buttons["git status --short"].firstMatch.tap()
+        let chip = app.buttons["git status --short"].firstMatch
+        // With large text the commands to pick from are wider than the screen.
+        drag(from: chip, by: CGVector(dx: -150, dy: 0)) { app.frame.contains(chip.frame) }
+        chip.tap()
         waits("the keyboard did not come up") { app.keyboards.count > 0 }
         app.typeText(" \"it's\" --x")
         // Its last line, above the commands to pick from.
         let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "http://localhost:5173/")).firstMatch
-        let chip = app.buttons["git status --short"].firstMatch
         waits("the newest command is not in view") { newest.exists && newest.frame.maxY <= chip.frame.minY + 1 && newest.isHittable }
         try keep("typing")
         app.buttons["Send"].firstMatch.tap()
@@ -95,13 +97,37 @@ final class LiveCheck: XCTestCase {
         let all = app.buttons["Show all 500 lines"]
         XCTAssert(all.waitForExistence(timeout: 20), "a long output is not folded")
         XCTAssert(!line(1).exists, "the first line shows in the card")
+        // The card stands at its end, which can leave its top behind the row of terminals, and the tap goes to that row.
+        let row = app.buttons["New terminal"].firstMatch
+        drag(from: app, by: CGVector(dx: 0, dy: 100)) { all.frame.minY >= row.frame.maxY }
         all.tap()
-        waits("it does not open at its end") { line(500).exists }
+        waits("it does not open at its end") { line(500).exists && app.frame.contains(line(500).frame) }
         try keep("output")
         XCTAssert(!line(1).exists, "lines out of sight are built")
-        for _ in 0..<40 where !line(1).exists { app.swipeDown(velocity: .fast) }
+        // How many lines a swipe passes depends on the size of the text and the screen.
+        var before = Int.max
+        while !line(1).exists, let now = firstLine, now < before {
+            before = now
+            app.swipeDown(velocity: .fast)
+        }
         XCTAssert(line(1).exists, "the first line cannot be reached")
         try keep("output-top")
+    }
+
+    /// The first line that is built of an output that is open.
+    @MainActor private var firstLine: Int? {
+        let lines = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+  Compiling [^\n]*"))
+        return lines.allElementsBoundByIndex.compactMap { Int($0.label.prefix { $0.isNumber }) }.min()
+    }
+
+    /// Slowly, so that it stays where the finger leaves it.
+    @MainActor
+    private func drag(from place: XCUIElement, by way: CGVector, until there: () -> Bool) {
+        let from = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.frame.midX + (way.dx < 0 ? 75 : 0), dy: place.frame.midY))
+        for _ in 0..<10 where !there() {
+            from.press(forDuration: 0.02, thenDragTo: from.withOffset(way), withVelocity: 260, thenHoldForDuration: 0.3)
+        }
     }
 
     @MainActor

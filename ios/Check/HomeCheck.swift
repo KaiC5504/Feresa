@@ -393,6 +393,16 @@ final class HomeCheck: XCTestCase {
         swipeBack(app)
     }
 
+    /// Each is measured in its own moment, so while the box still moves they do not belong together.
+    @MainActor
+    private func atRest(_ box: XCUIElement, _ button: XCUIElement) -> (box: CGRect, button: CGRect) {
+        let end = Date.now + 5
+        while true {
+            let before = box.frame, inside = button.frame
+            if box.frame == before || Date.now > end { return (before, inside) }
+        }
+    }
+
     @MainActor
     func testTheMessageBoxMakesRoomForWhatIsWritten() throws {
         let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
@@ -408,16 +418,15 @@ final class HomeCheck: XCTestCase {
         }
         try picture("empty")
         let narrow = field.frame
-        let row = app.descendants(matching: .any)["message box"].firstMatch.frame
+        let box = app.descendants(matching: .any)["message box"].firstMatch
         for name in ["Add photos or videos", "Stop"] {
-            let button = app.buttons[name].firstMatch.frame
+            let (row, button) = atRest(box, app.buttons[name].firstMatch)
             print("BOX \(name) \(button.midY - row.midY) points below the middle of \(row.height)")
             XCTAssertEqual(button.midY, row.midY, accuracy: 0.6, "\(name) is not in the middle of the box")
         }
         field.tap()
         try picture("open")
         XCTAssertGreaterThan(field.frame.width, narrow.width + 60, "the text did not get the whole width")
-        let box = app.descendants(matching: .any)["message box"].firstMatch
         let low = box.frame.height
         app.typeText("Also keep the order when two uploads fail at the same time, and show it in the list")
         try picture("written")
