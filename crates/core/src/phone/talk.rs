@@ -816,6 +816,9 @@ async fn live_news(looking: &mut Option<Looking>) -> Event {
     }
 }
 
+/// One inside the other, for a file a page gets.
+const MOST_FOLDERS: usize = 64;
+
 /// Whether what is kept of a request, or looked up by, is no longer than it can rightly be.
 fn is_brief(request: &Request) -> bool {
     match request {
@@ -936,7 +939,12 @@ fn is_brief(request: &Request) -> bool {
         Request::UsePage {
             thread_id, page_id, ..
         } => are_short([thread_id, page_id]),
-        Request::PageFilePart { file_id, name, .. } => are_short([file_id, name]),
+        Request::PageFilePart {
+            file_id,
+            folders,
+            name,
+            ..
+        } => folders.len() <= MOST_FOLDERS && are_short(folders.iter().chain([file_id, name])),
         Request::PictureSeen { page_id, .. } => are_short([page_id]),
         Request::WatchHome {}
         | Request::WatchFiles {}

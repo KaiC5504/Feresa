@@ -268,6 +268,10 @@ pub enum Request {
     /// `file_id`, a UUID, goes into the answer once all parts are there. Answers `Done`.
     PageFilePart {
         file_id: String,
+        /// For a file of a folder: the folders it lies in, from the one that is given on. All files
+        /// of that one have the same `file_id`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<String>,
         name: String,
         at: u64,
         /// Base64.
@@ -596,8 +600,7 @@ mod tests {
 
     #[test]
     fn a_page_can_ask_what_this_side_does_not_know() {
-        let tab =
-            json!({ "id": "a", "ask": { "id": "1", "what": { "kind": "colour", "now": 3 } } });
+        let tab = json!({ "id": "a", "ask": { "id": "1", "what": { "kind": "sound", "now": 3 } } });
         let tab: crate::PageTab = serde_json::from_value(tab).unwrap();
         assert_eq!(tab.ask.unwrap().what, crate::PageAskKind::Unknown);
     }
