@@ -503,6 +503,7 @@ export function App(props: {
         checkHere={
           hub.deviceOf(session.id) !== undefined && hub.movedTo(session.id) !== undefined ? () => hub.checkHere(session.id) : undefined
         }
+        branchHere={hub.branchHere(session.id)}
         check={() => {
           checkedOn = hub.deviceOf(session.id)?.id;
           return conn.request("session.delete_check", { session_id: session.id });

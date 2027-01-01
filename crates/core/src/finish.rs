@@ -19,7 +19,7 @@ use crate::moves::wire::hex;
 use crate::router::internal;
 use crate::store::landings::{self, Kept, Step};
 use crate::store::{sessions, threads, work_through};
-use crate::worktrees::{Losses, path_key};
+use crate::worktrees::{Losses, Sent, path_key};
 use crate::{Core, chats, git, github, landing, trips, works_in, worktrees};
 
 const UNSAID: &str = "This session was started to fix what commands keep failing on, and has not said that it is fixed. Call failure_fixed first. If it cannot be fixed, ask the owner to take it off the list.";
@@ -415,14 +415,14 @@ pub(crate) async fn own_place(
     let id = session.id.clone();
     let branch_kept = core.db(move |db| sessions::reuses_branch(db, &id)).await?;
     let is_open = |check: &WorktreeCheck| !branch_kept && !check.merged;
-    let mut found = worktrees::survey(session, false).await;
+    let mut found = worktrees::survey(session, &Sent::Nothing).await;
     if let Ok(Some(survey)) = &found
         && is_open(&survey.check)
         && !waits
     {
         // It may be merged on GitHub, which git here knows of only after this.
         latest::compare(Path::new(session.folder()), false).await;
-        found = worktrees::survey(session, false).await;
+        found = worktrees::survey(session, &Sent::Nothing).await;
     }
     let check = match found {
         Ok(survey) => survey.map(|survey| survey.check),

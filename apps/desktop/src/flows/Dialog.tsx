@@ -8,7 +8,7 @@ import { type DeleteOptions, messageOf } from "../state/app";
 import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
-import { count, type Losing, losingIn, lossesOf, lostIn, nameOf } from "./losses";
+import { count, type Losing, losingIn, lossesOf, lostIn, lostWithBranch, nameOf, ownBranchIn } from "./losses";
 import { Modal } from "./Modal";
 import { SizeText } from "./SizeText";
 import "./flows.css";
@@ -191,10 +191,10 @@ function createReread(wouldLose: () => boolean) {
   return reread;
 }
 
-/** Folders with unsaved work that goes with them, under a line that says so. */
-function LosingFolders(props: { label: string; folders: Losing[] }) {
+/** Folders, and a branch, with unsaved work that goes with them, under a line that says so. */
+function LosingFolders(props: { label: string; folders: Losing[]; branch?: { name: string; lost: string } }) {
   return (
-    <Show when={props.folders.length > 0}>
+    <Show when={props.folders.length > 0 || props.branch}>
       <p class="dialog-made-label">{props.label}</p>
       <ul class="dialog-made">
         <For each={props.folders}>
@@ -208,6 +208,14 @@ function LosingFolders(props: { label: string; folders: Losing[] }) {
             </li>
           )}
         </For>
+        <Show when={props.branch}>
+          {(branch) => (
+            <li>
+              <span class="dialog-made-name">Branch {branch().name}</span>
+              <span class="dialog-made-lost">{branch().lost}</span>
+            </li>
+          )}
+        </Show>
       </ul>
     </Show>
   );
@@ -295,6 +303,8 @@ export function DeleteSessionDialog(props: {
   device?: string;
   /** Checks what is left of it here from before it moved there, when something is. */
   checkHere?(): Promise<DeleteCheck | undefined>;
+  /** The branch Feresa made for it here, when it did. */
+  branchHere?: string;
   check(): Promise<DeleteCheck>;
   /** Of what the session made. */
   sizes(): Promise<MadeSize[]>;
@@ -321,8 +331,31 @@ export function DeleteSessionDialog(props: {
   const here = () => found()?.here;
   const losingHere = () => losingIn(here() ?? {});
   const stayingHere = () => (here()?.made ?? []).filter((one) => one.stays !== undefined);
-  const landingHere = () => landingLosses(here());
-  const losesHere = () => losingHere().length > 0 || landingHere().length > 0 || here()?.unreadable !== undefined;
+  /** This session's own branch on this device, which the tick covers too. */
+  const branchHere = () => ownBranchIn(here() ?? {});
+  const deletedHere = () => (deleteBranch() ? branchHere() : undefined);
+  const commitsHere = () => {
+    const lost = deletedHere() === undefined ? "" : lostWithBranch(here()!);
+    return lost === "" ? undefined : { name: deletedHere()!.branch, lost };
+  };
+  const unmergedHere = () => deletedHere()?.merged === false;
+  /** Lost here besides files and commits. */
+  const othersHere = () => [
+    ...landingLosses(here()),
+    unmergedHere() && commitsHere() === undefined && `Branch ${deletedHere()!.branch} on this device not merged`,
+  ].filter(Boolean);
+  const losesHere = () =>
+    losingHere().length > 0 || commitsHere() !== undefined || othersHere().length > 0 || here()?.unreadable !== undefined;
+  const branchStaysHere = () => {
+    const checked = here();
+    if (checked === undefined) return undefined;
+    if (props.branchHere !== undefined) {
+      if (checked.unreadable !== undefined) return `Branch ${props.branchHere} stays on this device: Git could not read its worktree.`;
+      if (checked.shared) return `Branch ${props.branchHere} and its worktree folder stay on this device: another session works there.`;
+    }
+    const kept = checked.worktree;
+    return kept?.branch_kept && kept.branch !== "" ? `Branch ${kept.branch} stays on this device: it was yours before this session.` : undefined;
+  };
   // Only a hint beside each folder, so failing to count them holds nothing up.
   const [sizes, { refetch: recount }] = createResource(() => props.sizes().catch(() => []));
   const checking = () => check.state !== "ready" && check.state !== "errored";
@@ -344,7 +377,14 @@ export function DeleteSessionDialog(props: {
   /** Empty when there is none left to delete. */
   const branch = () => (found() !== undefined ? worktree()?.branch : ownWorktree() && props.session.worktree!.branch) || "";
   // The tick stays set when the branch turns out to be the owner's.
-  const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
+  const canDeleteBranch = () => !unknown() && !worktree()?.branch_kept && branch() !== "";
+  const deletesBranch = () => deleteBranch() && canDeleteBranch();
+  const ticked = () => {
+    const local = branchHere()?.branch;
+    if (!canDeleteBranch()) return `${local} on this device`;
+    if (local === undefined) return branch();
+    return local === branch() ? `${local}, on this device too` : `${branch()}, and ${local} on this device`;
+  };
   const wouldLose = () => {
     if (props.unsaved.length > 0 || props.editor !== undefined || losesHere()) return true;
     if (landingLosses(found()).length > 0) return true;
@@ -378,7 +418,11 @@ export function DeleteSessionDialog(props: {
       deleteBranch: deletesBranch(),
       force: unreadable() !== undefined,
       agreed: wouldLose() ? found()?.id : undefined,
-      here: here() && { force: here()!.unreadable !== undefined || undefined, agreed: losesHere() ? here()!.id : undefined },
+      here: here() && {
+        deleteBranch: deletedHere() !== undefined,
+        force: here()!.unreadable !== undefined || undefined,
+        agreed: losesHere() ? here()!.id : undefined,
+      },
     });
     props.onClose();
   }
@@ -448,24 +492,25 @@ export function DeleteSessionDialog(props: {
           {(one) => <MadeRow name={one.kind === "chat" ? "This chat's files" : nameOf(one.path)} size={sizeOf(one.path)} made={one} />}
         </For>
       </ul>
-      <Losses of={landingHere()} />
-      <LosingFolders label="Lost on this device, saved nowhere else:" folders={losingHere()} />
+      <Losses of={othersHere()} />
+      <LosingFolders label="Lost on this device, saved nowhere else:" folders={losingHere()} branch={commitsHere()} />
       <StayingFolders label="Not removed on this device:" folders={stayingHere()} />
-      <Show when={!unknown() && branch() !== ""}>
-        <Show
-          when={!worktree()?.branch_kept}
-          fallback={<p>Branch {branch()} stays: it was yours before this session.</p>}
-        >
-          <label class="dialog-tick ui-row" for={tickId}>
-            <input
-              id={tickId}
-              type="checkbox"
-              checked={deleteBranch()}
-              onChange={(event) => setDeleteBranch(event.currentTarget.checked)}
-            />
-            Also delete branch {branch()}
-          </label>
-        </Show>
+      <Show when={!unknown() && worktree()?.branch_kept && branch() !== ""}>
+        <p>
+          Branch {branch()} stays{here() && props.device ? ` on ${props.device}` : ""}: it was yours before this session.
+        </p>
+      </Show>
+      <Show when={branchStaysHere()}>{(why) => <p>{why()}</p>}</Show>
+      <Show when={canDeleteBranch() || branchHere()}>
+        <label class="dialog-tick ui-row" for={tickId}>
+          <input
+            id={tickId}
+            type="checkbox"
+            checked={deleteBranch()}
+            onChange={(event) => setDeleteBranch(event.currentTarget.checked)}
+          />
+          Also delete branch {ticked()}
+        </label>
       </Show>
     </Dialog>
   );
