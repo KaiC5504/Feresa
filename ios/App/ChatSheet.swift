@@ -249,9 +249,10 @@ private struct SettingsSection: View {
                     title: "Model", value: about.models.first { $0.id == about.model }?.label ?? about.model, width: 361
                 ) { _ in ChatModelPicks(thread: thread, about: about) }
             }
-            if !about.efforts.isEmpty {
+            // It stays for a model that takes none, which can be picked in its panel.
+            if about.models.contains(where: { !$0.efforts.isEmpty }) {
                 PickRow(
-                    title: "Effort", value: about.efforts.first { $0.id == about.effort }?.label ?? about.effort, width: 361
+                    title: "Effort", value: about.effortWords, width: 361
                 ) { _ in ChatModelPicks(thread: thread, about: about) }
             }
             if !about.modes.isEmpty {
@@ -270,7 +271,10 @@ private struct SettingsSection: View {
 }
 
 private extension About {
-    var efforts: [Choice] { models.first { $0.id == model }?.efforts ?? [] }
+    var effortWords: String? {
+        guard let model = models.first(where: { $0.id == model }) else { return effort }
+        return model.efforts.isEmpty ? "Not with \(model.label)" : model.efforts.first { $0.id == effort }?.label ?? effort
+    }
 }
 
 private struct ChatModelPicks: View {

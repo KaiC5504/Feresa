@@ -322,7 +322,9 @@ struct ModelPicks: View {
     @State private var runs = true
     @Environment(\.accessibilityReduceMotion) private var still
 
-    private var shown: Pick { wanted ?? now }
+    /// A device keeps the effort of before with a model that takes none.
+    private var told: Pick { Pick(model: now.model, effort: takes(now.model).isEmpty ? nil : now.effort) }
+    private var shown: Pick { wanted ?? told }
     private var model: ModelChoice? { models.first { $0.id == shown.model } }
     private var effort: String? { model?.efforts.isEmpty == false ? dragged ?? shown.effort : nil }
 
@@ -331,8 +333,8 @@ struct ModelPicks: View {
             title: "Model", choices: models.map { Choice(id: $0.id, label: $0.label) }, picked: shown.model
         ) { id in
             guard id != shown.model else { return }
-            let takes = models.first { $0.id == id }?.efforts ?? []
-            put(Pick(model: id, effort: takes.contains { $0.id == shown.effort } ? shown.effort : nil))
+            let level = shown.effort ?? now.effort
+            put(Pick(model: id, effort: takes(id).contains { $0.id == level } ? level : nil))
         } foot: {
             // One without levels shows another's, so that nothing moves.
             if let levels = ([model?.efforts ?? []] + models.map(\.efforts)).first(where: { !$0.isEmpty }) {
@@ -345,7 +347,10 @@ struct ModelPicks: View {
         .modifier(EffortNight(isOn: isNight, sky: sky, spot: spot, runs: runs))
         .clipShape(.rect(cornerRadius: 26, style: .continuous))
         .sensoryFeedback(.selection, trigger: shown.model)
-        .onChange(of: now) { if now == wanted { wanted = nil } }
+        .onChange(of: told) {
+            // Without an effort the device picks one itself.
+            if told == wanted || wanted?.effort == nil && told.model == wanted?.model { wanted = nil }
+        }
         .onChange(of: still, initial: true) { sky.stands = still }
         .task(id: Going(spot: spot, still: still)) {
             runs = !still
@@ -369,6 +374,8 @@ struct ModelPicks: View {
 
     private var isNight: Bool { EffortNight.light(of: effort) > 0 }
 
+    private func takes(_ model: String?) -> [Choice] { models.first { $0.id == model }?.efforts ?? [] }
+
     private func put(_ new: Pick) {
         wanted = new
         pick(new)
@@ -388,7 +395,8 @@ private struct EffortSlider: View {
     let runs: Bool
     let pick: (String) -> Void
     @State private var bar = CGRect.zero
-    @State private var finger: CGFloat?
+    /// It lets go by itself when iOS takes the touch away.
+    @GestureState private var finger: CGFloat?
 
     private static let knob = NightSpot.knobSize
     private var at: Int? { levels.firstIndex { $0.id == dragged ?? picked } }
@@ -431,16 +439,15 @@ private struct EffortSlider: View {
             .onChange(of: now, initial: true) { _, now in spot = now }
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged {
-                        finger = $0.location.x
-                        dragged = levels[level(at: $0.location.x)].id
-                    }
+                    .updating($finger) { now, finger, _ in finger = now.location.x }
+                    .onChanged { dragged = levels[level(at: $0.location.x)].id }
                     .onEnded {
                         let id = levels[level(at: $0.location.x)].id
                         if id != picked { pick(id) }
-                        (dragged, finger) = (nil, nil)
+                        dragged = nil
                     }
             )
+            .onChange(of: finger == nil) { _, isGone in if isGone { dragged = nil } }
             .padding(.horizontal, 4)
     }
 

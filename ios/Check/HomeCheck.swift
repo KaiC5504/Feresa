@@ -691,6 +691,9 @@ final class HomeCheck: XCTestCase {
         try picture("none")
         XCTAssertEqual(effort.value as? String, "Not with Tiny")
         XCTAssertEqual(effort.frame, place, "the effort moved")
+        app.buttons["Large"].firstMatch.tap()
+        XCTAssertEqual(effort.value as? String, "High", "the effort was lost on the way back")
+        tiny.tap()
         closes("the models on the new session page")
         XCTAssertEqual(chip.value as? String, "Tiny")
 
