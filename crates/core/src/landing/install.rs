@@ -373,12 +373,15 @@ async fn newest(core: &Core, project: &Project) -> anyhow::Result<String> {
     let repo = Path::new(&project.path);
     let main = match core.pull_lookups.default_of(&project.id) {
         Some(main) => main,
+        // Not known yet since the core started.
         None => {
-            let head = worktrees::origin_head(repo).await?;
-            let main = head
-                .as_deref()
-                .and_then(|head| head.strip_prefix("origin/"));
-            main.context("the main branch is not known")?.to_owned()
+            let ask = ["ls-remote", "--symref", "origin", "HEAD"];
+            let said = git::output_within(repo, &ask, FETCH_TIMEOUT).await?;
+            let said = String::from_utf8_lossy(&said.stdout).into_owned();
+            let head = said.lines().next().and_then(|line| line.split('\t').next());
+            let main = head.and_then(|head| head.strip_prefix("ref: refs/heads/"));
+            main.context("GitHub did not say which branch is the main one")?
+                .to_owned()
         }
     };
     let here = format!("refs/remotes/origin/{main}");

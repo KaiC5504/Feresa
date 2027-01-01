@@ -504,6 +504,8 @@ fn a_command_after_a_merge_can_be_decided_while_it_is_open_and_here() {
         command: "pwsh new.ps1\u{202e}".into(),
         why: "It has a new name.".into(),
         before: Some("pwsh old.ps1".into()),
+        app_paths: None,
+        app_paths_before: None,
         state: AfterMergeState::Open,
     };
     let shown = |it: &AfterMerge, runs| {
@@ -558,6 +560,25 @@ fn a_command_after_a_merge_can_be_decided_while_it_is_open_and_here() {
         assert_eq!((card.state, card.note.as_str()), (now, note));
         assert_eq!(card.proposal.unwrap().id, None);
     }
+
+    let install = AfterMerge {
+        app_paths: Some(vec!["ios".into(), "crates/phone".into()]),
+        app_paths_before: Some(Vec::new()),
+        ..it
+    };
+    let card = shown(&install, SessionPlace::Here);
+    assert_eq!(
+        card.title,
+        "Install the iPhone app after a merge in Lighthouse?"
+    );
+    assert_eq!(
+        card.lines,
+        ["Installed only when ios or crates/phone changes"]
+    );
+    assert_eq!(
+        card.proposal.unwrap().now.unwrap().label,
+        "Runs now, after every merge, until you approve"
+    );
 }
 
 #[test]

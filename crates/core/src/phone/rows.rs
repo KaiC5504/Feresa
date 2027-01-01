@@ -357,28 +357,52 @@ fn posted(link: &GithubLink, pc: &str) -> String {
 /// `here` while its session is on this device, which alone can take the owner's word for it.
 fn after_merge(it: &AfterMerge, pc: &str, here: bool) -> PcCard {
     let open = it.state == AfterMergeState::Open;
+    let paths = it.app_paths.as_deref();
+    let (label, title, approved, newer) = match paths {
+        None => (
+            "After a merge",
+            format!("Run this after a merge in {}?", it.project),
+            "Runs after every merge",
+            "A newer card has the latest command",
+        ),
+        Some(_) => (
+            "iPhone app",
+            format!("Install the iPhone app after a merge in {}?", it.project),
+            "Installs the iPhone app after a merge",
+            "A newer card has the latest way to install the app",
+        ),
+    };
+    let when = |paths: &[String]| match paths {
+        [] => "after every merge".to_owned(),
+        paths => format!("only when {} changes", visible(&paths.join(" or "))),
+    };
     let (state, note) = match it.state {
         AfterMergeState::Open => (PcCardState::Open, format!("Approve or decline it on {pc}")),
-        AfterMergeState::Approved => (PcCardState::Done, "Runs after every merge".into()),
+        AfterMergeState::Approved => (PcCardState::Done, approved.into()),
         AfterMergeState::Declined => (PcCardState::Closed, "Declined".into()),
-        AfterMergeState::Replaced => (
-            PcCardState::Closed,
-            "A newer card has the latest command".into(),
-        ),
+        AfterMergeState::Replaced => (PcCardState::Closed, newer.into()),
     };
     let command = visible(&it.command);
     let now = it.before.as_ref().map(|before| CardCommand {
-        label: "Runs now, until you approve".into(),
+        label: match it.app_paths_before.as_deref() {
+            Some(before) if paths.is_some() => {
+                format!("Runs now, {}, until you approve", when(before))
+            }
+            _ => "Runs now, until you approve".into(),
+        },
         command: visible(before),
     });
-    let label = now.as_ref().map(|_| "Runs instead once you approve".into());
+    let instead = now.as_ref().map(|_| "Runs instead once you approve".into());
     PcCard {
         kind: PcCardKind::Other,
-        label: "After a merge".into(),
-        title: format!("Run this after a merge in {}?", it.project),
+        label: label.into(),
+        title,
         // For an app that does not know proposals.
         text: command.clone(),
-        lines: Vec::new(),
+        lines: paths
+            .map(|paths| format!("Installed {}", when(paths)))
+            .into_iter()
+            .collect(),
         note,
         state,
         proposal: Some(Proposal {
@@ -386,7 +410,7 @@ fn after_merge(it: &AfterMerge, pc: &str, here: bool) -> PcCard {
             why: visible(&it.why),
             now,
             new: CardCommand {
-                label: label.unwrap_or_default(),
+                label: instead.unwrap_or_default(),
                 command,
             },
         }),

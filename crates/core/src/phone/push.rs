@@ -916,6 +916,18 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_waits_is_named_only_where_apple_cannot_read_it() {
+        let push = Push::app_waits("Queue", "unlock the iPhone", true, &sender(), &KEY);
+        let push = body(&push);
+        assert!(!push.to_string().contains("Queue"));
+        assert_eq!(push["aps"]["sound"], "default");
+        let text = opened(KEY, push["sealed"].as_str().unwrap()).unwrap();
+        let note: Note = serde_json::from_str(&text).unwrap();
+        assert_eq!(note.title, "The app of Queue waits to be installed");
+        assert_eq!(note.body, "Unlock the iPhone");
+    }
+
+    #[test]
     fn only_a_wanted_sound_is_sent() {
         let ask = permission("item-1", 1, "cargo test");
         let card = card_for(ask.clone());

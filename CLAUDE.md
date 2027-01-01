@@ -47,4 +47,6 @@ CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into
 
 ## Build every finished change for the owner
 
+The iPhone app is installed by Feresa too, after a merge that changed it, once the project's Start settings have its command (`python scripts/mac.py phone`): `merge_when_passed` says so in its answer. Install it yourself only when that answer does not.
+
 After each merge into `main` Feresa runs this project's command, which fast-forwards the main checkout (`D:\Repos\Apps\Feresa`) to `origin/main` and runs `tools\update.ps1 -AfterCI` there. Do not run either yourself; call `merge_when_passed` after a push straight to `main` too, which starts it. It builds while CI runs and stages only once CI has passed on that commit. It only stages the release in `%LOCALAPPDATA%\Feresa\update` and must not touch the owner's current work: never press Update for them, quit Feresa or stop its programs. Say in the report that it will be staged and whether it will go in by itself or wait for that click (`docs/progress.md`, "Updating": an update that stops nothing goes in by itself, one with a new core too; one that restarts the core waits for the owner's click on Update).

@@ -15,7 +15,8 @@
     mac.py sim --video        a video from Photos is picked for a message, and one loses where it was filmed
     mac.py sim --pc-files CODE FOLDER
                               the debug app against a PC: a picture comes from it and goes back into its folder
-    mac.py phone              the development app, installed on the iPhone
+    mac.py phone              the development app, installed on the iPhone. Ends with 75 when the iPhone or the Mac is
+                              not there; the next run then installs what this one built
     mac.py build              the same without installing it
     mac.py stop               shut the simulator down
 
@@ -34,6 +35,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
 HOME = ".mac-dev/feresa"
@@ -44,8 +46,13 @@ SIMULATOR = ("Feresa iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-P
 SMALL = ("Feresa small iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation")
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
+NOT_BUILT = 10
 # What `lockf` ends with when another has the lock.
 LOCKED = 75
+# What tells Feresa that the iPhone or the Mac is not there now, and that it may try again later.
+NOT_NOW = 75
+# What `ssh` ends with when it has no connection, or loses it.
+NO_SSH = 255
 SCREENS = ["home", "calm", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
            "held", "heldhome", "heldwaits", "question", "plan", "unsent", "cards", "proposals", "turns", "thinking", "compacting", "rewound", "rewind", "videos",
@@ -109,6 +116,7 @@ for name in app live notify share; do entitlements "$HERE/profiles/$name.mobilep
 [ "$(/usr/libexec/PlistBuddy -c "Print :aps-environment" "$tmp/app.plist" 2>/dev/null || true)" = development ] \
   || { echo "the app's profile has no push: tick Push Notifications and make the profile again"; exit 1; }
 build=$(date +%y%m%d%H%M)
+rm -f "$HERE/signed"
 xbuild Release generic/platform=iOS CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= CURRENT_PROJECT_VERSION="$build"
 app="$HERE/DerivedData/Build/Products/Release-iphoneos/Feresa.app"
 : > "$LOGS/sign.log"
@@ -119,16 +127,34 @@ seal notify "$app/PlugIns/FeresaNotify.appex"
 seal share "$app/PlugIns/FeresaShare.appex"
 seal app "$app"
 codesign --verify --deep --strict "$app" >> "$LOGS/sign.log" 2>&1 || { tail -5 "$LOGS/sign.log"; exit 1; }
+echo "$tree $build" > "$HERE/signed"
 echo "signed build $build"
 """
 
 INSTALL = r"""
 if ! xcrun devicectl device install app --device "$PHONE_UDID" "$app" > "$LOGS/install.log" 2>&1; then
   tail -5 "$LOGS/install.log" | sed "s/$PHONE_UDID/<iPhone>/g"
-  echo "install failed: is the iPhone unlocked and on the Mac's Wi-Fi?"
-  exit 1
+  # An app iOS turns down is as wrong the next time; anything else is an iPhone that did not answer.
+  if grep -qiE "ApplicationVerificationFailed|MIInstallerErrorDomain|provisioning profile|code signature" "$LOGS/install.log"; then
+    rm -f "$HERE/signed"
+    echo "the iPhone did not take build $build"
+    exit 1
+  fi
+  echo "unlock the iPhone and keep it on the Mac's Wi-Fi"
+  exit __NOT_NOW__
 fi
 echo "installed build $build"
+"""
+
+# What an earlier run built from the same files and could not install.
+SIGNED = r"""
+set -euo pipefail
+HERE=~/.mac-dev/feresa
+LOGS=$HERE/logs
+app="$HERE/DerivedData/Build/Products/Release-iphoneos/Feresa.app"
+read -r was build < "$HERE/signed" 2>/dev/null || exit __NOT_BUILT__
+[ "$was" = "$tree" ] && codesign --verify --deep --strict "$app" 2>/dev/null || exit __NOT_BUILT__
+echo "build $build is ready"
 """
 
 SIM = r"""
@@ -282,14 +308,16 @@ def turn() -> Iterator[None]:
         finally:
             held.stdin.close()
             code = held.wait()
+        if code == NO_SSH:
+            unreachable()
         if code != LOCKED:
             sys.exit(code or 1)
         print("another run has the Mac" + (", waiting for it" if wait == 0 else " for two hours now"), flush=True)
     sys.exit(LOCKED)
 
 
-def push() -> None:
-    """Sends the working tree as one commit with no history."""
+def push() -> str:
+    """Sends the working tree as one commit with no history, and answers the tree's name."""
     with tempfile.TemporaryDirectory() as tmp:
         index = Path(tmp) / "index"
         shutil.copyfile(ROOT / git("rev-parse", "--git-path", "index"), index)
@@ -298,6 +326,7 @@ def push() -> None:
         tree = git("write-tree", env=env)
     commit = git("commit-tree", tree, "-m", "working tree")
     subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT, check=True)
+    return tree
 
 
 def on_mac(kind: str, script: str, simulator: tuple[str, str] = SIMULATOR) -> int:
@@ -308,8 +337,16 @@ def on_mac(kind: str, script: str, simulator: tuple[str, str] = SIMULATOR) -> in
     return subprocess.run(ssh, input=script.encode()).returncode
 
 
+def unreachable() -> NoReturn:
+    print("the Mac cannot be reached: is it on and awake?")
+    sys.exit(NOT_NOW)
+
+
 def must_on_mac(kind: str, script: str) -> None:
-    if code := on_mac(kind, script):
+    code = on_mac(kind, script)
+    if code == NO_SSH:
+        unreachable()
+    if code:
         sys.exit(code)
 
 
@@ -344,9 +381,19 @@ def run(args: argparse.Namespace) -> None:
         must_on_mac("plain", STOP)
         return
     if args.command in ("phone", "build"):
-        push()
-        install = INSTALL if args.command == "phone" else ""
-        must_on_mac("build", "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE + install)
+        # Refused on a low battery.
+        if on_mac("build", "true"):
+            print("the Mac builds nothing now: is it awake and plugged in?")
+            sys.exit(NOT_NOW)
+        tree = f"tree={push()}\n"
+        install = INSTALL.replace("__NOT_NOW__", str(NOT_NOW)) if args.command == "phone" else ""
+        if install:
+            code = on_mac("build", tree + SIGNED.replace("__NOT_BUILT__", str(NOT_BUILT)) + install)
+            if code == NO_SSH:
+                unreachable()
+            if code != NOT_BUILT:
+                sys.exit(code)
+        must_on_mac("build", tree + "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE + install)
         return
     # Asked before anything is sent, since a Mac may have the simulator switched off.
     must_on_mac("sim", "true")
