@@ -10,7 +10,7 @@ Open work lives in GitHub issues, not in the docs. Sample pages (`docs/ui/`), sp
 
 - Debug builds of the core run the fake `claude` (`target\debug\feresa-fake-claude.exe`), never Claude Code. Build it with `cargo build -p feresa-agents --bin feresa-fake-claude`. It answers `ok` to any message, and `count to N slowly` streams a turn with a question, a command and a background agent.
 - **Important:** use the real Claude Code (`FERESA_CLAUDE_EXE=real`, or the ignored tests in `crates/agents/tests/claude_real.rs`) only for your own check, and only when it is truly needed: when the check is about how Claude Code itself behaves and the fake cannot answer it. Otherwise use the fake. Say in your report that you made a real run and why. Every real run costs the owner's tokens and leaves a session in their Claude Code history.
-- The window's own tests (`npm test`, `npm run measure`) use the fake connection in `apps/desktop/src/client/fake.ts`; they need no core.
+- Run every `npm` command in `apps/desktop`: it has the only `package.json`, and the root is just the Cargo workspace. The window's own tests (`npm test`, `npm run measure`) use the fake connection in `apps/desktop/src/client/fake.ts`; they need no core.
 
 ## Never touch the owner's running Feresa
 
