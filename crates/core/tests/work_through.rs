@@ -192,6 +192,7 @@ impl Run {
         lab.git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
         let mut client = lab.client().await;
         let project = client.project(&lab.repo()).await;
+        lab.github();
         Run {
             lab,
             client,
@@ -304,6 +305,7 @@ impl Run {
         let params = SessionFinishParams {
             thread_id,
             scratch_repositories: None,
+            card: None,
         };
         self.client.call::<SessionFinish>(params).await
     }
@@ -578,10 +580,15 @@ fn landing_is(state: &str, head: &str, conclusion: Option<&str>) {
 
 /// The run's session for issue 3 hands over its pull request and ends its turn.
 async fn hands_over(run: &mut Run) -> (Agent, String) {
-    github_has(&[mine(3, &[])]);
+    hands_over_of(run, &[3]).await
+}
+
+async fn hands_over_of(run: &mut Run, issues: &[u32]) -> (Agent, String) {
+    let all: Vec<Value> = issues.iter().map(|number| mine(*number, &[])).collect();
+    github_has(&all);
     gh().reply("actions/runs", r#"{"workflow_runs": []}"#);
     gh().reply("pr merge 12", "");
-    run.start(&[3], 1).await.unwrap();
+    run.start(issues, 1).await.unwrap();
     let (agent, _) = run.works().await;
     let session = run.session(3).await;
     let head = lab::git(Path::new(&session.workdir), &["rev-parse", "HEAD"]);
@@ -596,6 +603,45 @@ async fn hands_over(run: &mut Run) -> (Agent, String) {
     run.client.call::<LandingAsk>(params).await.unwrap();
     ends(&agent).await;
     (agent, head)
+}
+
+/// Its place is free once it is merged, but it is done only after what the project runs then.
+#[tokio::test]
+async fn a_merged_session_is_done_after_the_command_and_holds_up_no_other() {
+    let mut run = Run::new().await;
+    let params = SetStartSettingsParams {
+        project_id: run.project.id.clone(),
+        skill: None,
+        files: Vec::new(),
+        after_merge: Some("until [ -f go ]; do sleep 0.1; done".into()),
+    };
+    let set = run.client.call::<ProjectSetStartSettings>(params).await;
+    set.unwrap();
+    let (mut agent, head) = hands_over_of(&mut run, &[3, 5]).await;
+    let card = FinishCard {
+        summary: "Made it work.".into(),
+        completed: Vec::new(),
+        how_to_test: Vec::new(),
+    };
+    let params = SessionFinishParams {
+        thread_id: run.chat(3).await,
+        scratch_repositories: None,
+        card: Some(card),
+    };
+    let report = run.client.call::<SessionFinish>(params).await.unwrap();
+    assert!(report.later, "{report:?}");
+    landing_is("OPEN", &head, Some("SUCCESS"));
+    pull_is("MERGED");
+    let (_second, text) = run.works().await;
+    assert!(text.starts_with("Work on issue #5:"), "{text}");
+    let now = run.until(&[Working, Working]).await;
+    assert_eq!(now.issues[0].merged_in, Some(12));
+    assert!(!run.session(3).await.safe_to_remove);
+    std::fs::write(run.lab.repo().join("go"), "").unwrap();
+    run.until(&[Done, Working]).await;
+    assert!(run.session(3).await.safe_to_remove);
+    assert!(!was_sent_something(&mut agent));
+    run.lab.stop().await;
 }
 
 #[tokio::test]

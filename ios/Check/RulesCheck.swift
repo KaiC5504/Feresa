@@ -163,4 +163,67 @@ final class RulesCheck: XCTestCase {
         await fulfillment(of: [done], timeout: 5)
         XCTAssertEqual(sent, ["abc", "|", "dz"])
     }
+
+    func testAPagesMomentsAreReadAndWritten() {
+        for (kind, texts) in [
+            (.date, ["1970-01-01", "2027-01-01", "2024-02-29", "2000-02-29", "1969-12-31", "0001-01-01", "1582-10-10"]),
+            (.time, ["00:00", "13:45", "13:45:30", "23:59:59.500"]),
+            (.dateTime, ["2027-01-01T13:45", "1969-12-31T23:59:30"]),
+            (.month, ["1970-01", "2027-01", "1969-12"]),
+            (.week, ["1970-W01", "2020-W53", "2026-W53", "2027-W01", "1969-W52"]),
+        ] as [(Moment.Kind, [String])] {
+            let field = Moment(kind)
+            for text in texts { XCTAssertEqual(field.read(text).map(field.write), text) }
+        }
+        XCTAssertEqual(["2023-02-29", "1900-02-29", "2027-13-01", "2027-1", "tomorrow", "", "+2027-01-01"].map(Moment(.date).read), Array(repeating: nil, count: 7))
+        XCTAssertEqual(["24:00", "9", "13:60", "13:45.5", "１３:45"].map(Moment(.time).read), Array(repeating: nil, count: 5))
+        XCTAssertEqual(["2027-W53", "2027-W00", "2027-05"].map(Moment(.week).read), Array(repeating: nil, count: 3))
+        XCTAssertEqual(Moment(.dateTime).read("2027-01-01 13:45"), Moment(.dateTime).read("2027-01-01T13:45"))
+    }
+
+    func testAPagesMomentStartsAtItsValueOrNow() throws {
+        // Half past midnight on 2027-01-01 in Kuala Lumpur, and still the day before at GMT.
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-31T16:30:40Z"))
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Kuala_Lumpur"))
+        func start(_ field: Moment, _ value: String = "") -> String { field.write(field.start(value, now: now, zone: zone)) }
+        XCTAssertEqual(start(Moment(.date)), "2027-01-01")
+        XCTAssertEqual(start(Moment(.week)), "2026-W53")
+        XCTAssertEqual(start(Moment(.month)), "2027-01")
+        XCTAssertEqual(start(Moment(.time)), "00:30")
+        XCTAssertEqual(start(Moment(.dateTime)), "2027-01-01T00:30")
+        XCTAssertEqual(start(Moment(.date), "2024-02-29"), "2024-02-29")
+        XCTAssertEqual(start(Moment(.date), "soon"), "2027-01-01")
+        XCTAssertEqual(start(Moment(.date, min: "2027-03-01"), ""), "2027-03-01")
+        XCTAssertEqual(start(Moment(.date, max: "2026-06-30"), "2027-05-05"), "2026-06-30")
+        XCTAssertEqual(start(Moment(.time, step: 900)), "00:30")
+        XCTAssertEqual(start(Moment(.time, step: 900), "10:08"), "10:15")
+    }
+
+    func testAPagesMomentKeepsToItsSteps() throws {
+        func fit(_ field: Moment, _ text: String) throws -> String { field.write(field.fit(try XCTUnwrap(field.read(text)))) }
+        let weekly = Moment(.date, min: "2027-01-04", max: "2027-01-28", step: 7, from: "2027-01-04")
+        XCTAssertEqual(try (1...31).filter { weekly.allows(try XCTUnwrap(weekly.read(String(format: "2027-01-%02d", $0)))) }, [4, 11, 18, 25])
+        XCTAssertEqual(try fit(weekly, "2027-01-13"), "2027-01-11")
+        XCTAssertEqual(try fit(weekly, "2027-02-20"), "2027-01-25", "the next step is after the end")
+        XCTAssertEqual(try fit(weekly, "2020-01-01"), "2027-01-04")
+        // Steps that start before 1970 too.
+        XCTAssertEqual(try fit(Moment(.date, step: 7, from: "2027-01-04"), "1969-12-30"), "1969-12-29")
+
+        let night = Moment(.time, min: "22:00", max: "06:00", step: 900, from: "22:00")
+        for (text, wanted) in [("23:50", "23:45"), ("03:00", "03:00"), ("07:00", "06:00"), ("20:00", "22:00"), ("23:59", "23:45")] {
+            XCTAssertEqual(try fit(night, text), wanted)
+        }
+        XCTAssertNil(night.limits)
+        XCTAssertEqual(try fit(Moment(.date, min: "2027-02-01", max: "2027-01-01"), "2027-01-15"), "2027-02-01")
+
+        XCTAssertEqual(Moment(.time, step: 900).minutes, 15)
+        XCTAssertEqual(Moment(.time, step: 900, from: "10:05").minutes, 5, "the steps do not begin at the hour")
+        XCTAssertEqual(Moment(.time, step: 60).minutes, 1)
+        XCTAssertEqual(Moment(.time, step: 3_600).minutes, 30)
+        XCTAssertEqual(Moment(.time, step: 60).seconds(at: 0), [])
+        XCTAssertEqual(Moment(.time, step: 15).seconds(at: 0), [0, 15, 30, 45])
+        XCTAssertEqual(Moment(.time, step: 0.5).seconds(at: 0).count, 60)
+        XCTAssertEqual(Moment(.time).seconds(at: 0), [])
+        XCTAssertEqual(Moment(.time).seconds(at: 30_000).count, 60)
+    }
 }

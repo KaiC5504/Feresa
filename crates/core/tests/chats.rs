@@ -132,6 +132,7 @@ impl Chat {
         let params = SessionFinishParams {
             thread_id: self.thread.clone(),
             scratch_repositories: None,
+            card: None,
         };
         self.client.call::<SessionFinish>(params).await.unwrap()
     }

@@ -42,14 +42,16 @@ pub struct Within {
 pub struct Fix {
     /// `None` once it is deleted, and when Feresa installed what was missing.
     pub session: Option<SessionId>,
+    /// What its Claude says it did. It can still have to be merged.
     pub done: Option<String>,
+    pub is_fixed: bool,
     /// It was fixed, and has failed again often enough to be listed.
     pub came_back: bool,
 }
 
 impl Fix {
     pub fn is_under_way(&self) -> bool {
-        self.done.is_none()
+        !self.is_fixed
     }
 }
 
@@ -135,7 +137,8 @@ pub fn add(
 }
 
 const LISTED: &str = "SELECT t.id, t.kind, t.name, p.name, p.path, t.times, t.chats, t.since_ms,
-         p.id, t.tried, t.answer, s.id, f.done, t.is_open, f.trip_id IS NOT NULL
+         p.id, t.tried, t.answer, s.id, f.done, t.is_open, f.trip_id IS NOT NULL,
+         f.fixed_ms IS NOT NULL
      FROM (SELECT *, times > 0 AND last_ms >= ?2 AND (chats >= ?1 OR was_listed) AS is_open
            FROM (SELECT *, (SELECT count(*) FROM trip_chats WHERE trip_id = trips.id) AS chats
                  FROM trips)) t
@@ -154,8 +157,9 @@ fn read(row: &Row) -> rusqlite::Result<Kept> {
     let done: Option<String> = row.get(12)?;
     let has_fix: bool = row.get(14)?;
     // One whose session was deleted before it was done is as if it never was.
-    let has_fix = has_fix && (session.is_some() || done.is_some());
-    let came_back = done.is_some() && row.get(13)?;
+    let is_fixed: bool = row.get(15)?;
+    let has_fix = has_fix && (session.is_some() || is_fixed);
+    let came_back = is_fixed && row.get(13)?;
     Ok(Kept {
         id: TripId(row.get::<_, i64>(0)?.to_string()),
         kind: from_sql_name(1, &row.get::<_, String>(1)?)?,
@@ -176,6 +180,7 @@ fn read(row: &Row) -> rusqlite::Result<Kept> {
         fix: has_fix.then(|| Fix {
             session: session.map(SessionId),
             done,
+            is_fixed,
             came_back,
         }),
     })
@@ -233,6 +238,38 @@ pub fn begin_fix(db: &Connection, id: &TripId, session: &SessionId) -> anyhow::R
     exec(db, sql, [&id.0, &session.0])
 }
 
+/// What its Claude says came of it, until that stands.
+pub fn set_done(
+    db: &Connection,
+    id: &TripId,
+    done: &str,
+    answer: Option<&str>,
+) -> anyhow::Result<()> {
+    let sql = "UPDATE trip_fixes SET done = ?2, answer = ?3 WHERE trip_id = ?1";
+    exec(db, sql, params![id.0, done, answer])
+}
+
+/// Feresa installed what was missing, by itself.
+pub fn installed(db: &Connection, id: &TripId, done: &str, now_ms: i64) -> anyhow::Result<()> {
+    let sql = "INSERT OR REPLACE INTO trip_fixes (trip_id, session_id, done) VALUES (?1, '', ?2)";
+    exec(db, sql, [&id.0, done])?;
+    fixed(db, id, now_ms)
+}
+
+/// Whether the session is to fix something and its Claude has not said that it did.
+pub fn is_unsaid(db: &Connection, session: &SessionId) -> anyhow::Result<bool> {
+    let sql = "SELECT 1 FROM trip_fixes WHERE session_id = ?1 AND done IS NULL";
+    Ok(row(db, sql, [&session.0], |_| Ok(()))?.is_some())
+}
+
+/// What the session says it fixed, and that waited for its merge.
+pub fn unmerged(db: &Connection, session: &SessionId) -> anyhow::Result<Option<TripId>> {
+    let sql = "SELECT trip_id FROM trip_fixes
+         WHERE session_id = ?1 AND done IS NOT NULL AND fixed_ms IS NULL";
+    let id = row(db, sql, [&session.0], |row| row.get::<_, i64>(0))?;
+    Ok(id.map(|id| TripId(id.to_string())))
+}
+
 /// The cause the session was started for.
 pub fn fixed_by(db: &Connection, session: &SessionId) -> anyhow::Result<Option<TripId>> {
     let sql = "SELECT trip_id FROM trip_fixes WHERE session_id = ?1";
@@ -242,21 +279,14 @@ pub fn fixed_by(db: &Connection, session: &SessionId) -> anyhow::Result<Option<T
 
 /// Takes it off the list and counts anew. With an answer, the first chat that fails although it
 /// was told brings it back; without one it takes as many chats as at first.
-pub fn fixed(
-    db: &Connection,
-    id: &TripId,
-    done: &str,
-    answer: Option<&str>,
-    now_ms: i64,
-) -> anyhow::Result<()> {
-    let sql = "UPDATE trips SET times = 0, was_listed = ?2, answer = ?3 WHERE id = ?1";
-    exec(db, sql, params![id.0, answer.is_some(), answer])?;
+pub fn fixed(db: &Connection, id: &TripId, now_ms: i64) -> anyhow::Result<()> {
+    let sql = "UPDATE trips SET times = 0, was_listed = f.answer IS NOT NULL, answer = f.answer
+         FROM trip_fixes f WHERE trips.id = ?1 AND f.trip_id = trips.id";
+    exec(db, sql, [&id.0])?;
     exec(db, "DELETE FROM trip_chats WHERE trip_id = ?1", [&id.0])?;
     exec(db, "DELETE FROM trip_told WHERE trip_id = ?1", [&id.0])?;
-    let sql = "INSERT INTO trip_fixes (trip_id, session_id, fixed_ms, done) VALUES (?1, '', ?2, ?3)
-         ON CONFLICT (trip_id) DO UPDATE SET
-             fixed_ms = excluded.fixed_ms, done = excluded.done, shown = 1";
-    exec(db, sql, params![id.0, now_ms, done])
+    let sql = "UPDATE trip_fixes SET fixed_ms = ?2, shown = 1 WHERE trip_id = ?1";
+    exec(db, sql, params![id.0, now_ms])
 }
 
 /// Claude Code's ids of the newest chats that failed on it, without those that a stranger's words

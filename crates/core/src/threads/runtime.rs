@@ -57,7 +57,7 @@ use crate::router::{
 };
 use crate::store::outside::Pull;
 use crate::store::threads::{self, ThreadChange};
-use crate::store::{new_id, now_ms, sessions};
+use crate::store::{landings, new_id, now_ms, sessions};
 use crate::titles;
 use crate::works_in::{self, Step};
 use crate::{Core, areas, guard, made, moves, outside, runs, trips};
@@ -932,9 +932,11 @@ impl ThreadTask {
                     let _ = done.send(saved);
                 }
             }
-            Command::Say { kind, text, reply } => {
-                self.notice(kind, text.clone()).await;
-                if kind == NoticeKind::Error {
+            Command::Say { body, reply } => {
+                self.show(body.as_ref().clone()).await;
+                if let ItemBody::Notice { kind, text, .. } = *body
+                    && kind == NoticeKind::Error
+                {
                     self.alert(AlertKind::Failed, None, text).await;
                 }
                 self.save().await;
@@ -1220,6 +1222,7 @@ impl ThreadTask {
     async fn no_longer_safe(&self) {
         let id = self.session_id.clone();
         let changed = self.core.commit(move |db, out| {
+            landings::forget_cards(db, &id)?;
             if let Some(session) = sessions::set_safe_to_remove(db, &id, false)? {
                 out.broadcast::<OnSessionChanged>(&session);
             }
@@ -2527,16 +2530,22 @@ impl ThreadTask {
     }
 
     async fn notice(&mut self, kind: NoticeKind, text: String) {
+        let compacted = None;
+        self.show(ItemBody::Notice {
+            kind,
+            text,
+            compacted,
+        })
+        .await;
+    }
+
+    async fn show(&mut self, body: ItemBody) {
         let item = Item {
             id: ItemId(new_id()),
             turn_id: None,
             parent_id: None,
             at_ms: now_ms(),
-            body: ItemBody::Notice {
-                kind,
-                text,
-                compacted: None,
-            },
+            body,
         };
         self.emit(ThreadEvent::Upsert { item }).await;
     }

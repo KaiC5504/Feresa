@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use feresa_agents::ChildLink;
 use feresa_protocol::{
-    NoticeKind, RunningKind, RunningThing, SessionId, TaskKind, Thread, ThreadId,
+    ItemBody, NoticeKind, RunningKind, RunningThing, SessionId, TaskKind, Thread, ThreadId,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -285,7 +285,19 @@ impl Threads {
         kind: NoticeKind,
         text: String,
     ) {
-        let said = self.ask(core, id, |reply| Command::Say { kind, text, reply });
+        let compacted = None;
+        let body = ItemBody::Notice {
+            kind,
+            text,
+            compacted,
+        };
+        self.show(core, id, body).await;
+    }
+
+    /// Adds what the core made itself to the chat.
+    pub(crate) async fn show(&self, core: &Arc<Core>, id: &ThreadId, body: ItemBody) {
+        let body = Box::new(body);
+        let said = self.ask(core, id, |reply| Command::Say { body, reply });
         if let Err(err) = said.await {
             tracing::warn!(thread = %id.0, "a chat could not be told something: {}", err.message);
         }

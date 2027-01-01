@@ -1,4 +1,4 @@
-use feresa_protocol::{AfterMerge, AfterMergeState, ProjectId, SessionId, ThreadId};
+use feresa_protocol::{AfterMerge, AfterMergeState, FinishCard, ProjectId, SessionId, ThreadId};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,9 @@ pub struct Kept {
     pub subject: String,
     pub body: String,
     pub step: Step,
+    /// Claude finished the session already, and this is what it wrote for the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<FinishCard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,6 +37,8 @@ pub enum Step {
     },
     /// It is merged, and the project's command has yet to run.
     Merged { at_ms: i64 },
+    /// All of that is done, and the session has yet to be checked for the card.
+    Ended,
 }
 
 impl Kept {
@@ -53,10 +58,21 @@ pub fn list(db: &Connection) -> anyhow::Result<Vec<Kept>> {
     .collect()
 }
 
+pub fn get(db: &Connection, id: i64) -> anyhow::Result<Option<Kept>> {
+    Ok(list(db)?.into_iter().find(|kept| kept.id == id))
+}
+
 /// The session's pull request that waits for its checks.
 pub fn waiting(db: &Connection, session: &SessionId) -> anyhow::Result<Option<Kept>> {
     let mut all = list(db)?.into_iter();
     Ok(all.find(|kept| kept.waits() && kept.session == *session))
+}
+
+/// All that is still to come for the session: the merge, or what runs after one.
+pub fn of_session(db: &Connection, session: &SessionId) -> anyhow::Result<Vec<Kept>> {
+    let mut all = list(db)?;
+    all.retain(|kept| kept.session == *session);
+    Ok(all)
 }
 
 pub fn add(db: &Connection, kept: &Kept) -> anyhow::Result<()> {
@@ -67,13 +83,43 @@ pub fn add(db: &Connection, kept: &Kept) -> anyhow::Result<()> {
     )
 }
 
-/// `false` when it is not kept any more.
+/// `false` when it is not kept any more. Its card stays as it is now: only `set_card` changes it.
 pub fn set(db: &Connection, kept: &Kept) -> anyhow::Result<bool> {
-    let changed = db.execute(
+    let Some(now) = get(db, kept.id)? else {
+        return Ok(false);
+    };
+    let card = now.card;
+    write(
+        db,
+        &Kept {
+            card,
+            ..kept.clone()
+        },
+    )?;
+    Ok(true)
+}
+
+pub fn set_card(db: &Connection, mut kept: Kept, card: Option<FinishCard>) -> anyhow::Result<()> {
+    kept.card = card;
+    write(db, &kept)
+}
+
+/// The session works again, so what Claude wrote for its card is not all of it any more.
+pub fn forget_cards(db: &Connection, session: &SessionId) -> anyhow::Result<()> {
+    for kept in of_session(db, session)? {
+        if kept.card.is_some() {
+            set_card(db, kept, None)?;
+        }
+    }
+    Ok(())
+}
+
+fn write(db: &Connection, kept: &Kept) -> anyhow::Result<()> {
+    exec(
+        db,
         "UPDATE landings SET json = ?2 WHERE id = ?1",
         params![kept.id, serde_json::to_string(kept)?],
-    )?;
-    Ok(changed > 0)
+    )
 }
 
 /// `false` when it was not kept any more.

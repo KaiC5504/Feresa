@@ -91,19 +91,57 @@ pub enum PageAskKind {
     },
     /// The site wants a user name and a password.
     SignIn { title: String, text: String },
-    /// A drop-down list.
+    /// A drop-down list, or one to pick several in. Answered by `Pick`, or `Picks` when `several`.
     List {
         title: String,
         options: Vec<PageOption>,
+        #[serde(default)]
+        several: bool,
     },
     Files {
         several: bool,
         /// Endings such as `.pdf` and types such as `image/*`; any file when empty.
         accepts: Vec<String>,
+        /// It wants a whole folder.
+        #[serde(default)]
+        folder: bool,
     },
+    /// A date or a time. All are written as HTML does, such as `2027-W05` for a week. Answered by
+    /// `Text`, which is empty to clear the field.
+    Moment {
+        title: String,
+        of: PageMoment,
+        value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<String>,
+        /// For a time it can be before `min`: then the time goes over midnight.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<String>,
+        /// In days, weeks, months or seconds; any value will do without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<f64>,
+        /// What the steps are counted from, when it is not the start of 1970 or of the day.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// It cannot be cleared.
+        required: bool,
+    },
+    /// Written as `#rrggbb`. Answered by `Text`.
+    Color { title: String, value: String },
     /// From a newer PC.
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum PageMoment {
+    Date,
+    Time,
+    DateTime,
+    Month,
+    Week,
 }
 
 /// Answered by its place in the list.
@@ -135,7 +173,11 @@ pub enum PageReply {
     Pick {
         at: u32,
     },
-    /// The ids of files whose parts were sent before, as `Request::PageFilePart`.
+    /// All that are picked now; the others are let go.
+    Picks {
+        at: Vec<u32>,
+    },
+    /// The ids of files whose parts were sent before, as `Request::PageFilePart`. A folder has one.
     Files {
         files: Vec<String>,
     },

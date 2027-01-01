@@ -9,13 +9,18 @@ use feresa_protocol::{
     TripKind, TripsByItself,
 };
 
+use rusqlite::Connection;
+
 use super::{install, list, words};
+use crate::events::Outbox;
 use crate::handlers::{sessions as make_session, threads as make_thread};
 use crate::moves::conversations;
 use crate::router::{bad_request, internal, not_found};
 use crate::session_work::not_here;
 use crate::store::trips::{self as store, Fix, Kept};
-use crate::store::{now_ms, outside, prefs, sessions, threads, work_through as by_itself_store};
+use crate::store::{
+    landings, now_ms, outside, prefs, sessions, threads, work_through as by_itself_store,
+};
 use crate::work_through::{plan_is_full, send};
 use crate::{Core, chats, finish, landing};
 
@@ -35,7 +40,7 @@ pub(crate) async fn start(core: &Arc<Core>, id: TripId) -> Result<SessionId, Rpc
     let trip = found.ok_or_else(|| not_found("That is no longer on the list."))?;
     if let Some(Fix {
         session: Some(session),
-        done: None,
+        is_fixed: false,
         ..
     }) = &trip.fix
     {
@@ -111,7 +116,12 @@ async fn first_message(
             });
         }
     }
-    if let Some(done) = trip.fix.as_ref().and_then(|fix| fix.done.as_ref()) {
+    if let Some(done) = trip
+        .fix
+        .as_ref()
+        .filter(|fix| fix.is_fixed)
+        .and_then(|fix| fix.done.as_ref())
+    {
         known.push(format!(
             "An earlier fix did not hold: {}",
             serde_json::json!(done)
@@ -133,7 +143,7 @@ async fn first_message(
     let place = if project.chats {
         "This is about the whole device and not one project, so this chat has none. The cause can be in my own scripts or settings. Change only what this needs, and ask me before anything that cannot be undone."
     } else if merges {
-        "When files of the project change: build it by the project's own rules (CLAUDE.md) on this branch and open a pull request, however small the change is. Never push to the main branch. Hand the pull request to merge_when_passed and end your turn: Feresa merges it once all of its checks have passed, and writes to you when it has or when something failed. You have my go-ahead for the merge, so do not ask for it. When nothing in the project has to change, open none."
+        "When files of the project change: build it by the project's own rules (CLAUDE.md) on this branch and open a pull request, however small the change is. Never push to the main branch. Hand the pull request to merge_when_passed, then call failure_fixed and finish_session and end your turn: Feresa merges it once all of its checks have passed, and writes to you when something is in the way. You have my go-ahead for the merge, so do not ask for it. When nothing in the project has to change, open none."
     } else if project.is_git {
         "When files of the project change: commit them on this branch by the project's own rules (CLAUDE.md), then ask me whether to merge it into the main branch."
     } else {
@@ -152,7 +162,7 @@ Take the first of these that fits:
 
 {place}
 
-I started this from \"Claude keeps failing on\" in Feresa, so I am not following along. Ask me with a question when something needs me. Once the fix stands, call failure_fixed, then finish_session.",
+I started this from \"Claude keeps failing on\" in Feresa, so I am not following along. Ask me with a question when something needs me. Once it is fixed, call failure_fixed, then finish_session.",
         known.join("\n- ")
     ))
 }
@@ -192,7 +202,7 @@ pub(super) async fn shown(core: &Core, fix: &Fix) -> anyhow::Result<TripFix> {
     Ok(TripFix {
         state,
         session_id: fix.session.clone(),
-        done: fix.done.clone(),
+        done: fix.done.clone().filter(|_| fix.is_fixed),
     })
 }
 
@@ -210,8 +220,9 @@ async fn under_way(core: &Core, id: &SessionId) -> anyhow::Result<TripFixState> 
         SessionStatus::NeedsYou => TripFixState::NeedsYou,
         SessionStatus::Failed => TripFixState::Stopped,
         SessionStatus::Idle => {
-            // While its pull request waits to be merged, the chat has nothing to do.
-            let mut is_busy = landing::waiting(core, id).await?.is_some();
+            // While its pull request waits to be merged, or what follows runs, the chat has nothing
+            // to do.
+            let mut is_busy = landing::busy_with(core, id).await?.is_some();
             for chat in chats {
                 let doing = core.threads.doing(&chat.id).await;
                 is_busy |= doing.turn.is_some() || !doing.background.is_empty();
@@ -231,7 +242,37 @@ pub(crate) async fn is_fixing(core: &Core, session: &SessionId) -> bool {
     found.is_ok_and(|trip| trip.is_some())
 }
 
-/// Its Claude says that the cause is gone.
+/// Whether its Claude has yet to say that the cause is gone.
+pub(crate) async fn is_unsaid(core: &Core, session: &SessionId) -> Result<bool, RpcError> {
+    let id = session.clone();
+    core.db(move |db| store::is_unsaid(db, &id)).await
+}
+
+/// The session's pull request is merged, so what it fixed stands.
+pub(crate) async fn merged(core: &Core, session: &SessionId) -> anyhow::Result<()> {
+    let id = session.clone();
+    let stands = core.commit(move |db, out| {
+        let Some(trip) = store::unmerged(db, &id)? else {
+            return Ok(false);
+        };
+        stands(db, out, &trip)?;
+        Ok(true)
+    });
+    if stands.await? {
+        core.trips.changed.notify_one();
+    }
+    Ok(())
+}
+
+fn stands(db: &mut Connection, out: &mut Outbox, trip: &TripId) -> anyhow::Result<()> {
+    let tx = db.transaction()?;
+    store::fixed(&tx, trip, now_ms())?;
+    tx.commit()?;
+    out.broadcast::<OnTripsChanged>(&Empty {});
+    Ok(())
+}
+
+/// Its Claude says that the cause is gone, which holds once its pull request is merged.
 pub(crate) async fn fixed(core: &Core, params: TripFixedParams) -> Result<(), RpcError> {
     let done = line(&params.done, "done", LONGEST_DONE)?;
     if done.is_empty() {
@@ -253,29 +294,22 @@ pub(crate) async fn fixed(core: &Core, params: TripFixedParams) -> Result<(), Rp
             "This session has read what strangers wrote on GitHub, so it cannot give an answer that every chat hears. Call this without one.",
         ));
     }
-    if let Some(number) = landing::waiting(core, &session.id)
-        .await
-        .map_err(internal)?
-    {
-        return Err(bad_request(format!(
-            "Pull request #{number} is not merged yet. End your turn, and call this once it is."
-        )));
-    }
-    if session.worktree.is_some() {
+    let stage = landing::busy_with(core, &session.id).await;
+    if stage.map_err(internal)?.is_none() && session.worktree.is_some() {
         if let Err(open) = finish::merged(core, &session).await? {
             return Err(bad_request(open));
         }
-        if let Err(left) = finish::own_place(core, &session).await? {
+        if let Err(left) = finish::own_place(core, &session, false).await? {
             let left = left.join(" ");
             return Err(bad_request(format!("The fix does not stand yet. {left}")));
         }
     }
     core.change(move |db, out| {
-        let tx = db.transaction()?;
-        store::fixed(&tx, &trip, &done, answer.as_deref(), now_ms())?;
-        tx.commit()?;
-        out.broadcast::<OnTripsChanged>(&Empty {});
-        Ok(())
+        store::set_done(db, &trip, &done, answer.as_deref())?;
+        match landings::waiting(db, &session.id)? {
+            Some(_) => Ok(()),
+            None => stands(db, out, &trip),
+        }
     })
     .await?;
     core.trips.changed.notify_one();
@@ -381,7 +415,7 @@ async fn begin(core: &Arc<Core>, trip: Trip) -> anyhow::Result<()> {
         false => "Installed",
     };
     core.commit(move |db, out| {
-        store::fixed(db, &trip.id, done, None, now_ms())?;
+        store::installed(db, &trip.id, done, now_ms())?;
         out.broadcast::<OnTripsChanged>(&Empty {});
         Ok(())
     })

@@ -375,14 +375,19 @@ impl Phone {
 
     /// Has the page's device keep a copy of this file, for `PageReply::Files`; answers its id. The
     /// page asked for it on this connection, so one that breaks off is not gone on with.
+    ///
+    /// The files of a folder go one by one under one id of the caller's own, a UUID in small
+    /// letters, each with the folders it lies in, from the given one on.
     pub async fn give_page_file(
         &self,
         thread_id: String,
         path: String,
         name: String,
+        folder: Option<String>,
+        folders: Vec<String>,
     ) -> Result<String, PhoneError> {
         let device = self.all.with_page(&thread_id);
-        files::give_to_page(&device, path.into(), &name).await
+        files::give_to_page(&device, path.into(), &name, folder, &folders).await
     }
 
     /// Connects to every device if need be. Kept, and sent again on each connection until the

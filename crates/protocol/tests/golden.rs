@@ -1053,6 +1053,7 @@ fn work_through_changed_event() {
 fn a_finish_answer_gives_its_facts_back_only_when_safe() {
     let report = |safe| FinishReport {
         safe,
+        later: false,
         left: vec!["A file is not committed.".into()],
         facts: vec!["All work is committed".into(), "Two".into()],
         still_here: vec![r"D:\r\a".into()],
@@ -1321,9 +1322,22 @@ fn a_phones_look_at_the_browser() {
         "id": "list-1",
         "what": { "kind": "list", "title": "Country", "options": [
             { "text": "Malaysia", "group": "Asia", "chosen": true, "disabled": false }
-        ] }
+        ], "several": true }
     }));
     assert!(matches!(list.what, LookedAskKind::List { options, .. } if options[0].chosen));
+    let moment: LookedAsk = round_trip(&json!({
+        "id": "moment-1",
+        "what": { "kind": "moment", "title": "Arrives", "of": "date_time", "value": "2027-01-02T09:30",
+            "min": "2027-01-01T00:00", "step": 900.0, "required": true }
+    }));
+    assert!(matches!(
+        moment.what,
+        LookedAskKind::Moment {
+            of: MomentKind::DateTime,
+            max: None,
+            ..
+        }
+    ));
 }
 
 #[test]

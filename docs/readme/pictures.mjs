@@ -63,8 +63,8 @@ async function save(name, width, height, layers) {
         if (rim > 0) {
           to.save();
           to.shadowColor = "#0009";
-          to.shadowBlur = 40;
-          to.shadowOffsetY = 14;
+          to.shadowBlur = 3 * rim;
+          to.shadowOffsetY = rim;
           shape(x - rim, y - rim, w + 2 * rim, h + 2 * rim, round + rim);
           to.fillStyle = "#050505";
           to.fill();
@@ -97,7 +97,8 @@ async function taken(page) {
   await settle(page);
   return dataUrl(await page.screenshot());
 }
-const single = async (name, page) => save(name, 1600, 1000, [{ src: await taken(page), x: 0, y: 0, w: 1600, round: 24 }]);
+// At the size it was taken, since drawing it a little smaller blurs the text.
+const single = async (name, page) => save(name, 1664, 1040, [{ src: await taken(page), x: 0, y: 0, w: 1664, round: 25 }]);
 const session = (page, title) => page.locator(".sidebar-row", { hasText: title }).first().click();
 
 const press = (page, name) => page.getByRole("button", { name, exact: true }).first().click();
@@ -113,7 +114,7 @@ const noSidebar = (page) => page.keyboard.press("Control+b");
 const pictures = {
   async logo() {
     // Without the room the icon keeps around the drawing, which reads as a gap above the name.
-    const logo = readFileSync(join(repo, "docs/icon/feresa-logo.svg"), "utf8").replace(/viewBox="[^"]*" width="\d+" height="\d+"/, 'viewBox="2 7 44 33"');
+    const logo = readFileSync(join(repo, "docs/icon/feresa-logo.svg"), "utf8").replace(/viewBox="[^"]*" width="\d+" height="\d+"/, 'viewBox="0 7 48 33"');
     writeFileSync(join(here, "logo-black.svg"), logo);
     writeFileSync(join(here, "logo-white.svg"), logo.replaceAll('"#111"', '"#fff"'));
   },
@@ -121,14 +122,14 @@ const pictures = {
     const page = await open(1440, 900);
     await session(page, "Keep the cart");
     // The phone covers the panel's load readings whole, and there is room below for its shadow.
-    await save("hero", 2400, 1680, [
-      { src: await taken(page), x: 0, y: 0, w: 2400, round: 32 },
-      { src: phone("home"), x: 1850, y: 550, w: 470, round: 68, rim: 14 },
+    await save("hero", 2880, 2016, [
+      { src: await taken(page), x: 0, y: 0, w: 2880, round: 38 },
+      { src: phone("home"), x: 2220, y: 660, w: 564, round: 82, rim: 17 },
     ]);
   },
   async iphone() {
-    const layers = ["home", "chat", "question"].map((name, i) => ({ src: phone(name), x: 130 + i * 620, y: 70, w: 500, round: 72, rim: 16 }));
-    await save("iphone", 2000, 1270, layers);
+    const layers = ["home", "chat", "question"].map((name, i) => ({ src: phone(name), x: 195 + i * 930, y: 105, w: 750, round: 108, rim: 24 }));
+    await save("iphone", 3000, 1905, layers);
   },
   async question() {
     const page = await alone("Sign in with a passkey");

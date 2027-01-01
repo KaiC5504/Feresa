@@ -436,6 +436,7 @@ pub const MIGRATIONS: &[&str] = &[
         session_id TEXT NOT NULL,
         fixed_ms INTEGER,
         done TEXT,
+        answer TEXT,
         shown INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE trip_told (
