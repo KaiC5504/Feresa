@@ -8,7 +8,7 @@ import { type DeleteOptions, messageOf } from "../state/app";
 import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
-import { count, lossesOf, lostIn, nameOf } from "./losses";
+import { count, type Losing, losingIn, lossesOf, lostIn, nameOf } from "./losses";
 import { Modal } from "./Modal";
 import { SizeText } from "./SizeText";
 import "./flows.css";
@@ -191,6 +191,49 @@ function createReread(wouldLose: () => boolean) {
   return reread;
 }
 
+/** Folders with unsaved work that goes with them, under a line that says so. */
+function LosingFolders(props: { label: string; folders: Losing[] }) {
+  return (
+    <Show when={props.folders.length > 0}>
+      <p class="dialog-made-label">{props.label}</p>
+      <ul class="dialog-made">
+        <For each={props.folders}>
+          {(one) => (
+            <li title={one.path}>
+              <span class="dialog-made-name">
+                {nameOf(one.path)}
+                {one.what && `, ${one.what}`}
+              </span>
+              <span class="dialog-made-lost">{lostIn(one)}</span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
+/** Folders that are not removed, each with the reason. */
+function StayingFolders(props: { label: string; folders: MadeCheck[] }) {
+  return (
+    <Show when={props.folders.length > 0}>
+      <p class="dialog-made-label">{props.label}</p>
+      <ul class="dialog-made">
+        <For each={props.folders}>
+          {(one) => (
+            <li>
+              <span class="dialog-made-name">
+                {one.path}
+                <span class="dialog-made-stays"> stays: {one.stays}</span>
+              </span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
 /**
  * Removing a project: its sessions' temp files go too, so unsaved work in them is named first. As
  * with deleting a session, a press before the check answers agrees to no loss.
@@ -223,34 +266,8 @@ export function RemoveProjectDialog(props: {
       onClose={props.onClose}
     >
       <UnsavedFiles paths={props.unsaved} editor={props.editor} />
-      <Show when={lost().length > 0}>
-        <p class="dialog-made-label">In those temp files, saved nowhere else:</p>
-        <ul class="dialog-made">
-          <For each={lost()}>
-            {(one) => (
-              <li title={one.path}>
-                <span class="dialog-made-name">{nameOf(one.path)}</span>
-                <span class="dialog-made-lost">{lostIn(one)}</span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-      <Show when={staying().length > 0}>
-        <p class="dialog-made-label">Not removed:</p>
-        <ul class="dialog-made">
-          <For each={staying()}>
-            {(one) => (
-              <li>
-                <span class="dialog-made-name">
-                  {one.path}
-                  <span class="dialog-made-stays"> stays: {one.stays}</span>
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
+      <LosingFolders label="In those temp files, saved nowhere else:" folders={lost()} />
+      <StayingFolders label="Not removed:" folders={staying()} />
     </ConfirmDialog>
   );
 }
@@ -265,8 +282,8 @@ export function DeleteSessionDialog(props: {
   chat?: boolean;
   /** The other device it runs on. */
   device?: string;
-  /** Something of it is left here too, from before it moved there. */
-  leftHere?: boolean;
+  /** Checks what is left of it here from before it moved there, when something is. */
+  checkHere?(): Promise<DeleteCheck | undefined>;
   check(): Promise<DeleteCheck>;
   /** Of what the session made. */
   sizes(): Promise<MadeSize[]>;
@@ -277,13 +294,23 @@ export function DeleteSessionDialog(props: {
   onDelete(options: DeleteOptions): void;
   onClose(): void;
 }) {
-  const [check, { refetch }] = createResource(() => props.check());
+  const [check, { refetch }] = createResource(async () => {
+    const checkHere = props.checkHere?.().catch((error: unknown) => {
+      throw new Error(`On this device: ${messageOf(error)}`, { cause: error });
+    });
+    const [there, here] = await Promise.all([props.check(), checkHere]);
+    return { ...there, here };
+  });
   const [deleteBranch, setDeleteBranch] = createSignal(true);
   const tickId = createUniqueId();
   const ownWorktree = () => props.session.worktree?.made_by_feresa === true;
   /** What the check found, once it has. */
   const found = () => (check.state === "ready" ? check() : undefined);
   const made = () => found()?.made ?? [];
+  const here = () => found()?.here;
+  const losingHere = () => losingIn(here() ?? {});
+  const stayingHere = () => (here()?.made ?? []).filter((one) => one.stays !== undefined);
+  const losesHere = () => losingHere().length > 0 || here()?.unreadable !== undefined;
   // Only a hint beside each folder, so failing to count them holds nothing up.
   const [sizes, { refetch: recount }] = createResource(() => props.sizes().catch(() => []));
   const checking = () => check.state !== "ready" && check.state !== "errored";
@@ -307,13 +334,27 @@ export function DeleteSessionDialog(props: {
   // The tick stays set when the branch turns out to be the owner's.
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
-    if (props.unsaved.length > 0 || props.editor !== undefined) return true;
+    if (props.unsaved.length > 0 || props.editor !== undefined || losesHere()) return true;
     if (unreadable() !== undefined || made().some((one) => lostIn(one) !== "")) return true;
     const w = worktree();
     if (w === undefined) return false;
     return w.uncommitted > 0 || w.unbranched > 0 || (deletesBranch() && (!w.merged || w.unpushed > 0));
   };
-  const failed = () => (check.state === "errored" ? messageOf(check.error) : unreadable());
+  const failed = () => {
+    if (check.state === "errored") return messageOf(check.error);
+    const unreadableHere = here()?.unreadable;
+    return [unreadable(), unreadableHere && `On this device: ${unreadableHere}`].filter(Boolean).join("\n") || undefined;
+  };
+  /** What goes with the session's own worktree and branch. */
+  const losses = () => {
+    const w = worktree();
+    if (w === undefined) return [];
+    return [
+      ...lossesOf(w),
+      w.unpushed > 0 && count(w.unpushed, "commit not pushed", "commits not pushed"),
+      deletesBranch() && !w.merged && `Branch ${w.branch} not merged`,
+    ].filter(Boolean);
+  };
 
   const reread = createReread(wouldLose);
 
@@ -322,6 +363,7 @@ export function DeleteSessionDialog(props: {
       deleteBranch: deletesBranch(),
       force: unreadable() !== undefined,
       agreed: wouldLose() ? found()?.id : undefined,
+      here: here() && { force: here()!.unreadable !== undefined || undefined, agreed: losesHere() ? here()!.id : undefined },
     });
     props.onClose();
   }
@@ -359,7 +401,7 @@ export function DeleteSessionDialog(props: {
         {(device) => (
           <p>
             {`It runs on ${device()} and is deleted there.`}
-            {props.leftHere ? " What is left of it on this device goes too." : ""}
+            {props.checkHere ? " What is left of it on this device goes too." : ""}
           </p>
         )}
       </Show>
@@ -377,29 +419,24 @@ export function DeleteSessionDialog(props: {
       >
         <p>Its chats are removed. Its worktree folder stays: another session works in it.</p>
       </Show>
-      <Show when={worktree()}>
-        {(w) => (
-          <ul class="dialog-losses">
-            <For
-              each={[
-                ...lossesOf(w()),
-                w().unpushed > 0 && count(w().unpushed, "commit not pushed", "commits not pushed"),
-                deletesBranch() && !w().merged && `Branch ${w().branch} not merged`,
-              ].filter(Boolean)}
-            >
-              {(loss) => <li>{loss}</li>}
-            </For>
-          </ul>
-        )}
+      <Show when={losses().length > 0}>
+        <Show when={props.checkHere && props.device}>{(device) => <p class="dialog-lead">Lost on {device()}:</p>}</Show>
+        <ul class="dialog-losses">
+          <For each={losses()}>{(loss) => <li>{loss}</li>}</For>
+        </ul>
       </Show>
       <UnsavedFiles paths={props.unsaved} editor={props.editor} />
-      <p class="dialog-made-label">Also removed, as the session made them:</p>
+      <p class="dialog-made-label">
+        Also removed{props.checkHere && props.device ? ` on ${props.device}` : ""}, as the session made them:
+      </p>
       <ul class="dialog-made">
         <MadeRow name="Temp files" size={tempSize()} made={temp()} />
         <For each={made().filter((one) => one.kind !== "temp")}>
           {(one) => <MadeRow name={one.kind === "chat" ? "This chat's files" : nameOf(one.path)} size={sizeOf(one.path)} made={one} />}
         </For>
       </ul>
+      <LosingFolders label="Lost on this device, saved nowhere else:" folders={losingHere()} />
+      <StayingFolders label="Not removed on this device:" folders={stayingHere()} />
       <Show when={!unknown() && branch() !== ""}>
         <Show
           when={!worktree()?.branch_kept}
