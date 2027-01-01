@@ -24,6 +24,10 @@ attachments?: Array<FileAttachment>, queued: boolean,
  */
 held_back?: boolean, 
 /**
+ * Queued, but the agent has it already and reads it after its next step.
+ */
+given?: boolean, 
+/**
  * Missing until a turn has started on it.
  */
 worked?: Worked, } | { "type": "assistant_text", text: string, streaming: boolean, } | { "type": "thinking", text: string, streaming: boolean, } | { "type": "tool_step" } & ToolStep | { "type": "approval" } & Approval | { "type": "question" } & Question | { "type": "plan_proposal", markdown: string, state: Decision, } | { "type": "todo", entries: Array<TodoEntry>, } | { "type": "subagent", label: string, prompt: string, 

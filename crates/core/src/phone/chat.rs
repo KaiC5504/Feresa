@@ -340,6 +340,7 @@ mod tests {
                 picture_ids: Vec::new(),
                 files: Vec::new(),
                 queued: false,
+                given: false,
                 worked,
             },
         }

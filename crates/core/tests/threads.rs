@@ -1231,6 +1231,8 @@ async fn send_now_puts_a_later_message_first_and_leaves_the_rest_waiting() {
     q.a.send_now(&thread_id, &urgent).await;
     assert_eq!(q.agent.given_now().await, urgent);
     assert_eq!(q.waiting().await, ["Then ship it", "Then test it"]);
+    let mut again = q.h.client().await;
+    assert_eq!(given(&again.open(&thread_id).await.items), [urgent.clone()]);
 
     // The agent has it, so it is no longer the owner's to change.
     let refusals = [
@@ -6500,6 +6502,43 @@ impl Mapped {
 fn is_answer(event: &ThreadEvent) -> bool {
     matches!(event, ThreadEvent::Upsert { item }
         if matches!(item.body, ItemBody::AssistantText { .. }))
+}
+
+/// The queued messages that show as the agent's.
+fn given(items: &[Item]) -> Vec<ItemId> {
+    let items = items.iter().filter(|item| {
+        matches!(
+            item.body,
+            ItemBody::UserMessage {
+                queued: true,
+                given: true,
+                ..
+            }
+        )
+    });
+    items.map(|item| item.id.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_message_sent_now_waits_like_the_others_once_its_agent_failed() {
+    let mut q = Queue::behind(&["Then test it"]).await;
+    let thread_id = q.thread();
+    let id = q.ids[0].clone();
+    q.a.send_now(&thread_id, &id).await;
+    assert_eq!(q.agent.given_now().await, id);
+    let mut again = q.h.client().await;
+    assert_eq!(given(&again.open(&thread_id).await.items), [id.clone()]);
+    q.a.events.clear();
+    q.agent.exit_with(3, "Error: boom").await;
+    let events = q.a.thread_events_until(is_upsert_of(&id)).await;
+    assert!(matches!(
+        &events.last().unwrap().event,
+        ThreadEvent::Upsert { item } if matches!(
+            item.body,
+            ItemBody::UserMessage { queued: true, given: false, .. }
+        )
+    ));
+    q.h.stop().await;
 }
 
 /// Send now gives the second to the agent too, and the first stays before it.

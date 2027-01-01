@@ -78,10 +78,13 @@ fn go_on(chat: &mut ThreadRecord, text: String) {
         // As when the owner writes to it: that starts over from what waits for Retry.
         for item in &mut chat.items {
             if let ItemBody::UserMessage {
-                queued, held_back, ..
+                queued,
+                held_back,
+                given,
+                ..
             } = &mut item.body
             {
-                (*queued, *held_back) = (false, false);
+                (*queued, *held_back, *given) = (false, false, false);
             }
         }
         chat.thread.status = ThreadStatus::Idle;
@@ -96,6 +99,7 @@ fn go_on(chat: &mut ThreadRecord, text: String) {
             attachments: Vec::new(),
             queued: true,
             held_back: true,
+            given: false,
             worked: None,
         },
     );

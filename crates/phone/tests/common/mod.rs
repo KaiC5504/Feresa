@@ -543,6 +543,7 @@ pub fn you(send_id: &str, text: &str) -> Row {
             picture_ids: Vec::new(),
             files: Vec::new(),
             queued: false,
+            given: false,
             worked: None,
         },
     }
