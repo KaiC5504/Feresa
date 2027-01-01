@@ -80,16 +80,26 @@ mv ios/Generated/Module/*.swift ios/Generated/Link/
 cd ios
 xcodegen generate --quiet > "$LOGS/xcodegen.log" 2>&1 || { tail -5 "$LOGS/xcodegen.log"; exit 1; }
 
+# The lines of a log that match, each once. A log can hold bytes that are no text, at which these programs stop.
+said() {
+  LC_ALL=C tr -d '\000' < "$2" | LC_ALL=C grep -aE "$1" | LC_ALL=C sort -u | LC_ALL=C sed "s|$PWD/||" | head -"$3" || true
+}
+# The same for a run that failed, or how its log ends when no line matches.
+why() {
+  local lines=$(said "$@")
+  if [ -n "$lines" ]; then echo "$lines"; else tail -20 "$2"; fi
+}
+
 xbuild() {
   local config=$1 dest=$2; shift 2
   if ! nice -n 10 xcodebuild -project Feresa.xcodeproj -scheme Feresa -configuration "$config" \
       -destination "$dest" -derivedDataPath "$HERE/DerivedData" COMPILER_INDEX_STORE_ENABLE=NO "$@" build \
       > "$LOGS/xcodebuild.log" 2>&1; then
-    grep -E "error:|ld: |Undefined" "$LOGS/xcodebuild.log" | sort -u | sed "s|$PWD/||" | head -60 || true
+    why "error:|ld: |Undefined" "$LOGS/xcodebuild.log" 60
     echo "build failed"
     exit 1
   fi
-  grep -E "ios/(App|Live|Notify|Share|Shared)/.*warning:" "$LOGS/xcodebuild.log" | sort -u | sed "s|$PWD/||" | head -20 || true
+  said "ios/(App|Live|Notify|Share|Shared)/.*warning:" "$LOGS/xcodebuild.log" 20
   echo "built"
 }
 """
@@ -133,9 +143,9 @@ echo "signed build $build"
 
 INSTALL = r"""
 if ! xcrun devicectl device install app --device "$PHONE_UDID" "$app" > "$LOGS/install.log" 2>&1; then
-  tail -5 "$LOGS/install.log" | sed "s/$PHONE_UDID/<iPhone>/g"
+  tail -5 "$LOGS/install.log" | LC_ALL=C sed "s/$PHONE_UDID/<iPhone>/g"
   # An app iOS turns down is as wrong the next time; anything else is an iPhone that did not answer.
-  if grep -qiE "ApplicationVerificationFailed|MIInstallerErrorDomain|provisioning profile|code signature" "$LOGS/install.log"; then
+  if grep -qaiE "ApplicationVerificationFailed|MIInstallerErrorDomain|provisioning profile|code signature" "$LOGS/install.log"; then
     rm -f "$HERE/signed"
     echo "the iPhone did not take build $build"
     exit 1
@@ -221,11 +231,11 @@ check() {
   if nice -n 10 xcodebuild -project Feresa.xcodeproj -scheme Feresa -destination "id=$udid" \
       -derivedDataPath "$HERE/DerivedData" -only-testing:"FeresaCheck/$name" CODE_SIGNING_ALLOWED=NO \
       COMPILER_INDEX_STORE_ENABLE=NO test > "$LOGS/check.log" 2>&1; then
-    grep -E "^(CHATS|HOME|FILES) " "$LOGS/check.log" || true
+    grep -aE "^(CHATS|HOME|FILES) " "$LOGS/check.log" || true
     echo "$passed"
   else
-    grep -E "^(CHATS|HOME|FILES) " "$LOGS/check.log" || true
-    grep -E "error:" "$LOGS/check.log" | sort -u | sed "s|$PWD/||" | head -20 || true
+    grep -aE "^(CHATS|HOME|FILES) " "$LOGS/check.log" || true
+    why "error:" "$LOGS/check.log" 20
     echo "the check failed"
     exit __CHECK_FAILED__
   fi
