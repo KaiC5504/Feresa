@@ -28,6 +28,14 @@ pub fn after_merge_id_in(text: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterMergeStep {
+    /// It may wait for other pull requests to be merged first.
+    Due,
+    Runs,
+}
+
 /// A pull request that waits for its checks, or the command that runs after its merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Landing {
@@ -39,10 +47,10 @@ pub struct Landing {
     /// The checks that have ended, out of `total`; both are 0 until GitHub lists some.
     pub done: u32,
     pub total: u32,
-    /// It is merged, and the project's command runs.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub runs: bool,
+    /// Once it is merged: how far the project's command is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after: Option<AfterMergeStep>,
     /// Why GitHub cannot be asked about it, such as `gh` being signed out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -7,14 +7,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use feresa_protocol::{
-    AfterMerge, AfterMergeDecideParams, AfterMergeProposeParams, AfterMergeState, Empty, Landing,
-    NoticeKind, OnAfterMergeChanged, Project, ProjectId, RpcError, SessionId,
+    AfterMerge, AfterMergeDecideParams, AfterMergeProposeParams, AfterMergeState, AfterMergeStep,
+    Empty, Landing, NoticeKind, OnAfterMergeChanged, Project, ProjectId, RpcError, SessionId,
 };
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::{millis, show_now, tell};
+use super::{millis, show_now, shown_after, tell};
 use crate::router::{bad_request, conflict, not_found, refuse};
 use crate::runs::Shell;
 use crate::store::landings::{self as store, Kept, Step};
@@ -139,8 +139,8 @@ pub(crate) async fn decide(
 pub(super) struct Running {
     /// The sessions it runs for, and their pull requests. None before it has started.
     of: Vec<(SessionId, Option<u32>)>,
-    /// Takes the session the owner stopped it in.
-    stop: Option<oneshot::Sender<SessionId>>,
+    /// For the owner.
+    stop: Option<oneshot::Sender<()>>,
 }
 
 /// The command that runs for the session.
@@ -148,14 +148,7 @@ pub(super) fn runs_for(core: &Core, session: &SessionId) -> Option<Landing> {
     let running = lock(&core.landings.running);
     let mut of = running.values().flat_map(|it| it.of.iter().rev());
     let (_, pull) = of.find(|(of, _)| of == session)?;
-    Some(Landing {
-        session_id: session.clone(),
-        pull: *pull,
-        done: 0,
-        total: 0,
-        runs: true,
-        trouble: None,
-    })
+    Some(shown_after(session, *pull, AfterMergeStep::Runs))
 }
 
 /// From the owner, in one of the sessions it runs for.
@@ -165,7 +158,7 @@ pub(crate) fn stop(core: &Core, session: SessionId) -> Result<Empty, RpcError> {
     let stop = running.values_mut().find(is_its).map(|it| it.stop.take());
     match stop {
         // A second press finds it stopping already.
-        Some(stop) => stop.map(|stop| stop.send(session)),
+        Some(stop) => stop.map(|stop| stop.send(())),
         None => return Err(conflict("What runs after the merge has ended already.")),
     };
     Ok(Empty {})
@@ -174,7 +167,7 @@ pub(crate) fn stop(core: &Core, session: SessionId) -> Result<Empty, RpcError> {
 enum Ended {
     /// How long it took.
     Done(String),
-    Stopped(SessionId),
+    Stopped,
     /// What the chat is told.
     Failed(String),
 }
@@ -266,9 +259,11 @@ impl Runs {
                     say.await;
                 }
             }
-            Some(Ended::Stopped(session)) => {
-                let its = merged.iter().rfind(|kept| kept.session == session);
-                if let Some(kept) = its {
+            Some(Ended::Stopped) => {
+                for (at, kept) in merged.iter().enumerate() {
+                    if merged[at + 1..].iter().any(|it| it.session == kept.session) {
+                        continue;
+                    }
                     let text = "You stopped what runs after a merge before it had ended";
                     let say = core
                         .threads
@@ -293,7 +288,9 @@ impl Runs {
             }
             Ok(())
         });
-        next.await
+        next.await?;
+        self.shows(Vec::new(), None, &merged).await;
+        Ok(())
     }
 
     /// The chat merged last that can still be told. When all of them are gone, the project's
@@ -324,43 +321,35 @@ impl Runs {
     async fn seen(&self, merged: &[Kept], project: &Project, command: &str) -> Ended {
         let (stop, stopped) = oneshot::channel();
         let of = merged.iter().map(|kept| (kept.session.clone(), kept.pull));
-        self.shows(of.collect(), Some(stop)).await;
-        let ended = self.run(project, command, stopped).await;
-        self.shows(Vec::new(), None).await;
-        ended
+        self.shows(of.collect(), Some(stop), merged).await;
+        self.run(project, command, stopped).await
     }
 
     async fn shows(
         &self,
         of: Vec<(SessionId, Option<u32>)>,
-        stop: Option<oneshot::Sender<SessionId>>,
+        stop: Option<oneshot::Sender<()>>,
+        merged: &[Kept],
     ) {
-        let mut sessions: Vec<SessionId> = of.iter().map(|(session, _)| session.clone()).collect();
         if let Some(it) = lock(&self.core.landings.running).get_mut(&self.project) {
-            let before = std::mem::replace(it, Running { of, stop });
-            sessions.extend(before.of.into_iter().map(|(session, _)| session));
+            *it = Running { of, stop };
         }
-        for session in sessions {
-            if let Err(err) = show_now(&self.core, &session).await {
+        for kept in merged {
+            if let Err(err) = show_now(&self.core, &kept.session).await {
                 tracing::error!("showing what runs after a merge failed: {err:#}");
             }
         }
     }
 
-    async fn run(
-        &self,
-        project: &Project,
-        command: &str,
-        stopped: oneshot::Receiver<SessionId>,
-    ) -> Ended {
+    async fn run(&self, project: &Project, command: &str, stopped: oneshot::Receiver<()>) -> Ended {
         let started = Instant::now();
         let mut printed = Vec::new();
         let limit = self.core.config.landing.command;
         let (ended, stopped) = {
             let run = tokio::time::timeout(limit, execute(project, command, &mut printed));
             tokio::select! {
-                ended = run => (ended, None),
-                Ok(session) = stopped => (Ok(Ok(0)), Some(session)),
+                ended = run => (ended, false),
+                Ok(()) = stopped => (Ok(Ok(0)), true),
             }
         };
         let log = self.core.config.data_dir.join("after-merge");
@@ -382,8 +371,8 @@ impl Runs {
         if let Ok(Err(err)) = wrote {
             tracing::warn!("cannot write {}: {err}", log.display());
         }
-        if let Some(session) = stopped {
-            return Ended::Stopped(session);
+        if stopped {
+            return Ended::Stopped;
         }
         let Some(how) = how else {
             let took = started.elapsed().as_secs();

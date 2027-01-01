@@ -4,7 +4,7 @@ import { perConnection } from "../client/watch";
 import type { Landing } from "../protocol/Landing";
 import type { SessionId } from "../protocol/SessionId";
 
-/** The pull requests that merge once their checks have passed, by session. */
+/** The pull requests that merge once their checks have passed and the commands that follow, by session. */
 export const landingsOf = perConnection(createLandings);
 
 function createLandings(conn: Connection) {

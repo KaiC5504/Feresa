@@ -58,8 +58,12 @@ describe("the bar of a pull request that merges by itself", () => {
   });
 
   it("shows the command that runs after the merge, and stops it", async () => {
-    const { conn } = await open({ landings: [landing({ runs: true, done: 0, total: 0 })] });
+    const { conn } = await open({ landings: [landing({ after: "due", done: 0, total: 0 })] });
     expect(bar()!.querySelector("strong")!.textContent).toBe("#521 is merged");
+    expect(bar()!.textContent).toContain("The command that follows runs soon");
+    expect(within(bar()!).queryByRole("button")).toBeNull();
+    conn.emit("landing.changed", { session_id: "toast", now: landing({ after: "runs", done: 0, total: 0 }) });
+    await settle();
     expect(bar()!.textContent).toContain("Running the command that follows");
     fireEvent.click(within(bar()!).getByRole("button", { name: "Stop" }));
     await settle();

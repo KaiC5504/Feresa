@@ -11,7 +11,7 @@ import "./LandingBar.css";
 /** The folding's length, as `.landing-fold` in LandingBar.css has it. */
 const FOLD_MS = 420;
 
-/** Says over the message box that the session's pull request merges by itself, until it has or will not. */
+/** Says over the message box that the session's pull request merges by itself, until it has or will not, and then the command that follows. */
 export function LandingBar(props: { session: SessionId | undefined }) {
   const landings = landingsOf(useConnection());
   const now = () => (props.session === undefined ? undefined : landings.of(props.session));
@@ -41,25 +41,27 @@ export function LandingBar(props: { session: SessionId | undefined }) {
         inert={now() === undefined}
       >
         <div>
-          <Bar landing={shown()!} onEnd={(landing) => (landing.runs ? landings.stop : landings.cancel)(landing.session_id)} />
+          <Bar landing={shown()!} onEnd={(landing) => (landing.after === undefined ? landings.cancel : landings.stop)(landing.session_id)} />
         </div>
       </div>
     </Show>
   );
 }
 
-function titleOf({ pull, runs }: Landing): string {
-  if (!runs) return `Merges #${pull} when checks pass`;
+function titleOf({ pull, after }: Landing): string {
+  if (after === undefined) return `Merges #${pull} when checks pass`;
   return pull === undefined ? "Merged" : `#${pull} is merged`;
 }
 
-const beforeCount = (landing: Landing) =>
-  landing.runs ? "Running the command that follows" : "Waiting for the checks to start";
+const beforeCount = ({ after }: Landing) => {
+  if (after === undefined) return "Waiting for the checks to start";
+  return after === "runs" ? "Running the command that follows" : "The command that follows runs soon";
+};
 
 function Bar(props: { landing: Landing; onEnd(landing: Landing): Promise<unknown> }) {
   const { busy, problem, run } = createAsk();
   return (
-    <section class="landing" aria-label={props.landing.runs ? "Runs after the merge" : "Merges by itself"}>
+    <section class="landing" aria-label={props.landing.after === undefined ? "Merges by itself" : "After the merge"}>
       <div class="landing-row">
         <PullMark state="merged" />
         <strong>{titleOf(props.landing)}</strong>
@@ -71,9 +73,11 @@ function Bar(props: { landing: Landing; onEnd(landing: Landing): Promise<unknown
             {props.landing.done} of {props.landing.total}
           </span>
         </Show>
-        <Button kind="ghost" size="sm" disabled={busy()} onClick={() => void run(() => props.onEnd(props.landing))}>
-          {props.landing.runs ? "Stop" : "Cancel"}
-        </Button>
+        <Show when={props.landing.after !== "due"}>
+          <Button kind="ghost" size="sm" disabled={busy()} onClick={() => void run(() => props.onEnd(props.landing))}>
+            {props.landing.after === undefined ? "Cancel" : "Stop"}
+          </Button>
+        </Show>
       </div>
       <Show when={props.landing.trouble}>
         {(why) => (

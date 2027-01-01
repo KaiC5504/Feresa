@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_protocol::{
-    CheckState, Empty, ErrorCode, FinishCard, GithubRepo, GithubState, ItemBody, Landing,
-    LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged, NoticeKind,
+    AfterMergeStep, CheckState, Empty, ErrorCode, FinishCard, GithubRepo, GithubState, ItemBody,
+    Landing, LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged, NoticeKind,
     OnLandingChanged, OnSessionChanged, ProjectId, RpcError, Session, SessionId, StepStatus,
 };
 use rusqlite::Connection;
@@ -100,9 +100,21 @@ fn shown(kept: &Kept) -> Option<Landing> {
         pull: Some(kept.pull?),
         done,
         total,
-        runs: false,
+        after: None,
         trouble: None,
     })
+}
+
+/// The bar of a session whose work is merged.
+fn shown_after(session: &SessionId, pull: Option<u32>, after: AfterMergeStep) -> Landing {
+    Landing {
+        session_id: session.clone(),
+        pull,
+        done: 0,
+        total: 0,
+        after: Some(after),
+        trouble: None,
+    }
 }
 
 fn trouble(core: &Core, row: i64) -> Option<String> {
@@ -111,7 +123,8 @@ fn trouble(core: &Core, row: i64) -> Option<String> {
     (it.times >= TROUBLE_TIMES).then(|| it.why.clone())
 }
 
-/// What the owner sees of a session whose pull requests are `kept`.
+/// What the owner sees of a session whose pull requests are `kept`. Read with them in one go, so
+/// that an older answer never comes after a newer one.
 fn now(core: &Core, session: &SessionId, kept: &[Kept]) -> Option<Landing> {
     let mut of = kept.iter().filter(|kept| kept.session == *session);
     let waits = of.find_map(|kept| {
@@ -121,18 +134,32 @@ fn now(core: &Core, session: &SessionId, kept: &[Kept]) -> Option<Landing> {
             ..shown(kept)?
         })
     });
-    waits.or_else(|| after::runs_for(core, session))
+    let due = || {
+        let mut of = kept.iter().rev().filter(|kept| kept.session == *session);
+        let due = of.find(|kept| matches!(kept.step, Step::Merged { .. }))?;
+        Some(shown_after(session, due.pull, AfterMergeStep::Due))
+    };
+    waits
+        .or_else(|| after::runs_for(core, session))
+        .or_else(due)
 }
 
-/// Tells the windows what `now` has of the session.
+fn tell_windows(
+    core: &Core,
+    db: &Connection,
+    out: &mut Outbox,
+    session: &SessionId,
+) -> anyhow::Result<()> {
+    let now = now(core, session, &store::of_session(db, session)?);
+    let session_id = session.clone();
+    out.broadcast::<OnLandingChanged>(&LandingChanged { session_id, now });
+    Ok(())
+}
+
 async fn show_now(core: &Arc<Core>, session: &SessionId) -> anyhow::Result<()> {
-    let (of, session_id) = (core.clone(), session.clone());
-    core.commit(move |db, out| {
-        let now = now(&of, &session_id, &store::of_session(db, &session_id)?);
-        out.broadcast::<OnLandingChanged>(&LandingChanged { session_id, now });
-        Ok(())
-    })
-    .await
+    let (of, session) = (core.clone(), session.clone());
+    core.commit(move |db, out| tell_windows(&of, db, out, &session))
+        .await
 }
 
 fn changed(kept: &Kept, now: Option<Landing>) -> LandingChanged {
@@ -263,15 +290,14 @@ pub(crate) async fn cancel(
     Ok(Empty {})
 }
 
-async fn call_off(core: &Core, session: &SessionId) -> Result<Option<Kept>, RpcError> {
+async fn call_off(core: &Arc<Core>, session: &SessionId) -> Result<Option<Kept>, RpcError> {
     let _acting = core.landings.acting.lock().await;
-    let session = session.clone();
-    let runs = after::runs_for(core, &session);
+    let (of, session) = (core.clone(), session.clone());
     core.change(move |db, out| {
         let kept = store::waiting(db, &session)?;
         if let Some(kept) = &kept {
             store::remove(db, kept.id)?;
-            out.broadcast::<OnLandingChanged>(&changed(kept, runs));
+            tell_windows(&of, db, out, &session)?;
         }
         Ok(kept)
     })
@@ -406,8 +432,9 @@ async fn is_on_main(core: &Core, session: &Session, head: &str) -> Result<bool, 
 }
 
 /// In place of what the session handed over before and still waits.
-async fn keep(core: &Core, kept: Kept) -> Result<(), RpcError> {
+async fn keep(core: &Arc<Core>, kept: Kept) -> Result<(), RpcError> {
     let _acting = core.landings.acting.lock().await;
+    let of = core.clone();
     core.change(move |db, out| {
         if let Some(before) = store::waiting(db, &kept.session)? {
             store::remove(db, before.id)?;
@@ -417,10 +444,7 @@ async fn keep(core: &Core, kept: Kept) -> Result<(), RpcError> {
         if let Some(session) = sessions::set_safe_to_remove(db, &kept.session, false)? {
             out.broadcast::<OnSessionChanged>(&session);
         }
-        if let Some(now) = shown(&kept) {
-            out.broadcast::<OnLandingChanged>(&changed(&kept, Some(now)));
-        }
-        Ok(())
+        tell_windows(&of, db, out, &kept.session)
     })
     .await?;
     core.landings.changed.notify_one();
@@ -548,23 +572,22 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
     }
 }
 
-/// Keeps whether GitHub could be asked; whether the owner is to see it anew.
+/// Keeps whether GitHub could be asked, and says whether that changes what the owner sees.
 fn note(core: &Core, row: i64, failed: Option<String>) -> bool {
-    let mut troubles = lock(&core.landings.troubles);
-    let Some(why) = failed else {
-        let before = troubles.remove(&row);
-        return before.is_some_and(|it| it.times >= TROUBLE_TIMES);
-    };
-    let times = troubles
-        .get(&row)
-        .map_or(0, |it| it.times)
-        .saturating_add(1);
-    troubles.insert(row, Trouble { times, why });
-    times >= TROUBLE_TIMES
+    let before = trouble(core, row);
+    {
+        let mut troubles = lock(&core.landings.troubles);
+        let times = troubles.remove(&row).map_or(0, |it| it.times);
+        if let Some(why) = failed {
+            let times = times.saturating_add(1);
+            troubles.insert(row, Trouble { times, why });
+        }
+    }
+    before != trouble(core, row)
 }
 
 /// Keeps how far the checks are; `None` when it does not wait any more.
-async fn count(core: &Core, mut kept: Kept, now: &PullNow) -> anyhow::Result<Option<Kept>> {
+async fn count(core: &Arc<Core>, mut kept: Kept, now: &PullNow) -> anyhow::Result<Option<Kept>> {
     let checks = &now.checks.checks;
     let ended = checks.iter().filter(|it| it.state != CheckState::Pending);
     let counted = (ended.count() as u32, checks.len() as u32);
@@ -573,12 +596,13 @@ async fn count(core: &Core, mut kept: Kept, now: &PullNow) -> anyhow::Result<Opt
     };
     let is_new = (*done, *total) != counted;
     (*done, *total) = counted;
+    let of = core.clone();
     core.commit(move |db, out| {
         if !store::set(db, &kept)? {
             return Ok(None);
         }
         if is_new {
-            out.broadcast::<OnLandingChanged>(&changed(&kept, shown(&kept)));
+            tell_windows(&of, db, out, &kept.session)?;
         }
         Ok(Some(kept))
     })
@@ -685,9 +709,8 @@ async fn merge(
 
 /// Nothing is left to wait for. `next` is what it is kept as from now on. `false` when it was
 /// not kept any more.
-async fn end(core: &Core, kept: &Kept, next: Option<Step>) -> anyhow::Result<bool> {
-    let mut kept = kept.clone();
-    let runs = after::runs_for(core, &kept.session);
+async fn end(core: &Arc<Core>, kept: &Kept, next: Option<Step>) -> anyhow::Result<bool> {
+    let (of, mut kept) = (core.clone(), kept.clone());
     core.commit(move |db, out| {
         let was = match next {
             Some(next) => {
@@ -697,7 +720,7 @@ async fn end(core: &Core, kept: &Kept, next: Option<Step>) -> anyhow::Result<boo
             None => store::remove(db, kept.id)?,
         };
         if was {
-            out.broadcast::<OnLandingChanged>(&changed(&kept, runs));
+            tell_windows(&of, db, out, &kept.session)?;
         }
         Ok(was)
     })

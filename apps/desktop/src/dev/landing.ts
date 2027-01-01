@@ -20,7 +20,7 @@ export function withLanding(seed: Seed): Seed {
     snapshots: { ...seed.snapshots, [chat]: { ...snapshot, total_items: snapshot.total_items + 1, items: [...snapshot.items, card] } },
     landings: [
       { session_id: SESSION, pull: 521, done: 18, total: 23 },
-      { session_id: "worktree-cleanup", pull: 519, done: 0, total: 0, runs: true },
+      { session_id: "worktree-cleanup", pull: 519, done: 0, total: 0, after: "runs" },
       { session_id: "resume", pull: 517, done: 4, total: 23, trouble: "gh is signed out. Run gh auth login." },
     ],
     afterMerges: [

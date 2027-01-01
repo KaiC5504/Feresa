@@ -987,7 +987,6 @@ async fn a_command_that_fails_is_shown_elsewhere_once_its_session_is_gone() {
     work.lab.stop().await;
 }
 
-/// Only the newest build counts, so the command waits for what is about to be merged.
 /// It cannot be merged for now, so a command that waits for it would wait for nothing.
 #[tokio::test]
 async fn a_merge_that_waits_on_another_device_holds_up_no_command() {
@@ -1016,8 +1015,9 @@ async fn a_merge_that_waits_on_another_device_holds_up_no_command() {
 #[tokio::test]
 async fn the_owner_stops_the_command_and_the_session_is_safe_then() {
     let mut work = Work::new().await;
-    work.runs_after_a_merge("echo began > began.txt; sleep 1000")
-        .await;
+    // The child lives on unless all that the command started is stopped.
+    let ticks = "bash -c 'while true; do echo . >> ticks.txt; sleep 0.05; done' & wait";
+    work.runs_after_a_merge(ticks).await;
     pull_is("OPEN", &work.head, &[RUNS]);
     work.hands_over().await.unwrap();
     assert!(work.finishes().await.later);
@@ -1029,16 +1029,69 @@ async fn the_owner_stops_the_command_and_the_session_is_safe_then() {
     assert!(early.is_err(), "nothing runs yet");
     work.is_on_github();
     pull_is("OPEN", &work.head, &[PASSED]);
-    let began = work.lab.repo().join("began.txt");
-    until("the command runs", || began.exists()).await;
-    let runs = |it: Option<&Landing>| it.is_some_and(|it| it.runs && it.pull == Some(12));
-    work.until_shown("it runs", runs).await;
+    let file = work.lab.repo().join("ticks.txt");
+    let ticked = || std::fs::metadata(&file).map_or(0, |it| it.len());
+    until("the command runs", || ticked() > 4).await;
+    work.until_shown("it runs", |it| runs(it) && it.unwrap().pull == Some(12))
+        .await;
     work.client.call::<LandingStop>(stop).await.unwrap();
     work.until_line("You stopped what runs after a merge").await;
     work.until_shown("it is over", |it| it.is_none()).await;
+    let then = ticked();
+    let why = "nothing may tick, and a slow machine ticks even less";
+    feresa_testing::pause(Duration::from_millis(500), why).await;
+    assert_eq!(ticked(), then, "what the command started lives on");
     work.until_card().await;
     assert!(work.is_safe().await);
     work.was_told_nothing();
+    work.lab.stop().await;
+}
+
+fn runs(it: Option<&Landing>) -> bool {
+    it.is_some_and(|it| it.after == Some(AfterMergeStep::Runs))
+}
+
+/// One command for both, which starts over after a restart.
+#[tokio::test]
+async fn every_chat_of_a_command_hears_that_the_owner_stopped_it() {
+    let mut work = Work::new().await;
+    work.runs_after_a_merge("sleep 1000").await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    let (other, chat, _agent) = work.another_waits().await;
+    pull_is("OPEN", &work.head, &[PASSED]);
+    let due = |it: Option<&Landing>| it.is_some_and(|it| it.after == Some(AfterMergeStep::Due));
+    work.until_shown("it waits for the other", due).await;
+    other_is(&other.head, PASSED);
+    work.until_shown("it runs", runs).await;
+    work.lab = work.lab.restart().await;
+    work.client = work.lab.client().await;
+    work.until_shown("it runs again", runs).await;
+    let stop = LandingCancelParams {
+        session_id: other.session.id,
+    };
+    work.client.call::<LandingStop>(stop).await.unwrap();
+    work.until_line("You stopped what runs after a merge").await;
+    work.chat = chat;
+    work.until_line("You stopped what runs after a merge").await;
+    work.until_nothing_waits().await;
+    work.lab.stop().await;
+}
+
+/// The bar shows what still waits, and what runs once that is called off.
+#[tokio::test]
+async fn calling_off_a_second_merge_shows_the_command_of_the_first() {
+    let mut work = Work::new().await;
+    work.runs_after_a_merge("sleep 1000").await;
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.hands_over().await.unwrap();
+    work.until_shown("it runs", runs).await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    work.until_shown("it waits", |it| it.is_some_and(|it| it.after.is_none()))
+        .await;
+    work.asks(true).await.unwrap();
+    work.until_shown("it runs", runs).await;
     work.lab.stop().await;
 }
 
@@ -1069,6 +1122,7 @@ async fn a_github_that_cannot_be_asked_is_shown_until_it_can() {
     work.lab.stop().await;
 }
 
+/// Only the newest build counts, so the command waits for what is about to be merged.
 #[tokio::test]
 async fn it_runs_once_for_merges_that_follow_each_other() {
     let mut work = Work::new().await;
