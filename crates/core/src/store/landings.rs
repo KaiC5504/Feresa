@@ -37,6 +37,8 @@ pub enum Step {
     },
     /// It is merged, and the project's command has yet to run.
     Merged { at_ms: i64 },
+    /// All of that is done, and the session has yet to be checked for the card.
+    Ended,
 }
 
 impl Kept {
@@ -54,6 +56,10 @@ pub fn list(db: &Connection) -> anyhow::Result<Vec<Kept>> {
         Ok(Kept { id, ..kept })
     })
     .collect()
+}
+
+pub fn get(db: &Connection, id: i64) -> anyhow::Result<Option<Kept>> {
+    Ok(list(db)?.into_iter().find(|kept| kept.id == id))
 }
 
 /// The session's pull request that waits for its checks.
@@ -77,19 +83,43 @@ pub fn add(db: &Connection, kept: &Kept) -> anyhow::Result<()> {
     )
 }
 
-/// `false` when it is not kept any more. A card that came meanwhile stays.
+/// `false` when it is not kept any more. Its card stays as it is now: only `set_card` changes it.
 pub fn set(db: &Connection, kept: &Kept) -> anyhow::Result<bool> {
-    let Some(now) = list(db)?.into_iter().find(|it| it.id == kept.id) else {
+    let Some(now) = get(db, kept.id)? else {
         return Ok(false);
     };
-    let mut kept = kept.clone();
-    kept.card = kept.card.or(now.card);
+    let card = now.card;
+    write(
+        db,
+        &Kept {
+            card,
+            ..kept.clone()
+        },
+    )?;
+    Ok(true)
+}
+
+pub fn set_card(db: &Connection, mut kept: Kept, card: Option<FinishCard>) -> anyhow::Result<()> {
+    kept.card = card;
+    write(db, &kept)
+}
+
+/// The session works again, so what Claude wrote for its card is not all of it any more.
+pub fn forget_cards(db: &Connection, session: &SessionId) -> anyhow::Result<()> {
+    for kept in of_session(db, session)? {
+        if kept.card.is_some() {
+            set_card(db, kept, None)?;
+        }
+    }
+    Ok(())
+}
+
+fn write(db: &Connection, kept: &Kept) -> anyhow::Result<()> {
     exec(
         db,
         "UPDATE landings SET json = ?2 WHERE id = ?1",
-        params![kept.id, serde_json::to_string(&kept)?],
-    )?;
-    Ok(true)
+        params![kept.id, serde_json::to_string(kept)?],
+    )
 }
 
 /// `false` when it was not kept any more.

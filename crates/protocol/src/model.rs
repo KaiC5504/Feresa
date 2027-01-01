@@ -141,11 +141,11 @@ pub struct DeleteCheck {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<MadeCheck>>", optional)]
     pub made: Vec<MadeCheck>,
-    /// The pull request Feresa still waits to merge, and would not merge any more.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub merging: Option<u32>,
-    /// It is merged, and what the project runs after a merge has not ended.
+    /// The pull requests Feresa still waits to merge, and would not merge any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub merging: Vec<u32>,
+    /// What the project runs after a merge has not ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub after_merge: bool,

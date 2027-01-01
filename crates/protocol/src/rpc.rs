@@ -422,7 +422,8 @@ pub struct FinishCard {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct FinishReport {
     pub safe: bool,
-    /// Nothing is left but the merge Feresa waits for. It checks again by itself after that.
+    /// Nothing is left but the merge Feresa waits for, or what runs after it. It checks again by
+    /// itself after that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub later: bool,
@@ -472,7 +473,7 @@ impl FinishReport {
         let mut text = format!("Not safe to remove yet:{}", dashed(&self.left));
         if self.later {
             return text
-                + "\nNothing else is left. Feresa checks again by itself after that and then shows the owner the card with what you wrote, so do not wait and do not call this again. Until then never say that the session is safe to remove, done with or can be deleted: say that Feresa shows it here once it is. End your turn.";
+                + "\nNothing else is left. Feresa checks again by itself after that and then shows the owner the card with what you wrote, so do not wait and do not call this again, unless you work on in this session before that: then call it again when that is done, or no card is shown. Until then never say that the session is safe to remove, done with or can be deleted: say that Feresa shows it here once it is. End your turn.";
         }
         if !self.facts.is_empty() {
             text += &format!("\nDone:{}", dashed(&self.facts));
@@ -926,8 +927,8 @@ methods! {
     /// The repositories in its sessions' temp folders that hold unsaved work, or have to stay, in
     /// the answer's `made`.
     ProjectRemoveCheck = "project.remove_check": ProjectRemoveCheckParams => DeleteCheck;
-    /// Its sessions' temp folders go with it; unsaved work in them that `agreed` does not tell of
-    /// answers `conflict`. Worktrees and the project's own folder stay.
+    /// Its sessions' temp folders go with it; unsaved work in them, or a pull request that waits to
+    /// be merged, that `agreed` does not tell of answers `conflict`. Worktrees and the project's own folder stay.
     ProjectRemove = "project.remove": ProjectRemoveParams => Empty;
     /// Changes the fields that are given.
     ProjectUpdate = "project.update": ProjectUpdateParams => Project;

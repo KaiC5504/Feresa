@@ -23,7 +23,7 @@ use crate::github::{self, PullNow};
 use crate::router::{bad_request, conflict, github_unavailable, internal};
 use crate::session_work::not_here;
 use crate::store::landings::{self as store, Kept, Step};
-use crate::store::{now_ms, sessions, work_through as by_itself};
+use crate::store::{now_ms, sessions, threads, work_through as by_itself};
 use crate::{Core, finish, git, lock, start_settings, work_through};
 
 /// GitHub can refuse a merge for a moment, such as while it works out whether there are conflicts.
@@ -65,14 +65,14 @@ pub(crate) struct Landings {
     acting: tokio::sync::Mutex<()>,
     /// The projects whose command runs.
     running: Mutex<HashSet<ProjectId>>,
-    /// The sessions Feresa checks by itself whether they are safe to remove.
-    finishing: Mutex<Vec<SessionId>>,
+    /// The rows whose session Feresa checks by itself right now.
+    checking: Mutex<HashSet<i64>>,
 }
 
 impl Landings {
     /// How many projects' commands run, and sessions are being checked after one.
     pub(crate) fn under_way(&self) -> u32 {
-        (lock(&self.running).len() + lock(&self.finishing).len()) as u32
+        (lock(&self.running).len() + lock(&self.checking).len()) as u32
     }
 }
 
@@ -109,7 +109,7 @@ pub(crate) async fn list(core: &Core) -> Result<Vec<Landing>, RpcError> {
 pub(crate) enum Stage {
     /// The pull request waits for its checks.
     Waits(u32),
-    /// It is merged, and the project's command is due or runs, or the session is being checked.
+    /// It is merged, and the project's command is due or runs.
     Merged(Option<u32>),
 }
 
@@ -139,19 +139,27 @@ impl Stage {
     }
 }
 
+/// `None` once the merge and the command are done.
 pub(crate) fn stage_in(kept: &[Kept]) -> Option<Stage> {
     let waits = kept.iter().find(|kept| kept.waits());
     let waits = waits.and_then(|kept| kept.pull).map(Stage::Waits);
-    waits.or_else(|| kept.last().map(|kept| Stage::Merged(kept.pull)))
+    let mut rest = kept.iter().rev();
+    let mut merged = || rest.find(|kept| matches!(kept.step, Step::Merged { .. }));
+    waits.or_else(|| merged().map(|kept| Stage::Merged(kept.pull)))
 }
 
-/// `None` once nothing of it is to come.
-pub(crate) async fn stage(core: &Core, session: &SessionId) -> anyhow::Result<Option<Stage>> {
+/// What keeps a chat with nothing to do from being done: `stage_in`, and then Feresa's own check.
+pub(crate) async fn busy_with(core: &Core, session: &SessionId) -> anyhow::Result<Option<Stage>> {
     let id = session.clone();
     let kept = core.store.call(move |db| store::of_session(db, &id));
-    let stage = stage_in(&kept.await?);
-    let finishing = || lock(&core.landings.finishing).contains(session);
-    Ok(stage.or_else(|| finishing().then_some(Stage::Merged(None))))
+    let kept = kept.await?;
+    let checked = || kept.last().map(|kept| Stage::Merged(kept.pull));
+    Ok(stage_in(&kept).or_else(checked))
+}
+
+/// While it is held nothing is merged, so what is read of the hand-overs stays so.
+pub(crate) async fn hold(core: &Core) -> tokio::sync::MutexGuard<'_, ()> {
+    core.landings.acting.lock().await
 }
 
 /// Keeps what Claude wrote for the card until nothing is to come. `false` when that is so already.
@@ -162,11 +170,13 @@ pub(crate) async fn finish_later(
 ) -> Result<bool, RpcError> {
     let session = session.clone();
     core.db(move |db| {
-        let Some(mut kept) = store::of_session(db, &session)?.pop() else {
+        let mut kept = store::of_session(db, &session)?;
+        kept.retain(|kept| kept.step != Step::Ended);
+        let Some(kept) = kept.pop() else {
             return Ok(false);
         };
-        kept.card = Some(card);
-        store::set(db, &kept)
+        store::set_card(db, kept, Some(card))?;
+        Ok(true)
     })
     .await
 }
@@ -387,7 +397,10 @@ pub(crate) async fn keep_going(core: Arc<Core>) {
         futures_util::future::join_all(looks).await;
         // Read again, as some may be merged now.
         match core.store.call(|db| store::list(db)).await {
-            Ok(all) => after::start_due(&core, &all, &mut commands),
+            Ok(all) => {
+                after::start_due(&core, &all, &mut commands);
+                check_ended(&core, all, &mut commands);
+            }
             Err(err) => tracing::error!("reading what follows a merge failed: {err:#}"),
         }
         let look = tokio::time::sleep(core.config.landing.look_every);
@@ -605,7 +618,7 @@ async fn end(core: &Core, kept: &Kept, next: Option<Step>) -> anyhow::Result<boo
 /// `text` is the line the chat gets.
 async fn merged(
     core: &Arc<Core>,
-    mut kept: Kept,
+    kept: Kept,
     session: &Session,
     text: String,
 ) -> anyhow::Result<()> {
@@ -614,84 +627,95 @@ async fn merged(
     let read = core.store.call(move |db| {
         let settings = start_settings::get(db, &of.project)?;
         let by_itself = by_itself::is_by_itself(db, &of.session)?;
-        Ok((settings.after_merge, by_itself, card_in(db, &of)?))
+        let now = store::get(db, of.id)?;
+        let finished = now.is_some_and(|now| now.card.is_some());
+        Ok((settings.after_merge, by_itself, finished))
     });
-    let (command, by_itself, card) = read.await?;
-    kept.card = card;
-    let next = command.is_some().then(|| Step::Merged { at_ms: now_ms() });
-    let ends = next.is_none();
-    if by_itself && kept.card.is_none() {
+    let (command, by_itself, finished) = read.await?;
+    let due = command.is_some().then(|| Step::Merged { at_ms: now_ms() });
+    if by_itself && !finished {
         // Told while it still counts as waiting, or it would be asked to go on in between.
         github::link_session_pull_or_log(core, &session.id).await;
         let text = format!(
             "#{number} is merged. Call finish_session now, with completed and how_to_test."
         );
         let told = tell(core, &kept, &text).await;
-        end(core, &kept, next).await?;
+        end(core, &kept, due).await?;
         return told.map_err(said);
     }
-    // Held before the row goes, so that the session counts as busy all the while.
-    let checks = ends.then(|| Finishing::of(core, &kept));
-    if !end(core, &kept, next).await? {
+    if !end(core, &kept, Some(due.unwrap_or(Step::Ended))).await? {
         return Ok(());
     }
     github::link_session_pull_or_log(core, &session.id).await;
     core.threads
         .say(core, &kept.chat, NoticeKind::Info, text)
         .await;
-    if let Some(checks) = checks {
-        check(core, &kept).await;
-        drop(checks);
-    }
     Ok(())
 }
 
-/// What Claude wrote for the card by now.
-fn card_in(db: &Connection, kept: &Kept) -> anyhow::Result<Option<FinishCard>> {
-    let all = store::of_session(db, &kept.session)?;
-    let now = all.into_iter().find(|it| it.id == kept.id);
-    Ok(now.and_then(|it| it.card))
-}
-
-/// While it is held, the session counts as busy: Feresa is about to check it by itself.
-struct Finishing {
-    core: Arc<Core>,
-    session: SessionId,
-}
-
-impl Finishing {
-    fn of(core: &Arc<Core>, kept: &Kept) -> Finishing {
-        lock(&core.landings.finishing).push(kept.session.clone());
-        Finishing {
-            core: core.clone(),
-            session: kept.session.clone(),
+/// Checks each session with nothing more to come, unless it is being checked already.
+fn check_ended(core: &Arc<Core>, all: Vec<Kept>, checks: &mut JoinSet<()>) {
+    for kept in all.into_iter().filter(|kept| kept.step == Step::Ended) {
+        if !lock(&core.landings.checking).insert(kept.id) {
+            continue;
         }
+        let checking = Checking(core.clone(), kept.id);
+        checks.spawn(async move {
+            if let Err(err) = check(&checking.0, kept).await {
+                tracing::error!("checking a session after its merge failed: {err:#}");
+            }
+        });
     }
 }
 
-impl Drop for Finishing {
+struct Checking(Arc<Core>, i64);
+
+impl Drop for Checking {
     fn drop(&mut self) {
-        let mut finishing = lock(&self.core.landings.finishing);
-        if let Some(at) = finishing.iter().position(|it| *it == self.session) {
-            finishing.swap_remove(at);
-        }
+        lock(&self.0.landings.checking).remove(&self.1);
     }
 }
 
-/// Shows that the session is safe to remove, or wakes its chat with what is left. Does nothing
-/// when Claude had not finished the session.
-async fn check(core: &Arc<Core>, kept: &Kept) {
-    let Some(card) = kept.card.clone() else {
-        return;
+/// Shows that the session is safe to remove, or wakes its chat with what is left. The row stays
+/// until one of the two is done, so a core that stops in between leaves it to the next one.
+async fn check(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
+    let of = kept.clone();
+    let read = core.store.call(move |db| {
+        let all = store::of_session(db, &of.session)?;
+        let card = all.iter().find(|it| it.id == of.id);
+        let card = card.and_then(|it| it.card.clone());
+        let session = sessions::get(db, &of.session)?;
+        let (Some(card), Some(session)) = (card, session) else {
+            // Claude had not finished it, or works on it again.
+            store::remove(db, of.id)?;
+            return Ok(None);
+        };
+        if let Some(newer) = all.into_iter().next_back().filter(|it| it.id != of.id) {
+            // It handed over more meanwhile, and is checked after that.
+            if newer.card.is_none() {
+                store::set_card(db, newer, Some(card))?;
+            }
+            store::remove(db, of.id)?;
+            return Ok(None);
+        }
+        let chats = threads::list(db, &of.session)?;
+        Ok(Some((card, session, chats)))
+    });
+    let Some((card, session, chats)) = read.await? else {
+        return Ok(());
     };
-    match finish_later(core, &kept.session, card.clone()).await {
-        Ok(false) => {}
-        // It handed over more meanwhile, and is checked after that.
-        Ok(true) => return,
-        Err(err) => tracing::error!("keeping a session's card failed: {}", err.message),
+    if not_here(&session.place).is_some() {
+        return Ok(());
     }
-    let why = match finish::by_itself(core, &kept.session).await {
-        Ok(report) if report.safe => {
+    for chat in chats {
+        // Such as Claude still writing its report. Looked at again once it has ended its turn.
+        if core.threads.doing(&chat.id).await.turn.is_some() {
+            return Ok(());
+        }
+    }
+    let why = match finish::by_itself(core, &kept.session, kept.id).await {
+        Ok(None) => return Ok(()),
+        Ok(Some(report)) if report.safe => {
             let body = ItemBody::SafeToRemove {
                 summary: card.summary,
                 facts: report.facts,
@@ -700,17 +724,16 @@ async fn check(core: &Arc<Core>, kept: &Kept) {
                 how_to_test: card.how_to_test,
                 status: StepStatus::Done,
             };
-            return core.threads.show(core, &kept.chat, body).await;
+            core.threads.show(core, &kept.chat, body).await;
+            return Ok(());
         }
-        Ok(report) => report.left.join("\n- "),
+        Ok(Some(report)) => report.left.join("\n- "),
         Err(err) => err.message,
     };
     let text = format!(
         "The merge is done, but this session is not safe to remove yet:\n- {why}\nSort that out and call finish_session again."
     );
-    if let Err(err) = tell(core, kept, &text).await {
-        tracing::warn!("a chat could not be told what is left: {}", err.message);
-    }
+    give_back(core, &kept, &text).await
 }
 
 /// Wakes the chat with what is in the way. It is told first, as a core that stops in between tells

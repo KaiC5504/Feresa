@@ -203,7 +203,17 @@ impl Work {
             head: head.trim().to_owned(),
         };
         assert_eq!(work.is_told().await, "go");
+        work.is_pushed();
+        work.lab.github();
         work
+    }
+
+    /// As git knows the branch after a push.
+    fn is_pushed(&self) {
+        let workdir = Path::new(&self.session.workdir);
+        let branch = lab::git(workdir, &["branch", "--show-current"]);
+        let pushed = format!("refs/remotes/origin/{}", branch.trim());
+        self.lab.git(&["update-ref", &pushed, &self.head]);
     }
 
     async fn hands_over(&mut self) -> Result<String, RpcError> {
@@ -300,15 +310,17 @@ impl Work {
 
     /// GitHub has the work on its main branch, for the next fetch.
     fn is_on_github(&self) {
-        let github = self.lab.folders.path().join("github.git");
-        let github = github.to_str().unwrap().replace('\\', "/");
+        let github = self.lab.github();
         self.lab
             .git(&["init", "-q", "--bare", "-b", "main", &github]);
         let work = format!("{}:refs/heads/main", self.head);
         self.lab.git(&["push", "-q", &github, &work]);
-        let instead = format!("url.{github}.insteadOf");
-        let origin = "https://github.com/o/app.git";
-        self.lab.git(&["config", &instead, origin]);
+    }
+
+    async fn has_card(&mut self) -> bool {
+        let items = self.items().await;
+        let mut bodies = items.iter().map(|item| &item.body);
+        bodies.any(|it| matches!(it, ItemBody::SafeToRemove { .. }))
     }
 
     /// The card Feresa put in the chat by itself.
@@ -320,11 +332,12 @@ impl Work {
             if let Some(card) = cards.next() {
                 return card;
             }
-            assert!(
-                started.elapsed() < TIMEOUT,
-                "no card: {:?}",
-                self.lines().await
-            );
+            while let Ok(input) = self.agent.input.try_recv() {
+                if let Input::Send { text, .. } = input {
+                    panic!("the chat was woken in place of a card: {text}");
+                }
+            }
+            assert!(started.elapsed() < TIMEOUT, "no card");
             feresa_testing::look_again().await;
         }
     }
@@ -667,6 +680,113 @@ async fn what_is_left_after_the_merge_wakes_the_chat_and_shows_no_card() {
     work.lab.stop().await;
 }
 
+/// Else the card of before would say that the session can go, with what the owner asked for since.
+#[tokio::test]
+async fn a_message_before_the_merge_takes_the_card_back() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    assert!(work.finishes().await.later);
+    work.ends_turn().await;
+    let chat = work.chat.clone();
+    work.client.send(&chat).await;
+    assert_eq!(work.is_told().await, "go");
+    work.ends_turn().await;
+    work.is_on_github();
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.until_line("Merged #12").await;
+    let why = "nothing may come, and on a slow machine it comes even less";
+    feresa_testing::pause(Duration::from_millis(300), why).await;
+    assert!(!work.has_card().await);
+    assert!(!work.is_safe().await);
+    work.was_told_nothing();
+
+    assert!(work.finishes().await.safe);
+    assert!(work.is_safe().await);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_merge_during_the_turn_is_checked_once_the_turn_has_ended() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    assert!(work.finishes().await.later);
+    work.is_on_github();
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.until_line("Merged #12").await;
+    let why = "nothing may come, and on a slow machine it comes even less";
+    feresa_testing::pause(Duration::from_millis(300), why).await;
+    assert!(!work.has_card().await);
+    work.ends_turn().await;
+    work.until_card().await;
+    assert!(work.is_safe().await);
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_card_still_comes_after_a_restart() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    assert!(work.finishes().await.later);
+    work.ends_turn().await;
+    work.is_on_github();
+    work.lab = work.lab.restart().await;
+    work.client = work.lab.client().await;
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.until_card().await;
+    assert!(work.is_safe().await);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_whose_command_failed_is_not_safe() {
+    let mut work = Work::new().await;
+    work.runs_after_a_merge("exit 3").await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    assert!(work.finishes().await.later);
+    work.ends_turn().await;
+    work.is_on_github();
+    pull_is("OPEN", &work.head, &[PASSED]);
+    let told = work.is_told().await;
+    assert!(told.contains("ended with exit code 3"), "{told}");
+    let why = "nothing may come, and on a slow machine it comes even less";
+    feresa_testing::pause(Duration::from_millis(300), why).await;
+    assert!(!work.has_card().await);
+    assert!(!work.is_safe().await);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn removing_a_project_whose_merge_waits_has_to_be_agreed_to() {
+    let mut work = Work::new().await;
+    pull_is("OPEN", &work.head, &[RUNS]);
+    work.hands_over().await.unwrap();
+    work.ends_turn().await;
+    let project_id = work.project.id.clone();
+    let remove = |agreed: Option<String>| ProjectRemoveParams {
+        project_id: project_id.clone(),
+        agreed,
+    };
+    let refused = work.client.call::<ProjectRemove>(remove(None)).await;
+    let refused = refused.unwrap_err().message;
+    assert!(refused.contains("waits to merge #12"), "{refused}");
+    let params = ProjectRemoveCheckParams {
+        project_id: project_id.clone(),
+    };
+    let told = work.client.call::<ProjectRemoveCheck>(params).await;
+    let told = told.unwrap();
+    assert_eq!(told.merging, [12]);
+    let removed = work.client.call::<ProjectRemove>(remove(told.id)).await;
+    removed.unwrap();
+    assert!(work.waiting().await.is_empty());
+    assert!(merges().is_empty());
+    work.lab.stop().await;
+}
+
 /// Something else that is left is told at once, while Claude is there to sort it out.
 #[tokio::test]
 async fn work_that_is_not_saved_is_told_before_the_merge() {
@@ -682,26 +802,23 @@ async fn work_that_is_not_saved_is_told_before_the_merge() {
 }
 
 #[tokio::test]
-async fn an_open_pull_request_is_not_safe_and_a_hand_over_takes_it_back() {
+async fn a_merge_that_is_called_off_is_not_safe_and_a_hand_over_takes_safe_back() {
     let mut work = Work::new().await;
     pull_is("OPEN", &work.head, &[RUNS]);
     work.hands_over().await.unwrap();
     work.asks(true).await.unwrap();
-    // As after a merge by hand, so that the branch alone would be safe.
-    let on_main = ["update-ref", "refs/heads/main", &work.head];
-    work.lab.git(&on_main);
     let report = work.finishes().await;
     assert!(!report.safe && !report.later, "{report:?}");
     assert!(
-        report.left[0].contains("#12 is not merged yet"),
+        report.left[0].contains("pushed but not merged"),
         "{report:?}"
     );
 
-    pull_is("MERGED", &work.head, &[PASSED]);
-    let report = work.finishes().await;
-    assert!(report.safe, "{report:?}");
+    // Merged by hand.
+    let on_main = ["update-ref", "refs/heads/main", &work.head];
+    work.lab.git(&on_main);
+    assert!(work.finishes().await.safe);
     assert!(work.is_safe().await);
-    pull_is("OPEN", &work.head, &[RUNS]);
     work.hands_over().await.unwrap();
     assert!(!work.is_safe().await);
     work.lab.stop().await;
@@ -728,7 +845,7 @@ async fn deleting_a_session_whose_merge_waits_has_to_be_agreed_to() {
         work.client.call::<SessionDelete>(params).await
     };
     let before = check(&mut work).await;
-    assert_eq!(before.merging, None);
+    assert!(before.merging.is_empty());
     pull_is("OPEN", &work.head, &[RUNS]);
     work.hands_over().await.unwrap();
     for agreed in [None, before.id] {
@@ -741,7 +858,7 @@ async fn deleting_a_session_whose_merge_waits_has_to_be_agreed_to() {
     assert_eq!(work.waiting().await.len(), 1);
 
     let told = check(&mut work).await;
-    assert_eq!(told.merging, Some(12));
+    assert_eq!(told.merging, [12]);
     delete(&mut work, told.id).await.unwrap();
     assert!(work.waiting().await.is_empty());
     assert!(merges().is_empty());

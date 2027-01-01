@@ -25,7 +25,7 @@ use crate::session_work::on_the_move;
 use crate::starts::Start;
 use crate::store::outside::{Pull, take_code};
 use crate::store::sessions::{self as store, Place};
-use crate::store::{made as made_store, new_id, now_ms, projects, threads};
+use crate::store::{landings, made as made_store, new_id, now_ms, projects, threads};
 use crate::threads::Scope;
 use crate::worktrees::{Agreed, FetchFailed, Losses, Made, Removed, Survey};
 use crate::{
@@ -446,11 +446,10 @@ async fn delete_check(ctx: Ctx, params: SessionDeleteCheckParams) -> Result<Dele
         .into_iter()
         .map(|folder| made_check(folder, &mut losses))
         .collect();
-    let stage = landing::stage(&ctx.core, &session.id);
-    let stage = stage.await.map_err(internal)?;
-    let merging = stage.and_then(Stage::merging);
-    losses.merging = merging;
-    let told = worktree.is_some() || !made.is_empty() || merging.is_some();
+    let stage = stage(&ctx.core, &session.id).await?;
+    let merging: Vec<u32> = stage.and_then(Stage::merging).into_iter().collect();
+    losses.merging.clone_from(&merging);
+    let told = worktree.is_some() || !made.is_empty() || !merging.is_empty();
     let id = told.then(|| remember(&ctx.core, losses));
     Ok(DeleteCheck {
         worktree,
@@ -458,9 +457,15 @@ async fn delete_check(ctx: Ctx, params: SessionDeleteCheckParams) -> Result<Dele
         id,
         unreadable,
         made,
+        after_merge: stage.is_some() && merging.is_empty(),
         merging,
-        after_merge: stage.is_some() && merging.is_none(),
     })
+}
+
+async fn stage(core: &Core, id: &SessionId) -> Result<Option<Stage>, RpcError> {
+    let id = id.clone();
+    let kept = core.db(move |db| landings::of_session(db, &id)).await?;
+    Ok(landing::stage_in(&kept))
 }
 
 /// Tells of the folder, adding what would be lost with it.
@@ -514,8 +519,8 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
     let shared = shares_worktree(&ctx.core, &session).await?;
     let sent = is_as_sent(&ctx.core, &session).await;
     let ensure_nothing_lost = async |shared: bool| {
-        let stage = landing::stage(&ctx.core, &session.id);
-        if let Some(number) = stage.await.map_err(internal)?.and_then(Stage::merging)
+        let stage = stage(&ctx.core, &session.id).await?;
+        if let Some(number) = stage.and_then(Stage::merging)
             && !agreed.covers_merge(number)
         {
             return Err(conflict(format!(
@@ -570,6 +575,8 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
     moves::forget_work(&ctx.core, &session).await;
     let id = params.session_id.clone();
     let has_leftover = left.is_some();
+    // One being merged right now is merged, and what follows it still runs.
+    let held = landing::hold(&ctx.core).await;
     let deleted = ctx
         .core
         .change(move |db, out| {
@@ -586,7 +593,7 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
             Ok(deleted.then(|| threads.collect::<Vec<_>>()))
         })
         .await?;
-    drop(removing);
+    drop((removing, held));
     if has_leftover {
         ctx.core.leftover_added.notify_one();
     }

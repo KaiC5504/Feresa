@@ -17,6 +17,7 @@ use crate::Core;
 use crate::chats;
 use crate::copied;
 use crate::git;
+use crate::landing;
 use crate::made::{self, Found, Kind};
 use crate::moves;
 use crate::paths::{self, FolderError};
@@ -28,6 +29,7 @@ use crate::router::{
 };
 use crate::session_work::on_the_move;
 use crate::start_settings;
+use crate::store::landings::{self, Step};
 use crate::store::projects::{self as store, NewProject};
 use crate::store::{made as made_store, sessions, threads};
 use crate::threads::Scope;
@@ -132,9 +134,19 @@ async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empty, RpcError
         }
     }
     let id = params.project_id.clone();
+    let covers = agreed.clone();
+    let held = landing::hold(&ctx.core).await;
     let removed = ctx
         .core
         .change(move |db, out| {
+            let handed = landings::list(db)?.into_iter();
+            let mut waits = handed.filter(|kept| kept.project == id && kept.waits());
+            let lost = waits.find_map(|kept| kept.pull.filter(|it| !covers.covers_merge(*it)));
+            if let Some(number) = lost {
+                return Err(refuse(conflict(format!(
+                    "Feresa still waits to merge #{number}, and would not merge it any more. Remove the project again to see all it would lose."
+                ))));
+            }
             // Under the lock a session's place is written under, so none sets off meanwhile.
             let in_project = sessions::list(db, Some(&id))?;
             ensure_settled(&in_project).map_err(refuse)?;
@@ -157,6 +169,7 @@ async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empty, RpcError
             Ok(removed.then_some((in_project, threads, temps)))
         })
         .await?;
+    drop(held);
     let Some((in_project, threads, temps)) = removed else {
         return Err(no_such_project());
     };
@@ -195,14 +208,21 @@ async fn remove_check(ctx: Ctx, params: ProjectRemoveCheckParams) -> Result<Dele
         .map(|folder| made_check(folder, &mut losses))
         .collect();
     made.retain(|one| one.uncommitted > 0 || one.unbranched > 0 || one.stays.is_some());
+    let mut handed = ctx.core.db(|db| landings::list(db)).await?;
+    handed.retain(|kept| kept.project == params.project_id);
+    let waits = handed.iter().filter(|kept| kept.waits());
+    let merging: Vec<u32> = waits.filter_map(|kept| kept.pull).collect();
+    losses.merging.clone_from(&merging);
     Ok(DeleteCheck {
         worktree: None,
         shared: false,
         id: Some(remember(&ctx.core, losses)),
         unreadable: None,
         made,
-        merging: None,
-        after_merge: false,
+        merging,
+        after_merge: handed
+            .iter()
+            .any(|kept| matches!(kept.step, Step::Merged { .. })),
     })
 }
 

@@ -192,6 +192,7 @@ impl Run {
         lab.git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
         let mut client = lab.client().await;
         let project = client.project(&lab.repo()).await;
+        lab.github();
         Run {
             lab,
             client,

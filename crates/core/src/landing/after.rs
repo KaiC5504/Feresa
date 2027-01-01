@@ -11,7 +11,7 @@ use feresa_protocol::{
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::{Finishing, check, millis, tell};
+use super::{millis, tell};
 use crate::router::{bad_request, conflict, not_found, refuse};
 use crate::runs::Shell;
 use crate::store::landings::{self as store, Kept, Step};
@@ -149,7 +149,8 @@ pub(super) fn start_due(core: &Arc<Core>, all: &[Kept], commands: &mut JoinSet<(
         if !lock(&core.landings.running).insert(project.clone()) {
             continue;
         }
-        let its = |it: &&Kept| !it.waits() && it.project == project;
+        let is_due = |it: &Kept| matches!(it.step, Step::Merged { .. });
+        let its = |it: &&Kept| is_due(it) && it.project == project;
         let ids: Vec<i64> = all.iter().filter(its).map(|it| it.id).collect();
         let runs = Runs {
             core: core.clone(),
@@ -211,28 +212,22 @@ impl Runs {
             }
             Some(Err(why)) => told = self.tell_one(&merged, &why).await,
         }
-        // Held before the rows go, so that the sessions count as busy all the while.
-        let checks: Vec<_> = merged.iter().map(|it| Finishing::of(core, it)).collect();
         ids = merged.iter().map(|kept| kept.id).collect();
-        let forget = core.store.call(move |db| {
-            // Claude may have finished a session while the command ran.
+        let next = core.store.call(move |db| {
             let mut ended = store::list(db)?;
             ended.retain(|kept| ids.contains(&kept.id));
-            for id in ids {
-                store::remove(db, id)?;
+            for mut kept in ended {
+                // The one that looks into the failure finishes again after that.
+                if told.as_ref() == Some(&kept.session) {
+                    store::remove(db, kept.id)?;
+                } else {
+                    kept.step = Step::Ended;
+                    store::set(db, &kept)?;
+                }
             }
-            Ok(ended)
+            Ok(())
         });
-        let ended = forget.await?;
-        for (at, kept) in ended.iter().enumerate() {
-            let newer = ended[at + 1..].iter().any(|it| it.session == kept.session);
-            // The one that looks into the failure finishes again after that.
-            if !newer && told.as_ref() != Some(&kept.session) {
-                check(core, kept).await;
-            }
-        }
-        drop(checks);
-        Ok(())
+        next.await
     }
 
     /// The chat merged last that can still be told. When all of them are gone, the project's

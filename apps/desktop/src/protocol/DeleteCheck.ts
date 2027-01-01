@@ -23,10 +23,10 @@ unreadable?: string,
  */
 made?: Array<MadeCheck>, 
 /**
- * The pull request Feresa still waits to merge, and would not merge any more.
+ * The pull requests Feresa still waits to merge, and would not merge any more.
  */
-merging?: number, 
+merging?: Array<number>, 
 /**
- * It is merged, and what the project runs after a merge has not ended.
+ * What the project runs after a merge has not ended.
  */
 after_merge?: boolean, };

@@ -615,8 +615,8 @@ pub struct Losses {
     /// The branch's commits that are on neither its base nor a remote.
     branch: HashSet<String>,
     unmerged: bool,
-    /// The pull request Feresa would not merge any more.
-    pub(crate) merging: Option<u32>,
+    /// The pull requests Feresa would not merge any more.
+    pub(crate) merging: Vec<u32>,
 }
 
 impl Losses {
@@ -955,7 +955,7 @@ async fn commits(folder: &Path, revisions: &[&str]) -> anyhow::Result<HashSet<St
 }
 
 /// The commits of the session's branch that are on neither its base nor a remote, and whether
-/// the branch is merged into its base.
+/// the branch is merged into its base, here or on `origin` as last fetched.
 async fn branch_state(
     repo: &Path,
     branch: &str,
@@ -968,15 +968,13 @@ async fn branch_state(
     }
     let unpushed = commits(repo, &revisions).await?;
     // A session started on a detached HEAD has a bare commit as its base, which keeps nothing.
-    for base in [format!("refs/heads/{base}"), format!("refs/remotes/{base}")] {
-        if commit_exists(repo, &base).await? {
-            let merged =
-                git::output(repo, &["merge-base", "--is-ancestor", &branch, &base]).await?;
-            return match merged.status.code() {
-                Some(0) => Ok((unpushed, true)),
-                Some(1) => Ok((unpushed, false)),
-                _ => anyhow::bail!("git merge-base failed: {}", last_line(&merged.stderr)),
-            };
+    for base in [
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/{base}"),
+        format!("refs/remotes/origin/{base}"),
+    ] {
+        if commit_exists(repo, &base).await? && is_ancestor(repo, &branch, &base).await? {
+            return Ok((unpushed, true));
         }
     }
     Ok((unpushed, false))
@@ -1030,7 +1028,7 @@ impl Agreed {
     pub(crate) fn covers_merge(&self, number: u32) -> bool {
         match self {
             Agreed::Anything => true,
-            Agreed::Losses(agreed) => agreed.merging == Some(number),
+            Agreed::Losses(agreed) => agreed.merging.contains(&number),
             Agreed::Nothing => false,
         }
     }

@@ -1124,7 +1124,7 @@ describe("deleting a worktree session", () => {
       name === "session.delete_check" ? { id: "check-toast", after_merge: true } : request(name, params);
     await settle();
     const dialog = await ask(view, /Windows toast when done/);
-    dialog.getByText(/What runs after its merge has not ended/);
+    dialog.getByText(/What runs after a merge has not ended/);
     fireEvent.click(dialog.getByRole("button", { name: "Delete anyway" }));
     await settle();
     expect(called(conn, "session.delete").map((c) => c.params)).toEqual([{ session_id: "toast", agreed: "check-toast" }]);
@@ -1421,13 +1421,16 @@ describe("deleting a worktree session", () => {
   it("removing_a_project_names_the_unsaved_work_in_its_sessions_temp_files", async () => {
     const stays = extra("held", { stays: "it is locked, or a program works in it" });
     const projectTemps = { lockbox: [extra("scratch", { unbranched: 1 }), stays] };
-    const { conn, view } = show({ ...fixtures, projectTemps });
+    const session = fixtures.sessions.find((it) => it.project_id === "lockbox")!;
+    const landings = [{ session_id: session.id, pull: 7, done: 0, total: 0 }];
+    const { conn, view } = show({ ...fixtures, projectTemps, landings });
     await settle();
     fireEvent.click(view.getByRole("button", { name: "More for Lockbox" }));
     fireEvent.click(view.getByRole("menuitem", { name: "Remove project" }));
     await settle();
     const dialog = within(view.getByRole("dialog", { name: /Lockbox/ }));
     expect(dialog.getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "Pull request #7 is not merged yet, and Feresa will not merge it any more",
       "scratch1 commit found nowhere else",
       `${stays.path} stays: it is locked, or a program works in it`,
     ]);

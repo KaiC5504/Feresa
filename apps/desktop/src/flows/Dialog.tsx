@@ -234,6 +234,14 @@ function StayingFolders(props: { label: string; folders: MadeCheck[] }) {
   );
 }
 
+/** The merges that deleting would call off, and what still follows one. */
+function landingLosses(check?: DeleteCheck): string[] {
+  const merging = (check?.merging ?? []).map(
+    (pull) => `Pull request #${pull} is not merged yet, and Feresa will not merge it any more`,
+  );
+  return check?.after_merge ? [...merging, "What runs after a merge has not ended, and no Claude could fix a failure"] : merging;
+}
+
 /**
  * Removing a project: its sessions' temp files go too, so unsaved work in them is named first. As
  * with deleting a session, a press before the check answers agrees to no loss.
@@ -252,7 +260,9 @@ export function RemoveProjectDialog(props: {
   const made = () => (check.state === "ready" ? (check().made ?? []) : []);
   const lost = () => made().filter((one) => one.stays === undefined);
   const staying = () => made().filter((one) => one.stays !== undefined);
-  const wouldLose = () => lost().length > 0 || props.unsaved.length > 0 || props.editor !== undefined;
+  const landing = () => landingLosses(check.state === "ready" ? check() : undefined);
+  const agrees = () => lost().length > 0 || landing().length > 0;
+  const wouldLose = () => agrees() || props.unsaved.length > 0 || props.editor !== undefined;
   const reread = createReread(wouldLose);
 
   return (
@@ -261,10 +271,11 @@ export function RemoveProjectDialog(props: {
       body={`Its sessions, their chats and their temp files are removed from Feresa. ${KEPT}`}
       action={wouldLose() ? "Remove anyway" : "Remove project"}
       held={reread()}
-      onConfirm={() => props.onRemove(lost().length > 0 ? check()?.id : undefined)}
+      onConfirm={() => props.onRemove(agrees() ? check()?.id : undefined)}
       onFailed={() => void refetch()}
       onClose={props.onClose}
     >
+      <Losses of={landing()} />
       <UnsavedFiles paths={props.unsaved} editor={props.editor} />
       <LosingFolders label="In those temp files, saved nowhere else:" folders={lost()} />
       <StayingFolders label="Not removed:" folders={staying()} />
@@ -310,7 +321,8 @@ export function DeleteSessionDialog(props: {
   const here = () => found()?.here;
   const losingHere = () => losingIn(here() ?? {});
   const stayingHere = () => (here()?.made ?? []).filter((one) => one.stays !== undefined);
-  const losesHere = () => losingHere().length > 0 || here()?.unreadable !== undefined;
+  const landingHere = () => landingLosses(here());
+  const losesHere = () => losingHere().length > 0 || landingHere().length > 0 || here()?.unreadable !== undefined;
   // Only a hint beside each folder, so failing to count them holds nothing up.
   const [sizes, { refetch: recount }] = createResource(() => props.sizes().catch(() => []));
   const checking = () => check.state !== "ready" && check.state !== "errored";
@@ -335,7 +347,7 @@ export function DeleteSessionDialog(props: {
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
     if (props.unsaved.length > 0 || props.editor !== undefined || losesHere()) return true;
-    if (found()?.merging !== undefined || found()?.after_merge) return true;
+    if (landingLosses(found()).length > 0) return true;
     if (unreadable() !== undefined || made().some((one) => lostIn(one) !== "")) return true;
     const w = worktree();
     if (w === undefined) return false;
@@ -348,13 +360,9 @@ export function DeleteSessionDialog(props: {
   };
   /** What goes with the session's own worktree and branch. */
   const losses = () => {
-    const merging = found()?.merging;
-    const landing = [
-      merging !== undefined && `Pull request #${merging} is not merged yet, and Feresa will not merge it any more`,
-      found()?.after_merge && "What runs after its merge has not ended, and its Claude could not fix a failure",
-    ];
+    const landing = landingLosses(found());
     const w = worktree();
-    if (w === undefined) return landing.filter(Boolean);
+    if (w === undefined) return landing;
     return [
       ...landing,
       ...lossesOf(w),
@@ -428,9 +436,7 @@ export function DeleteSessionDialog(props: {
       </Show>
       <Show when={losses().length > 0}>
         <Show when={props.checkHere && props.device}>{(device) => <p class="dialog-lead">Lost on {device()}:</p>}</Show>
-        <ul class="dialog-losses">
-          <For each={losses()}>{(loss) => <li>{loss}</li>}</For>
-        </ul>
+        <Losses of={losses()} />
       </Show>
       <UnsavedFiles paths={props.unsaved} editor={props.editor} />
       <p class="dialog-made-label">
@@ -442,6 +448,7 @@ export function DeleteSessionDialog(props: {
           {(one) => <MadeRow name={one.kind === "chat" ? "This chat's files" : nameOf(one.path)} size={sizeOf(one.path)} made={one} />}
         </For>
       </ul>
+      <Losses of={landingHere()} />
       <LosingFolders label="Lost on this device, saved nowhere else:" folders={losingHere()} />
       <StayingFolders label="Not removed on this device:" folders={stayingHere()} />
       <Show when={!unknown() && branch() !== ""}>
@@ -461,6 +468,16 @@ export function DeleteSessionDialog(props: {
         </Show>
       </Show>
     </Dialog>
+  );
+}
+
+function Losses(props: { of: (string | false)[] }) {
+  return (
+    <Show when={props.of.length > 0}>
+      <ul class="dialog-losses">
+        <For each={props.of}>{(loss) => <li>{loss}</li>}</For>
+      </ul>
+    </Show>
   );
 }
 

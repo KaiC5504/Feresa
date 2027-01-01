@@ -818,10 +818,14 @@ export function createFakeConnection(seed: {
       emit("session.changed", withUnread(session));
       return closeProposal(proposal_id, { state: "created", name, project_id: created.id, path });
     },
-    "project.remove_check": ({ project_id }) => ({
-      id: `check-${project_id}`,
-      made: seed.projectTemps?.[project_id],
-    }),
+    "project.remove_check": ({ project_id }) => {
+      const its = new Set(sessions.filter((s) => s.project_id === project_id).map((s) => s.id));
+      return {
+        id: `check-${project_id}`,
+        made: seed.projectTemps?.[project_id],
+        merging: landings.filter((it) => its.has(it.session_id)).map((it) => it.pull),
+      };
+    },
     "project.remove": ({ project_id }) => {
       if (!projects.some((p) => p.id === project_id))
         throw new RpcFailure("not_found", "That project is not in Feresa.");
@@ -928,7 +932,8 @@ export function createFakeConnection(seed: {
       const worktree = session.worktree;
       const made = seed.made?.[session_id];
       const id = `check-${session_id}`;
-      const merging = landings.find((it) => it.session_id === session_id)?.pull;
+      const waits = landings.filter((it) => it.session_id === session_id).map((it) => it.pull);
+      const merging = waits.length > 0 ? waits : undefined;
       if (!worktree?.made_by_feresa) return made === undefined && merging === undefined ? {} : { id, made, merging };
       return {
         id,
