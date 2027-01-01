@@ -34,6 +34,8 @@ export class Elsewhere {
   private line: Line | undefined;
   private shows: Shows = { id: null, holes: [] };
   private pid: number | undefined;
+  /** An older window of a build that cannot zoom takes areas this much larger. */
+  private larger = 1;
   /** The pages it has told of. */
   private readonly known = new Set<string>();
   private loaded: (() => void) | undefined;
@@ -167,7 +169,26 @@ export class Elsewhere {
 
   private async show(shows: Shows) {
     this.shows = shows;
-    if (this.pid !== undefined) await this.line!.ask("shows", shows);
+    if (this.pid === undefined) return;
+    const { larger } = this;
+    const real = <T extends Area>(box: T): T => ({
+      ...box,
+      x: box.x * larger,
+      y: box.y * larger,
+      width: box.width * larger,
+      height: box.height * larger,
+      radius: box.radius * larger,
+    });
+    await this.line!.ask("shows", { ...shows, area: shows.area && real(shows.area), holes: shows.holes.map(real) });
+  }
+
+  private async zoomOlder(factor: number) {
+    await this.switched;
+    const call: Call = { method: "zoomWindow", args: [factor] };
+    const larger = await this.line!.ask("call", call).then(() => 1, () => factor);
+    if (larger === this.larger) return;
+    this.larger = larger;
+    await this.show(this.shows);
   }
 
   /** The next interface knows nothing of the pages there, so they come over first, with what they can hand over. */
@@ -209,6 +230,11 @@ export class Elsewhere {
   }
 
   readonly commands: Commands = {
+    window_zoom: ({ factor }: { factor: number }) => {
+      this.shell.zoom(factor);
+      // The interface asks before it is drawn, and the older window lets go only after that.
+      void this.zoomOlder(factor).catch(() => {});
+    },
     pages_given: () => {
       const { carried } = this;
       this.carried = undefined;

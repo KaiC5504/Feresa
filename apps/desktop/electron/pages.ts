@@ -592,6 +592,10 @@ export class Pages {
       return image === undefined || image.isEmpty() ? null : `data:image/jpeg;base64,${image.toJPEG(80).toString("base64")}`;
     },
     browser_local_pages: ({ workdir, paths }: { workdir: string; paths: string[] }) => native.localPages(workdir, paths),
+    window_zoom: ({ factor }: { factor: number }) => {
+      this.shell.zoom(factor);
+      for (const page of this.pages.values()) if (page.alive) this.zoomForSite(page);
+    },
     browser_settle: ({ tabs }: { tabs: string[] }) => this.settle(tabs),
     /** Whether the page comes back with its history, which it can only do as the first thing it loads. */
     browser_carries: ({ id }: { id: string }) => this.carried.has(id),

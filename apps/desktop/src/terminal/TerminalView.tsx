@@ -16,15 +16,17 @@ import "./TerminalView.css";
 const RESIZE_EVERY_MS = 50;
 /** The minimum of the app's own scrollbars, clear border included. */
 const SLIDER_MIN = 44;
-const FONT_SIZE = 12.5;
 const SHELL_SAYS = 6973;
 
 /**
  * The app's own Ctrl shortcuts, which a focused terminal leaves to the window. Ctrl+W stays the
  * shell's (it deletes a word there), and so does every Ctrl+Shift key but these.
  */
-const APP_KEYS = new Set(["Tab", "KeyB", "KeyT", "KeyN", "Backquote"]);
-const APP_SHIFT_KEYS = new Set(["Tab", "KeyB"]);
+const APP_KEYS = new Set([
+  ...["Tab", "KeyB", "KeyT", "KeyN", "Backquote"],
+  ...["Equal", "NumpadAdd", "Minus", "NumpadSubtract", "Digit0", "Numpad0"],
+]);
+const APP_SHIFT_KEYS = new Set(["Tab", "KeyB", "Equal"]);
 
 /** As Windows Terminal pastes a dropped path: in quotes when it has a space. */
 const shellPath = (path: string) => (/\s/.test(path) ? `"${path}"` : path);
@@ -53,14 +55,15 @@ export function TerminalView(props: {
 
   onMount(() => {
     const id = props.terminalId;
-    const font = token("--font-code") || "monospace";
+    const font = token("--font-terminal") || "monospace";
+    const fontSize = parseFloat(token("--fs-terminal")) || 12.5;
     const follow = (event: MouseEvent, uri: string) => {
       // xterm reports every button's click on a link.
       if (event.button === 0) openUrl(uri, { outside: event.ctrlKey });
     };
     term = new Terminal({
       fontFamily: font,
-      fontSize: FONT_SIZE,
+      fontSize,
       // For links a program marks itself (OSC 8); xterm's own way opens a window, which Feresa refuses.
       linkHandler: { activate: follow },
       // xterm sizes its scrollbar, and the fit addon its columns, by the overview ruler's width.
@@ -191,7 +194,7 @@ export function TerminalView(props: {
     };
     // xterm measures its cell on open and on a resize, not when a font finishes loading: opened
     // before the font is in, it fits the columns of a fallback font and keeps them.
-    const fontLoaded = document.fonts?.load(`${FONT_SIZE}px ${font}`);
+    const fontLoaded = document.fonts?.load(`${fontSize}px ${font}`);
     if (fontLoaded === undefined) open();
     else void fontLoaded.catch(() => {}).then(open);
 

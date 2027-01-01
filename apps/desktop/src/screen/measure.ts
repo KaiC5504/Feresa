@@ -1,3 +1,5 @@
+import { screenRatio } from "../ui/pixelRatio";
+
 export type ScreenHere = { width: number; height: number; hz: number };
 
 const FRAMES = 24;
@@ -28,8 +30,8 @@ export async function measureScreen(): Promise<ScreenHere> {
     requestAnimationFrame(next);
   });
   return {
-    width: Math.round(screen.width * devicePixelRatio),
-    height: Math.round(screen.height * devicePixelRatio),
+    width: Math.round(screen.width * screenRatio()),
+    height: Math.round(screen.height * screenRatio()),
     hz: rateOf(times) ?? USUAL_HZ,
   };
 }

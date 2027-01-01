@@ -31,10 +31,12 @@
   --dock-gap: 16px;
   /* The quiet line under the composer, and the account warning under that when there is one. */
   --meta-h: 32px;
+  --fs: var(--fs-chat);
   position: relative;
   flex-direction: column;
   height: 100%;
   container-type: size;
+  font-size: var(--fs);
 }
 
 /* The list's own place, under what waits on top of the chat. */

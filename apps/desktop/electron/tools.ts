@@ -190,7 +190,8 @@ export class Tools {
     if (area === undefined || window === undefined || window.isDestroyed()) return false;
     const mouse = screens.getCursorScreenPoint();
     const at = window.getContentBounds();
-    const [x, y] = [mouse.x - at.x - area.x, mouse.y - at.y - area.y];
+    const zoom = window.webContents.getZoomFactor();
+    const [x, y] = [(mouse.x - at.x) / zoom - area.x, (mouse.y - at.y) / zoom - area.y];
     return x >= 0 && y >= 0 && x < area.width && y < area.height;
   }
 

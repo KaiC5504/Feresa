@@ -449,8 +449,9 @@ export function hostPages() {
     onFileDrag,
     window: { minimize: nothing, toggleMaximize: nothing, close: nothing, isMaximized: () => false },
   });
+  const all = { ...browser, zoomWindow: (factor: number) => invoke("window_zoom", { factor }) };
   return async (method: string, args: unknown[]) => {
-    const work = Reflect.get(browser, method) as unknown;
+    const work = Reflect.get(all, method) as unknown;
     if (typeof work !== "function") throw new Error(`The window from before the update has no ${method}.`);
     return (work as (...all: unknown[]) => unknown)(...args);
   };

@@ -1,0 +1,184 @@
+.look-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 6px 28px 28px;
+  container-type: inline-size;
+}
+
+.look-page:focus {
+  outline: none;
+}
+
+.look-head {
+  flex: none;
+  justify-content: space-between;
+  height: 40px;
+}
+
+.look-title {
+  font: 600 var(--fs-title) / 1.15 var(--font-title);
+  letter-spacing: -0.02em;
+}
+
+.look-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  min-height: 0;
+}
+
+/* Always in Feresa's own font: a pick must not move what it was made with. */
+.look-set {
+  min-height: 0;
+  padding-right: 8px;
+  overflow-y: auto;
+  font-family: "Geist", system-ui, sans-serif;
+}
+
+.look-part + .look-part {
+  margin-top: 24px;
+}
+
+.look-part-head {
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.look-part-head h2 {
+  font-weight: 600;
+}
+
+.look-stepper {
+  flex: none;
+  height: 32px;
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  font-size: 13px;
+}
+
+.look-stepper button {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.look-stepper button:hover {
+  background: var(--btn-dark-hover);
+  color: var(--text);
+}
+
+.look-stepper button[aria-disabled="true"] {
+  background: none;
+  color: var(--text-3);
+  opacity: 0.45;
+  cursor: default;
+}
+
+.look-stepper output {
+  min-width: 56px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.look-fonts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.look-font {
+  position: relative;
+  min-width: 0;
+  padding: 11px 13px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.look-font:hover {
+  background: var(--composer);
+}
+
+.look-font:has(:checked) {
+  border-color: var(--text);
+  background: var(--raised);
+}
+
+.look-font:has(:focus-visible) {
+  outline: 2px solid var(--text-2);
+  outline-offset: 2px;
+}
+
+.look-letters {
+  display: block;
+  overflow: hidden;
+  font-size: 22px;
+  font-variant-ligatures: none;
+  line-height: 30px;
+  white-space: nowrap;
+}
+
+.look-name {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.look-preview {
+  --fs: var(--fs-chat);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--page);
+  font-size: var(--fs);
+}
+
+.look-chat {
+  flex: 1;
+  min-height: 0;
+  padding: 22px 24px;
+  overflow-y: auto;
+}
+
+.look-chat .user-bubble {
+  width: fit-content;
+  margin: 0 0 18px auto;
+}
+
+.look-terminal {
+  flex: none;
+  padding: 14px 24px 18px;
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+  font: var(--fs-terminal) / 1.3 var(--font-terminal);
+  font-variant-ligatures: none;
+}
+
+.look-terminal span {
+  color: var(--add);
+}
+
+/* Large zoom or a small window: one under the other, and the page scrolls. */
+@container (max-width: 760px) {
+  .look-body {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .look-set {
+    overflow: visible;
+  }
+
+  .look-preview {
+    margin-top: 24px;
+  }
+}
