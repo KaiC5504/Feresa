@@ -29,7 +29,7 @@ futures-util = "0.3"
 getrandom = "0.4"
 ignore = "0.4"
 # Only the formats GitHub issues carry; the defaults add a dozen more decoders.
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 # Not the defaults: `fast-apple-datapath` uses private Apple calls, which the App Store refuses,
 # and `portmapper` opens ports on the router.
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }

@@ -50,7 +50,7 @@
   flex: 1;
   min-width: 0;
   padding-top: 3px;
-  font-size: 15px;
+  font-size: calc(var(--fs) + 1px);
   font-weight: 600;
   overflow-wrap: anywhere;
   text-wrap: pretty;
@@ -59,7 +59,7 @@
 .question-hint {
   margin-left: 8px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: calc(var(--fs) - 1px);
   font-weight: 400;
   white-space: nowrap;
 }
@@ -67,7 +67,7 @@
 .question-of {
   padding-top: 5px;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: calc(var(--fs) - 1.5px);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -135,14 +135,14 @@
 .question-option small {
   display: block;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: calc(var(--fs) - 1px);
 }
 
 .question-badge {
   width: 22px;
   height: 22px;
   background: rgb(255 255 255 / 0.1);
-  font-size: 12px;
+  font-size: calc(var(--fs) - 2px);
   font-weight: 600;
   line-height: 22px;
   font-variant-numeric: tabular-nums;
@@ -173,7 +173,7 @@
   padding: 1px 8px;
   border-radius: var(--r-pill);
   background: rgb(255 255 255 / 0.1);
-  font-size: 12px;
+  font-size: calc(var(--fs) - 2px);
   font-weight: 500;
   white-space: nowrap;
 }

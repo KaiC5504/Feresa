@@ -709,7 +709,7 @@ pub(super) fn ending(items: &[Item], failed: bool) -> Option<String> {
 }
 
 /// The message without the references its attachments were sent as, which follow it.
-fn typed<'a>(text: &'a str, attachments: &[FileAttachment]) -> &'a str {
+pub(super) fn typed<'a>(text: &'a str, attachments: &[FileAttachment]) -> &'a str {
     if attachments.is_empty() {
         return text;
     }

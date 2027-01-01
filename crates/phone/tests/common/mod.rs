@@ -471,6 +471,10 @@ impl Pc {
                     message: "Work on issue #7".into(),
                 }],
             },
+            Request::ProjectIcon { icon } => Reply::Picture {
+                size: icon.len() as u64,
+                data: BASE64.encode(icon),
+            },
             Request::Picture { at, .. } => {
                 let (at, size) = (at as usize, said.picture.len());
                 Reply::Picture {

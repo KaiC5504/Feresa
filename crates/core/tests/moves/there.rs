@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use feresa_agents::claude::folder_name;
 use feresa_core::Stop;
 use feresa_core::store::{made, sessions};
 use feresa_protocol::*;
@@ -367,6 +368,124 @@ async fn there_and_back_again() {
     assert_eq!(lab.runs_on().await, ["Laptop"]);
     let again = lab.session_at(&lab.laptop).await.unwrap();
     assert_eq!(again.workdir, there.workdir);
+}
+
+#[tokio::test]
+async fn videos_go_along_and_are_named_by_where_they_are() {
+    const MESSAGE: &str = "0193a7f0-aaaa-7bbb-8ccc-0123456789ab";
+    const ANOTHER: &str = "0193a7f0-bbbb-7bbb-8ccc-0123456789ab";
+    let mut lab = Lab::new(WORKTREE).await;
+    let chat = lab.thread.clone();
+    // The second is in the folder of the chat that this one was forked from.
+    let of = |device: &Device, thread: &str| {
+        let folder = device.data_dir().join("videos").join(thread);
+        folder.join(MESSAGE).join("a b.mov")
+    };
+    let at_pc = [of(&lab.pc, &chat.0), of(&lab.pc, ANOTHER)];
+    for (path, video) in at_pc.iter().zip(["one", "two"]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, video).unwrap();
+    }
+    std::fs::rename(&at_pc[1], at_pc[1].with_file_name("c.mov")).unwrap();
+    let at_pc = [at_pc[0].clone(), at_pc[1].with_file_name("c.mov")];
+    let said = |paths: &[PathBuf]| {
+        let references: Vec<_> = paths
+            .iter()
+            .map(|path| match path.display().to_string() {
+                path if path.contains(' ') => format!("@\"{path}\""),
+                path => format!("@{path}"),
+            })
+            .collect();
+        format!("Look\n\n{}", references.join(" "))
+    };
+    let attachments = at_pc.iter().map(|path| FileAttachment {
+        path: path.display().to_string(),
+        folder: false,
+    });
+    let sent = ThreadSendParams {
+        attachments: attachments.collect(),
+        ..message(&chat, &said(&at_pc))
+    };
+    let sent = lab.pc.client.call::<ThreadSend>(sent).await.unwrap();
+    until_answered(&lab.pc, &chat, &sent.item_id).await;
+    let conversation = lab.thread_at(&lab.pc, &chat).await.agent_session_id;
+    let conversation = conversation.unwrap();
+    // The lines of the owner's message, in the copy for the folder that the session works in.
+    let heard = async |lab: &Lab, device: &Device| {
+        let folder = lab.session_at(device).await.unwrap().workdir;
+        let folder = conversations().join(folder_name(Path::new(&folder)));
+        let text = read(&folder, &format!("{conversation}.jsonl"));
+        let lines = text.lines().filter(|line| line.contains("a b.mov"));
+        let lines: Vec<serde_json::Value> = lines
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|line: &serde_json::Value| line["type"] == "user")
+            .collect();
+        assert!(!lines.is_empty(), "{text}");
+        serde_json::to_string(&lines).unwrap()
+    };
+    let in_json = |path: &PathBuf| {
+        serde_json::to_string(path)
+            .unwrap()
+            .trim_matches('"')
+            .to_owned()
+    };
+    for path in &at_pc {
+        assert!(heard(&lab, &lab.pc).await.contains(&in_json(path)));
+    }
+    // As the summary of a compacted conversation has it, and as Claude itself said it.
+    let folder = lab.session_at(&lab.pc).await.unwrap().workdir;
+    let folder = conversations().join(folder_name(Path::new(&folder)));
+    let file = format!("{conversation}.jsonl");
+    let mut text = read(&folder, &file);
+    for (role, uuid) in [("user", MESSAGE), ("assistant", ANOTHER)] {
+        let content = format!("{role} saw {}.", at_pc[0].display());
+        let message = serde_json::json!({ "role": role, "content": content });
+        let line = serde_json::json!({
+            "type": role, "uuid": uuid, "sessionId": conversation, "message": message,
+        });
+        text.push_str(&format!("{line}\n"));
+    }
+    write(&folder, &file, &text);
+
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+    let at_laptop = [
+        of(&lab.laptop, &chat.0),
+        of(&lab.laptop, &chat.0).with_file_name("c.mov"),
+    ];
+    for (path, video) in at_laptop.iter().zip(["one", "two"]) {
+        assert_eq!(std::fs::read_to_string(path).unwrap(), video);
+    }
+    let (_, items) = stored(&lab.laptop, &chat).await;
+    assert_eq!(messages(&items), [said(&at_laptop)]);
+    let ItemBody::UserMessage { attachments, .. } = &items[0].body else {
+        panic!("{items:?}");
+    };
+    let named = attachments.iter().map(|file| PathBuf::from(&file.path));
+    assert!(named.eq(at_laptop.iter().cloned()), "{attachments:?}");
+    let there = heard(&lab, &lab.laptop).await;
+    for (new, old) in at_laptop.iter().zip(&at_pc) {
+        assert!(there.contains(&in_json(new)), "{there}");
+        assert!(!there.contains(&in_json(old)), "{there}");
+    }
+    assert!(there.contains("user saw"), "{there}");
+    let folder = lab.session_at(&lab.laptop).await.unwrap().workdir;
+    let folder = conversations().join(folder_name(Path::new(&folder)));
+    let said_itself = format!("assistant saw {}", in_json(&at_pc[0]));
+    assert!(read(&folder, &file).contains(&said_itself));
+
+    let mut way = lab.back();
+    let params = way.params();
+    way.go(params).await;
+    let back = [at_pc[0].clone(), at_pc[0].with_file_name("c.mov")];
+    let (_, items) = stored(&lab.pc, &chat).await;
+    assert_eq!(messages(&items), [said(&back)]);
+    for (path, video) in back.iter().zip(["one", "two"]) {
+        assert_eq!(std::fs::read_to_string(path).unwrap(), video);
+    }
+    ask(&mut lab.pc, &chat, "more").await;
+    assert_nothing_staged(&lab);
 }
 
 /// The issue stays on its own device, and only there is the new title known.

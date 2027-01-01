@@ -18,7 +18,7 @@ import { askForPages, hostPages } from "./shell/electronHost";
 import { begin } from "./shell/inPlace";
 import { hidePointerWhileTyping } from "./shell/typing";
 import { WindowContext } from "./shell/window";
-import { loadFonts } from "./styles/loadFonts";
+import { createAppearance } from "./state/appearance";
 import { applyStars } from "./styles/stars";
 import { themeTooltips } from "./ui/tooltip";
 import "./styles/fonts.css";
@@ -85,6 +85,8 @@ async function show(ends: (() => void)[]) {
   const disk = host ?? createFakeDisk();
   const pickFolder = async () => (await pick("folder"))[0];
 
+  const appearance = createAppearance(host?.zoom);
+
   const app = () => (
     <ConnectionContext.Provider value={connection}>
       <App
@@ -98,11 +100,12 @@ async function show(ends: (() => void)[]) {
         simulators={host?.simulators}
         screens={screens}
         apps={host?.apps}
+        appearance={appearance}
       />
     </ConnectionContext.Provider>
   );
 
-  await loadFonts();
+  await appearance.begin();
   ends.push(
     render(
       () => (host === undefined ? app() : <WindowContext.Provider value={host.window}>{app()}</WindowContext.Provider>),

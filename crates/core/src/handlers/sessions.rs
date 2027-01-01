@@ -15,6 +15,7 @@ use futures_util::future::join_all;
 use super::{each_once, ensure_git, images, title};
 use crate::events::Outbox;
 use crate::local_issues::{is_local, with_title_of_now};
+use crate::phone::videos;
 use crate::router::{
     Ctx, Router, bad_request, conflict, github_unavailable, internal, no_such_project, not_found,
     refuse, unavailable,
@@ -564,7 +565,8 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
             if deleted {
                 out.broadcast::<OnSessionRemoved>(&SessionRemoved { session_id: id });
             }
-            Ok(deleted.then(|| threads.into_iter().map(|thread| thread.id).collect()))
+            let threads = threads.into_iter().map(|thread| thread.id);
+            Ok(deleted.then(|| threads.collect::<Vec<_>>()))
         })
         .await?;
     drop(removing);
@@ -578,7 +580,8 @@ async fn delete(ctx: Ctx, params: SessionDeleteParams) -> Result<SessionDeleted,
         .threads
         .forget(Scope::Session(params.session_id))
         .await;
-    images::delete(&ctx.core.config.data_dir, threads).await;
+    images::delete(&ctx.core.config.data_dir, threads.clone()).await;
+    videos::delete(&ctx.core, threads).await;
     crate::rewind::forget(&ctx.core.config.data_dir, &session.id).await;
     Ok(SessionDeleted {
         branch_stays,

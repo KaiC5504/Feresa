@@ -3,22 +3,40 @@ import FeresaLink
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A video picked for a message, as a copy of the app's own.
+/// A video picked for a message.
 struct Video: Identifiable {
+    enum Source {
+        /// A copy of the app's own.
+        case file(NewFile)
+        /// On the PC since an earlier message, by what it is called there.
+        case again(String)
+    }
+
     let id = UUID()
-    let file: NewFile
+    let source: Source
     let still: Still
     let image: UIImage?
 
     /// `kept` is the still of one that was in a message before.
     init(_ file: NewFile, still kept: Still? = nil) async {
-        self.file = file
         let still = if let kept { kept } else { await Still.of(file) }
+        self.init(.file(file), still: still)
+    }
+
+    init(again name: String, still: Still?) { self.init(.again(name), still: still ?? Still()) }
+
+    private init(_ source: Source, still: Still) {
+        self.source = source
         self.still = still
         image = still.jpeg.flatMap(UIImage.init)
     }
 
-    func delete() { try? FileManager.default.removeItem(atPath: file.path) }
+    var file: NewFile? { if case .file(let file) = source { file } else { nil } }
+    var again: String? { if case .again(let name) = source { name } else { nil } }
+
+    func delete() {
+        if let file { try? FileManager.default.removeItem(atPath: file.path) }
+    }
 }
 
 /// What a video looks like, which stays on the phone when the video has gone to the PC.
@@ -27,7 +45,11 @@ nonisolated struct Still: Codable, Sendable {
     /// Nil when nothing in it could be drawn.
     var jpeg: Data?
 
-    var length: String { Duration.seconds(seconds).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond)) }
+    /// Nil when nothing is known of it.
+    var length: String? {
+        guard seconds > 0 || jpeg != nil else { return nil }
+        return Duration.seconds(seconds).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond))
+    }
 
     @concurrent static func of(_ file: NewFile) async -> Still {
         // The copy's own name says nothing of what it is.

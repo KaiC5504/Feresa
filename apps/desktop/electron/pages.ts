@@ -439,6 +439,12 @@ export class Pages {
     page.contents.forcefullyCrashRenderer();
   }
 
+  /** The window's own zoom takes the pages along, so each gets its site's back. */
+  zoomWindow(factor: number) {
+    this.shell.zoom(factor);
+    for (const page of this.pages.values()) if (page.alive) this.zoomForSite(page);
+  }
+
   private zoomForSite(page: OpenPage) {
     page.contents.setZoomFactor(this.zooms.of(page.address));
     page.changed();

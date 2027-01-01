@@ -110,6 +110,20 @@ pub fn has(db: &Connection, thread_id: &ThreadId, item_id: &ItemId) -> anyhow::R
     Ok(statement.exists([&thread_id.0, &item_id.0])?)
 }
 
+/// The JSON with this in it of every chat's items, and of what a rewind can still bring back.
+/// Looks through them all.
+pub fn all_with(db: &Connection, text: &str) -> anyhow::Result<Vec<String>> {
+    let sql = "SELECT json FROM items WHERE instr(json, ?1)
+         UNION ALL SELECT json FROM rewinds WHERE instr(json, ?1)";
+    rows(db, sql, [text], |row| row.get(0))
+}
+
+/// The chat's items that have this in their JSON.
+pub fn with(db: &Connection, thread_id: &ThreadId, text: &str) -> anyhow::Result<Vec<Item>> {
+    let sql = "SELECT json FROM items WHERE thread_id = ?1 AND instr(json, ?2)";
+    parse(&rows(db, sql, [&*thread_id.0, text], |row| row.get(0))?)
+}
+
 pub fn get(
     db: &Connection,
     thread_id: &ThreadId,

@@ -66,7 +66,8 @@ pub enum Request {
         text: String,
         #[serde(default)]
         pictures: Vec<SentPicture>,
-        /// The names of those that `BringVideos` announced.
+        /// The names of those that `BringVideos` announced, and what `SentVideos` calls those of
+        /// earlier messages.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         videos: Vec<String>,
     },
@@ -127,6 +128,10 @@ pub enum Request {
         thread_id: String,
         picture_id: String,
         at: u64,
+    },
+    /// The icon of a project on Home, a square; answers `Picture`, whole.
+    ProjectIcon {
+        icon: String,
     },
     /// What taking the chat back to before one of the owner's messages would do; answers
     /// `RewindCheck`.

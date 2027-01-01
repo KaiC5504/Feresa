@@ -37,6 +37,7 @@ pub(super) struct WayBack {
     pub work: Option<WorkUndo>,
     pub ignored: Option<FilesUndo>,
     pub conversations: Option<FilesUndo>,
+    pub videos: Option<FilesUndo>,
     pub files: Option<FilesUndo>,
 }
 
@@ -91,7 +92,12 @@ impl Record {
 
 impl WayBack {
     fn files(&self) -> impl Iterator<Item = &FilesUndo> {
-        let files = [&self.ignored, &self.conversations, &self.files];
+        let files = [
+            &self.ignored,
+            &self.conversations,
+            &self.videos,
+            &self.files,
+        ];
         files.into_iter().flatten()
     }
 }

@@ -29,7 +29,19 @@ nonisolated extension Color {
 
 /// The night-sky marks from the PC's sidebar, on its 16 point grid.
 struct StatusMark: View {
-    enum Kind { case needsYou, running, finished, failed, idle }
+    enum Kind {
+        case needsYou, running, finished, failed, idle
+
+        var words: String {
+            switch self {
+            case .needsYou: "Needs you"
+            case .running: "Running"
+            case .finished: "Finished"
+            case .failed: "Failed"
+            case .idle: "Idle"
+            }
+        }
+    }
 
     let kind: Kind
     var size: CGFloat = 20
@@ -41,7 +53,7 @@ struct StatusMark: View {
             .foregroundStyle(color)
             .frame(width: size, height: size)
             .accessibilityElement()
-            .accessibilityLabel(label)
+            .accessibilityLabel(kind.words)
     }
 
     @ViewBuilder private var mark: some View {
@@ -75,16 +87,6 @@ struct StatusMark: View {
         case .finished: .text1
         case .failed: .failed
         case .idle: .text3
-        }
-    }
-
-    private var label: String {
-        switch kind {
-        case .needsYou: "Needs you"
-        case .running: "Running"
-        case .finished: "Finished"
-        case .failed: "Failed"
-        case .idle: "Idle"
         }
     }
 }

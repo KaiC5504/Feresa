@@ -173,6 +173,8 @@ export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   /** An update brought the interface that asks. One from before it can load again while the update is under way. */
   broughtByUpdate(): Promise<boolean>;
   openExternal(url: string): Promise<void>;
+  /** Zooms the interface, and leaves the web pages in it at their own zoom. */
+  zoom(factor: number): Promise<void>;
   /** Windows' "Hide pointer while typing" mouse setting. */
   hidesPointerWhileTyping(): Promise<boolean>;
   /** Stops hearing from the shell. */
