@@ -229,9 +229,16 @@ async fn a_missing_file_is_the_projects_and_leaves_once_it_is_there() {
 #[tokio::test]
 async fn a_file_that_worktrees_do_not_get_stays_until_git_has_it() {
     let mut chats = chats().await;
-    let project = chats.client.project(&chats.lab.repo()).await;
-    let apart = chats.client.session(&project, true).await;
-    let mut agent = chats.lab.chat(&mut chats.client, &apart).await.1;
+    let project = chats.session.project_id.clone();
+    let params = SessionCreateParams {
+        project_id: project.clone(),
+        title: None,
+        worktree: true,
+        from: None,
+        more_issues: Vec::new(),
+    };
+    let apart = chats.client.call::<SessionCreate>(params).await.unwrap();
+    let (thread, mut agent) = chats.lab.chat(&mut chats.client, &apart).await;
     for name in ["conf/Local.json", "ours.json"] {
         let (command, error) = (
             format!("cat {name}"),
@@ -250,6 +257,30 @@ async fn a_file_that_worktrees_do_not_get_stays_until_git_has_it() {
 
     chats.lab.git(&["add", "conf"]);
     chats.lab.git(&["commit", "-q", "-m", "Keep it"]);
+    assert_eq!(names(chats.list().await), ["ours.json"]);
+
+    // A folder in another repository, which the session's worktree has nothing to do with.
+    let other = chats.lab.folders.path().join("other");
+    chats
+        .lab
+        .git(&["clone", "-q", ".", other.to_str().unwrap()]);
+    let new = other.join("new");
+    let cause = Cause {
+        kind: TripKind::Path,
+        name: new.to_str().unwrap().replace('\\', "/"),
+        python: None,
+        in_project: false,
+    };
+    let now = chats.list().await[0].since_ms;
+    let failed = chats.lab.core().store.call(move |db| {
+        for chat in [thread, ThreadId("another".into())] {
+            trips::add(db, &cause, &project, &chat, now)?;
+        }
+        Ok(())
+    });
+    failed.await.unwrap();
+    assert_eq!(chats.list().await.len(), 2);
+    std::fs::create_dir(new).unwrap();
     assert_eq!(names(chats.list().await), ["ours.json"]);
     chats.lab.stop().await;
 }

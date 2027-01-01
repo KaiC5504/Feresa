@@ -175,7 +175,7 @@ pub fn of(ran: &Ran) -> BTreeSet<Cause> {
         ran,
         only_reads,
         own_python: has_own_python(ran.command, &programs),
-        python: programs.iter().find_map(Started::python),
+        python: python_of(&programs),
         names,
     };
     let printed = without_colours(ran.printed);
@@ -245,8 +245,12 @@ impl Started {
         commands::program(&self.program)
     }
 
-    /// The Python it starts, in words that start the same one again.
+    /// The Python it runs something in, in words that start the same one again.
     fn python(&self) -> Option<String> {
+        let only_asks = |word: &Word| ["--version", "-V"].contains(&word.text.as_str());
+        if self.next.as_ref().is_some_and(only_asks) {
+            return None;
+        }
         let name = self.name();
         let is_version = |text: &str| text.chars().all(|c| c.is_ascii_digit() || ".-".contains(c));
         if name == "py" {
@@ -262,6 +266,14 @@ impl Started {
         let version = name.strip_prefix("python")?;
         is_version(version).then_some(name)
     }
+}
+
+/// The Python of the line. Of several it is `python`, which most things are installed in.
+fn python_of(programs: &[Started]) -> Option<String> {
+    let mut pythons = programs.iter().filter_map(Started::python);
+    let first = pythons.next()?;
+    let is_usual = |python: &str| python == "python";
+    (!is_usual(&first) && !pythons.any(|it| is_usual(&it))).then_some(first)
 }
 
 /// The programs a line runs, those in the lines it gives to other shells included.
@@ -401,11 +413,10 @@ impl Look<'_> {
             return None;
         }
         let in_project = self.own_python || its_own;
-        let other = self.python.clone().filter(|it| it != "python");
         Some(Cause {
             kind: TripKind::PythonLibrary,
             name: name.to_owned(),
-            python: other.filter(|_| !in_project),
+            python: self.python.clone().filter(|_| !in_project),
             in_project,
         })
     }
@@ -763,6 +774,8 @@ mod tests {
             ("py -m shot", Some("py")),
             ("py - <<'E'\nfrom PIL import Image\nE", Some("py")),
             ("python a.py || python3 a.py", None),
+            ("python3 a.py || python a.py", None),
+            ("python3 --version; py a.py", Some("py")),
             (".venv/Scripts/python3 a.py", None),
         ] {
             let found = of(&Ran {

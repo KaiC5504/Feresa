@@ -76,7 +76,11 @@ impl Slow {
         in_worktree: bool,
         names: Vec<String>,
     ) -> Option<Vec<bool>> {
+        let root = folder.to_path_buf();
         if in_worktree {
+            // Git would wait for a disk that sleeps too, and nobody would know of it.
+            let awake = root.clone();
+            self.look(folder, LOOK_MAX, move || awake.exists()).await?;
             let asked = git::with_limit(LOOK_MAX, in_new_worktrees(folder, &names));
             match tokio::time::timeout(LOOK_MAX, asked).await.ok()? {
                 Ok(Some(there)) => return Some(there),
@@ -87,7 +91,6 @@ impl Slow {
                 }
             }
         }
-        let root = folder.to_path_buf();
         // A name from its root on takes the place of the folder.
         let look = move || names.iter().map(|it| root.join(it).exists()).collect();
         self.look(folder, LOOK_MAX, look).await

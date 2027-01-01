@@ -8,12 +8,13 @@ use feresa_agents::driver::{HookAsk, HookPoint};
 use serde_json::json;
 
 use super::{Cause, MAX_READ};
+use crate::store::now_ms;
 
 /// Those of one chat.
 #[derive(Default)]
 pub(crate) struct LeftRunning {
-    /// By their calls.
-    asks: HashMap<String, HookAsk>,
+    /// By their calls, with when those were over.
+    asks: HashMap<String, (i64, HookAsk)>,
     /// What failed in the background and has an answer, which nobody can be told before the next
     /// call, with the subagent it is for.
     untold: Vec<(Option<String>, Cause)>,
@@ -24,12 +25,12 @@ impl LeftRunning {
     pub(super) fn keep(&mut self, ask: &HookAsk) -> bool {
         let goes_on = ask.point == HookPoint::AfterTool && file(ask).is_some();
         if let (true, Some(call)) = (goes_on, &ask.call) {
-            self.asks.insert(call.clone(), ask.clone());
+            self.asks.insert(call.clone(), (now_ms(), ask.clone()));
         }
         goes_on
     }
 
-    pub(super) fn take(&mut self, call: &str) -> Option<HookAsk> {
+    pub(super) fn take(&mut self, call: &str) -> Option<(i64, HookAsk)> {
         self.asks.remove(call)
     }
 
@@ -46,7 +47,7 @@ impl LeftRunning {
         }
     }
 
-    pub(super) fn to_tell(&mut self, agent: Option<&str>) -> Vec<Cause> {
+    pub(super) fn take_untold(&mut self, agent: Option<&str>) -> Vec<Cause> {
         let now = self.untold.extract_if(.., |(of, _)| of.as_deref() == agent);
         now.map(|(_, cause)| cause).collect()
     }
@@ -78,4 +79,29 @@ fn end_of(file: &Path) -> std::io::Result<String> {
     let mut printed = Vec::new();
     file.take(MAX_READ as u64).read_to_end(&mut printed)?;
     Ok(String::from_utf8_lossy(&printed).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use feresa_protocol::TripKind;
+
+    use super::*;
+
+    #[test]
+    fn a_subagent_and_its_chat_are_each_told_their_own_once() {
+        let cause = |name: &str| Cause {
+            kind: TripKind::Program,
+            name: name.into(),
+            python: None,
+            in_project: false,
+        };
+        let mut left = LeftRunning::default();
+        left.tell_later(Some("a1"), vec![cause("jq"), cause("fd")]);
+        left.tell_later(Some("a1"), vec![cause("jq")]);
+        left.tell_later(None, vec![cause("rg")]);
+        assert_eq!(left.take_untold(Some("a2")), []);
+        assert_eq!(left.take_untold(None), [cause("rg")]);
+        assert_eq!(left.take_untold(Some("a1")), [cause("jq"), cause("fd")]);
+        assert_eq!(left.take_untold(Some("a1")), []);
+    }
 }

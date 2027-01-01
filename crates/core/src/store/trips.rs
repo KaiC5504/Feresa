@@ -77,6 +77,8 @@ pub struct Reader<'a> {
     pub name: &'a str,
     /// Whether it is told the answer now.
     pub hears: bool,
+    /// When the command was asked for, which for one in the background is long before its end.
+    pub asked_ms: i64,
 }
 
 pub fn known(
@@ -128,7 +130,7 @@ pub fn known(
     let told_ms: Option<i64> = row(db, sql, params![id, reader.name], |row| row.get(0))?;
     Ok(Known {
         answer,
-        counts: told_ms.is_some_and(|told_ms| now_ms - told_ms > READ_AFTER_MS),
+        counts: told_ms.is_some_and(|told_ms| reader.asked_ms - told_ms > READ_AFTER_MS),
     })
 }
 
@@ -147,7 +149,7 @@ pub fn add(
     let project = if cause.in_project { &project.0 } else { "" };
     let id: i64 = db.query_row(
         "INSERT INTO trips (kind, name, project_id, times, since_ms, last_ms, python, in_worktree)
-             VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5, EXISTS (
+             VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5, ?3 <> '' AND EXISTS (
                  SELECT 1 FROM threads t JOIN sessions s ON s.id = t.session_id
                  WHERE t.id = ?6 AND s.wt_branch IS NOT NULL))
          ON CONFLICT (kind, name, project_id) DO UPDATE SET

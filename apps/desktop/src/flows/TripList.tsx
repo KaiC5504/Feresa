@@ -179,7 +179,7 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
       });
     const plain = () => own.row.kind === "python_library" || own.row.kind === "node_package";
     return (
-      <li class="trip ui-row">
+      <li class="trip ui-row" classList={{ "trip-held": held().has(id) }}>
         <div class="trip-of">
           <span class="trip-tag ui-cut" classList={{ "trip-tag-device": own.row.project === undefined }} title={own.row.project ?? place.name}>
             {own.row.project ?? place.name ?? "This PC"}

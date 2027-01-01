@@ -55,8 +55,8 @@ pub(crate) struct Chat<'a> {
 enum When {
     /// The chat is told of an earlier fix as its call is answered.
     Answered,
-    /// The call was over before the command was, so nobody is told.
-    InBackground,
+    /// The call was over before the command was, so nobody is told. With when that was.
+    InBackground(i64),
     /// It was counted in the background, and the chat is told with its next call.
     Told,
 }
@@ -70,7 +70,7 @@ pub(crate) async fn count(
     ask: &HookAsk,
 ) -> Option<String> {
     let agent = ask.agent_id.as_deref();
-    let mut told = record(core, chat, agent, left.to_tell(agent), When::Told).await;
+    let mut told = record(core, chat, agent, left.take_untold(agent), When::Told).await;
     if matches!(ask.tool.as_str(), "Bash" | "PowerShell") && !left.keep(ask) {
         let causes = causes_of(ask.clone(), chat.workdir).await;
         told.extend(record(core, chat, agent, causes, When::Answered).await);
@@ -87,7 +87,7 @@ pub(crate) async fn count(
 
 /// Counts what a command in the background failed on, now that it has ended.
 pub(crate) async fn ended(core: &Core, chat: &Chat<'_>, left: &mut LeftRunning, call: &str) {
-    let Some(ask) = left.take(call) else {
+    let Some((left_ms, ask)) = left.take(call) else {
         return;
     };
     let agent = ask.agent_id.clone();
@@ -96,7 +96,8 @@ pub(crate) async fn ended(core: &Core, chat: &Chat<'_>, left: &mut LeftRunning, 
         return;
     };
     let causes = causes_of(ask, chat.workdir).await;
-    let known = record(core, chat, agent.as_deref(), causes, When::InBackground).await;
+    let when = When::InBackground(left_ms);
+    let known = record(core, chat, agent.as_deref(), causes, when).await;
     let causes = known.into_iter().map(|(cause, _)| cause).collect();
     left.tell_later(agent.as_deref(), causes);
 }
@@ -139,12 +140,17 @@ async fn record(
         // What fails there can be a name that a stranger chose.
         let is_ours = !outside::has_any(db, &session)?;
         let tx = db.transaction()?;
+        let asked_ms = match when {
+            When::InBackground(left_ms) => left_ms,
+            When::Answered | When::Told => now_ms(),
+        };
         let mut answered = Vec::new();
         for cause in causes {
             let reader = store::Reader {
                 session: &session,
                 name: &reader,
-                hears: when != When::InBackground,
+                hears: !matches!(when, When::InBackground(_)),
+                asked_ms,
             };
             let known = store::known(&tx, &cause, &project, &reader, now_ms())?;
             if known.counts && is_ours && when != When::Told {
