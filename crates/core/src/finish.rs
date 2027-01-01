@@ -66,7 +66,7 @@ pub(crate) async fn finish(
 
 /// What became of the pull request of a session Claude works in by itself: the fact that it is
 /// merged, or why the session is not finished.
-async fn merged(
+pub(crate) async fn merged(
     core: &Core,
     session: &Session,
 ) -> Result<Result<Option<String>, String>, RpcError> {
@@ -298,7 +298,7 @@ async fn still_working(
 }
 
 /// What the session's own folder and branch hold: a fact when all is saved, or what is not.
-async fn own_place(
+pub(crate) async fn own_place(
     core: &Core,
     session: &Session,
 ) -> Result<Result<String, Vec<String>>, RpcError> {

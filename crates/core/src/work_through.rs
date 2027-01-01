@@ -575,7 +575,7 @@ fn places_taken(kept: &Kept) -> usize {
     sessions.len()
 }
 
-async fn plan_is_full(core: &Core) -> anyhow::Result<Option<String>> {
+pub(crate) async fn plan_is_full(core: &Core) -> anyhow::Result<Option<String>> {
     let limits = core.store.call(|db| store::last_limits(db)).await?;
     let now = now_ms();
     let full = limits.into_iter().find(|limit| {
@@ -730,7 +730,7 @@ pub(crate) async fn tell(
     sent
 }
 
-async fn send(core: &Arc<Core>, chat: &ThreadId, text: String) -> Result<(), RpcError> {
+pub(crate) async fn send(core: &Arc<Core>, chat: &ThreadId, text: String) -> Result<(), RpcError> {
     let sent = core.threads.ask(core, chat, |reply| Command::Send {
         id: None,
         text,

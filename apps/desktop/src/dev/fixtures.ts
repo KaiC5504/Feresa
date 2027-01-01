@@ -452,8 +452,8 @@ export const sessionFiles = {
 /** What the fake core's Claudes keep failing on. */
 const trips: Trip[] = [
   { id: "1", kind: "python_library", name: "Pillow", times: 51, chats: 29, since_ms: now - 12 * 24 * 60 * MINUTE, install: "python -m pip install --no-input Pillow" },
-  { id: "2", kind: "not_bash", name: "pgrep", times: 9, chats: 6, since_ms: now - 8 * 24 * 60 * MINUTE },
-  { id: "3", kind: "path", name: "docs/ui", project: "Feresa", times: 5, chats: 4, since_ms: now - 5 * 24 * 60 * MINUTE },
+  { id: "2", kind: "not_bash", name: "pgrep", times: 9, chats: 6, since_ms: now - 8 * 24 * 60 * MINUTE, fix: { state: "working", session_id: "issue-view" } },
+  { id: "3", kind: "path", name: "package.json", project: "Feresa", times: 53, chats: 4, since_ms: now - 5 * 24 * 60 * MINUTE, found_in: ["apps/desktop"] },
   { id: "4", kind: "program", name: "jq", times: 4, chats: 3, since_ms: now - 3 * 24 * 60 * MINUTE, install: "winget install --id jqlang.jq --exact" },
 ];
 
