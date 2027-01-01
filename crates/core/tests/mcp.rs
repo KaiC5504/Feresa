@@ -365,7 +365,15 @@ async fn a_guide_is_read_by_its_topic_and_names_only_real_tools() {
     server.initialize().await;
     let reply = server.request("tools/list", json!({})).await;
     let tools = reply["result"]["tools"].as_array().unwrap();
-    let names: Vec<_> = tools.iter().filter_map(|it| it["name"].as_str()).collect();
+    let mut names: Vec<_> = tools.iter().filter_map(|it| it["name"].as_str()).collect();
+    let fields = tools
+        .iter()
+        .filter_map(|it| it["inputSchema"]["properties"].as_object());
+    for (field, schema) in fields.flatten() {
+        names.push(field);
+        let values = schema["enum"].as_array().into_iter().flatten();
+        names.extend(values.filter_map(Value::as_str));
+    }
     let topics = &tools.last().unwrap()["inputSchema"]["properties"]["topic"]["enum"];
     let topics: Vec<String> = serde_json::from_value(topics.clone()).unwrap();
     assert_eq!(topics, ["browser", "issues", "finish", "devices"]);
