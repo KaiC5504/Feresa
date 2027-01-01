@@ -554,8 +554,7 @@ async fn a_draft_needs_one_priority_and_its_label_follows_the_title() {
         json!(["bug", "priority: high", "priority: low"]),
     ];
 
-    let mut arguments =
-        json!({"title": "[BUG] Crash", "body": "On save.", "owner_brought_it_up": true});
+    let mut arguments = json!({"title": "[BUG] Crash", "body": "On save.", "owner_brought_it_up": true, "left_because": "other_part", "why_not_now": "It is in the installer."});
     let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
     assert!(is_error && text.contains("\"priority: medium\""), "{text}");
     for labels in &wrong {
@@ -563,7 +562,10 @@ async fn a_draft_needs_one_priority_and_its_label_follows_the_title() {
         for brought_up in [false, true] {
             arguments["owner_brought_it_up"] = json!(brought_up);
             let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
-            assert!(is_error, "{labels}: {text}");
+            assert!(
+                is_error && !text.starts_with("Not filed."),
+                "{labels}: {text}"
+            );
         }
     }
     let listed = drafts::list(&running.core, project.clone()).await.unwrap();
@@ -859,8 +861,31 @@ async fn only_what_claude_found_itself_is_posted_at_once() {
     assert_eq!(posted.posted.map(|link| link.number), Some(61));
     assert_eq!(
         posts(&gh),
-        [json!({"title": "[BUG] Crash", "body": "On save.\n\n**Why it was not fixed right away:** It is in the installer.", "labels": LABELS, "assignees": []})]
+        [
+            json!({"title": "[BUG] Crash", "body": "On save.\n\n**Why it was not fixed right away:** It is in the installer.", "labels": LABELS, "assignees": []})
+        ]
     );
+
+    for (priority, why_rare, labelled) in [
+        (
+            "priority: high",
+            Value::Null,
+            json!(["bug", "priority: high"]),
+        ),
+        (
+            "priority: low",
+            json!("Takes a full disk."),
+            json!(["bug", "priority: low", "rare"]),
+        ),
+    ] {
+        let mut serious = issue(false);
+        serious["left_because"] = json!("rare_but_serious");
+        serious["labels"] = json!(["bug", priority]);
+        serious["why_rare"] = why_rare;
+        let (text, is_error) = server.call_tool("draft_issue", serious).await;
+        assert!(!is_error, "{text}");
+        assert_eq!(posts(&gh).last().unwrap()["labels"], labelled);
+    }
     running.stop(Stop::Quit).await;
 }
 

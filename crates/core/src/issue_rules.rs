@@ -75,7 +75,7 @@ pub(crate) const LEFT_BECAUSE: [(&str, &str); 5] = [
     ("other_part", "it is outside what this session changes"),
     (
         "big",
-        "more work than what you were asked for, or two tries at it failed",
+        "the fix alone is more work than the whole task you were given, or two tries at it failed",
     ),
     (
         "owner_decides",
@@ -87,7 +87,7 @@ pub(crate) const LEFT_BECAUSE: [(&str, &str); 5] = [
     ),
     (
         RARE_BUT_SERIOUS,
-        "rare, and could lose data, open a security hole, charge wrongly or not be undone; with why_rare",
+        "rare, and could lose data, open a security hole, charge wrongly or not be undone",
     ),
 ];
 const RARE_BUT_SERIOUS: &str = "rare_but_serious";
@@ -109,9 +109,9 @@ pub(crate) fn left_for_later(
             reasons.join(", ")
         ));
     };
-    if rare != (because == RARE_BUT_SERIOUS) {
+    if rare && because != RARE_BUT_SERIOUS {
         return Err(format!(
-            "Not filed. A rare problem is filed only with left_because {RARE_BUT_SERIOUS:?} and why_rare together, when it could lose data, open a security hole, charge wrongly or not be undone. Any other rare one is a line in your report."
+            "Not filed. A rare problem is filed only with left_because {RARE_BUT_SERIOUS:?}, when it could lose data, open a security hole, charge wrongly or not be undone. Any other rare one is a line in your report."
         ));
     }
     Ok(format!(
@@ -429,7 +429,12 @@ mod tests {
                 Ok("Steps.\n\n**Why it was not fixed right away:** In the phone's app."),
                 "{because}"
             );
-            assert!(filed(Some(because), Some("x"), !rare).is_err(), "{because}");
+            assert!(filed(Some(because), Some("x"), false).is_ok(), "{because}");
+            assert_eq!(
+                filed(Some(because), Some("x"), true).is_ok(),
+                rare,
+                "{because}"
+            );
             for why in [None, Some(" ")] {
                 assert!(filed(Some(because), why, rare).is_err(), "{because}");
             }

@@ -889,7 +889,7 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
         "Only with \"priority: low\", which is refused without this or why_rare: what it waits for, or that the owner asked for low.",
     );
     let why_rare = text(
-        "Only with \"priority: low\": what makes this truly rare in normal use. Feresa then labels it \"rare\", which folds it away in the owner's list.",
+        "Only with \"priority: low\": what makes this truly rare in normal use. Feresa then labels it \"rare\", which folds it away in the owner's list. In draft_issue, for what you found yourself, only with left_because rare_but_serious.",
     );
     let reasons = LEFT_BECAUSE.map(|(name, _)| name);
     let meanings = LEFT_BECAUSE.map(|(name, means)| format!("{name}: {means}."));
@@ -898,7 +898,7 @@ pub(crate) fn tools(has_skill_lock: bool, has_phone: bool, no_project: bool) -> 
         meanings.join(" ")
     )});
     let why_not_now = text(
-        "Goes with left_because: the facts behind it, in a sentence. It is written under the issue for the owner to read. That nobody named the problem is no reason.",
+        "Goes with left_because: the facts behind it, in a sentence. It is written under the issue, as public as the rest of it, so nothing private. That nobody named the problem is no reason.",
     );
     let assignees = strings("GitHub logins.");
     let draft = text("The draft's id, as draft_issue answered it (d-…).");
