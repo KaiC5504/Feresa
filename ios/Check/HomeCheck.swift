@@ -124,11 +124,19 @@ final class HomeCheck: XCTestCase {
         XCTAssert(font.waitForExistence(timeout: 5))
         sleep(1)
         XCTAssertGreaterThan(sketch.frame.maxY, app.frame.height - 100, "the list is too short to scroll")
+        // Above the bar, and low enough that a drag here scrolls.
+        let low = app.frame.height - 120
+        let missing = font.frame.maxY + 40 - low
+        if missing > 0 {
+            let from = app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: font.frame.midX, dy: low))
+            from.press(
+                forDuration: 0.05, thenDragTo: from.withOffset(.init(dx: 0, dy: -missing - 10)), withVelocity: 200,
+                thenHoldForDuration: 0.3)
+            sleep(1)
+        }
         let line = harbor.frame.minY
         let inside = [font, table, session("Dark icons"), session("Names of the piers"), session("Export as CSV")].filter(\.exists)
         let places = inside.map(\.frame.minY)
-        // Above the bar, and low enough that a drag here scrolls.
-        let low = app.frame.height - 120
         XCTAssertLessThan(font.frame.maxY, low, "no session is that low")
         app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: font.frame.midX, dy: low)).press(forDuration: 2)
         sleep(1)
