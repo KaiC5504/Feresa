@@ -109,8 +109,7 @@ describe("the settings", () => {
 
 describe("how the owner approves a skill", () => {
   async function skills(skillLock: Seed["skillLock"]) {
-    const toFront = vi.fn(async () => {});
-    const { view, conn } = await open({ skillLock }, "toast", { toFront, onToast: () => () => {}, onQuit: () => () => {}, notify: async () => {} });
+    const { view, conn } = await open({ skillLock }, "toast");
     const all = within(openSettings(view));
     fireEvent.click(all.getByRole("button", { name: "Skills" }));
     await settle();
@@ -133,7 +132,7 @@ describe("how the owner approves a skill", () => {
             })) as typeof request;
       return { go: () => go(), refuse: (why: string) => refuse(why) };
     };
-    return { view, conn, all, radio, button, field, type, sent, hold, toFront };
+    return { view, conn, all, radio, button, field, type, sent, hold };
   }
 
   it("says that there is nothing to set up without a skill lock", async () => {
@@ -158,7 +157,7 @@ describe("how the owner approves a skill", () => {
   });
 
   it("is set up with a PIN typed twice, which Windows asks about", async () => {
-    const { all, view, button, field, type, sent, hold, toFront, radio } = await skills("unset");
+    const { all, view, button, field, type, sent, hold, radio } = await skills("unset");
     all.getByText("Windows asks for your permission this one time.");
     for (const name of ["New PIN", "Repeat the new PIN"]) {
       expect(field(name).type).toBe("password");
@@ -182,12 +181,10 @@ describe("how the owner approves a skill", () => {
     expect(button("Appearance").disabled).toBe(true);
     fireEvent.keyDown(document.querySelector(".settings")!, { key: "Escape" });
     expect(dialog(view)).not.toBeNull();
-    expect(toFront).not.toHaveBeenCalled();
     held.go();
     await settle();
     await settle();
     expect(sent()).toEqual([{ proof: "pin", pin: "abcdef", reset: false }]);
-    expect(toFront).toHaveBeenCalledOnce();
     expect(dialog(view)).not.toBeNull();
     button("Change PIN");
     expect(all.queryByLabelText("New PIN")).toBeNull();
@@ -195,19 +192,18 @@ describe("how the owner approves a skill", () => {
   });
 
   it("is set up with the button alone, without a PIN", async () => {
-    const { all, button, radio, sent, toFront } = await skills("unset");
+    const { all, button, radio, sent } = await skills("unset");
     fireEvent.click(radio("Just the button"));
     expect(all.queryByLabelText("New PIN")).toBeNull();
     fireEvent.click(button("Set up"));
     await settle();
     expect(sent()).toEqual([{ proof: "button", reset: false }]);
-    expect(toFront).toHaveBeenCalledOnce();
     expect(all.queryByRole("button", { name: "Set up" })).toBeNull();
     expect(all.queryByRole("button", { name: "Forgot it?" })).toBeNull();
   });
 
-  it("comes to the front and says so when the owner declined, with the PIN gone", async () => {
-    const { all, button, field, type, hold, toFront } = await skills("unset");
+  it("says so when the owner declined, with the PIN gone", async () => {
+    const { all, button, field, type, hold } = await skills("unset");
     const held = hold();
     type("New PIN", "abcdef");
     type("Repeat the new PIN", "abcdef");
@@ -216,7 +212,6 @@ describe("how the owner approves a skill", () => {
     await settle();
     await settle();
     all.getByText("You declined the Windows prompt, so nothing changed.");
-    expect(toFront).toHaveBeenCalledOnce();
     expect(field("New PIN").value).toBe("");
     expect(field("Repeat the new PIN").value).toBe("");
     expect(document.activeElement).toBe(field("New PIN"));
@@ -224,7 +219,7 @@ describe("how the owner approves a skill", () => {
   });
 
   it("changes the PIN for who knows the one until now, without Windows", async () => {
-    const { all, button, field, type, sent, toFront, hold } = await skills("pin");
+    const { all, button, field, type, sent, hold } = await skills("pin");
     fireEvent.click(button("Change PIN"));
     await settle();
     expect(document.activeElement).toBe(field("Current PIN"));
@@ -236,7 +231,7 @@ describe("how the owner approves a skill", () => {
     };
     fill("135791");
     await settle();
-    all.getByText("That is not the PIN. 4 tries left.");
+    all.getByText("That is not your PIN. You have 2 more tries.");
     expect(field("Current PIN").value).toBe("");
     const held = hold();
     fill(FAKE_PIN);
@@ -248,11 +243,10 @@ describe("how the owner approves a skill", () => {
     expect(sent().at(-1)).toEqual({ proof: "pin", pin: "abcdef", current_pin: FAKE_PIN, reset: false });
     all.getByText("Saved. Each skill's card asks for this PIN now.");
     expect(all.queryByLabelText("Current PIN")).toBeNull();
-    expect(toFront).not.toHaveBeenCalled();
   });
 
   it("is set up again by an owner who forgot the PIN", async () => {
-    const { all, button, type, sent, toFront } = await skills("pin");
+    const { all, button, type, sent } = await skills("pin");
     fireEvent.click(button("Forgot it?"));
     all.getByText("Windows asks for your permission this one time.");
     expect(all.queryByLabelText("Current PIN")).toBeNull();
@@ -261,12 +255,11 @@ describe("how the owner approves a skill", () => {
     fireEvent.click(button("Set up again"));
     await settle();
     expect(sent()).toEqual([{ proof: "pin", pin: "abcdef", reset: true }]);
-    expect(toFront).toHaveBeenCalledOnce();
     button("Change PIN");
   });
 
   it("goes over to the button only with the PIN until now", async () => {
-    const { all, button, radio, type, sent, toFront } = await skills("pin");
+    const { all, button, radio, type, sent } = await skills("pin");
     expect(radio("With a PIN").checked).toBe(true);
     fireEvent.click(radio("Just the button"));
     expect(button("Use just the button").disabled).toBe(true);
@@ -279,12 +272,11 @@ describe("how the owner approves a skill", () => {
     fireEvent.click(button("Use just the button"));
     await settle();
     expect(sent()).toEqual([{ proof: "button", current_pin: FAKE_PIN, reset: false }]);
-    expect(toFront).not.toHaveBeenCalled();
     all.getByText("Saved. The button alone approves a skill now.");
   });
 
   it("goes over to a PIN with only the new one", async () => {
-    const { all, button, radio, type, sent, toFront } = await skills("button");
+    const { all, button, radio, type, sent } = await skills("button");
     fireEvent.click(radio("With a PIN"));
     expect(all.queryByLabelText("Current PIN")).toBeNull();
     type("New PIN", "abcdef");
@@ -292,7 +284,6 @@ describe("how the owner approves a skill", () => {
     fireEvent.click(button("Use this PIN"));
     await settle();
     expect(sent()).toEqual([{ proof: "pin", pin: "abcdef", reset: false }]);
-    expect(toFront).not.toHaveBeenCalled();
   });
 
   it("leaves the settings from the one picked of the last ways", async () => {

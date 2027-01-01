@@ -1,4 +1,4 @@
-"""Builds the window's fonts into apps/desktop/src/styles/fitted: Geist, and those the Appearance page offers.
+"""Builds the window's fonts into apps/desktop/src/styles/fitted: Geist, and those Settings offers.
 
 They ship without hinting, so Windows draws their stems between pixels and the text looks soft.
 This cuts a static copy of each weight the window uses from the Fontsource files and runs

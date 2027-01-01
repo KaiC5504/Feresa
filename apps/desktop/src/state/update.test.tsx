@@ -136,7 +136,6 @@ function show(
   const shell: AppShell = {
     notify: async () => {},
     exit: async () => void steps.push("exit"),
-    toFront: () => Promise.resolve(),
     onToast: () => () => {},
     onQuit: (handler) => {
       quit = handler;

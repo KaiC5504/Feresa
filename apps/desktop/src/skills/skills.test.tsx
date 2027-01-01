@@ -101,7 +101,7 @@ describe("a skill's card", () => {
     const before = sent("skill.lock").length;
     fireEvent.click(button("Approve"));
     await settle();
-    card.getByText("That is not the PIN. 4 tries left.");
+    card.getByText("That is not your PIN. You have 2 more tries.");
     expect(pin().value).toBe("");
     expect(document.activeElement).toBe(pin());
     expect(button("Approve").disabled).toBe(true);

@@ -116,8 +116,8 @@ export default async function zoom(says) {
       await when("a page opened since, at its site's zoom", async () => Math.abs((await ofPage(`${site}/later`)) - own) < 0.01);
       says("a pop-up and a page opened in a zoomed window lie right too");
 
-      await page.getByRole("button", { name: "Appearance" }).click();
-      const settings = page.getByRole("region", { name: "Appearance" });
+      await page.getByRole("button", { name: "Settings" }).click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
       await settings.getByRole("radiogroup", { name: "Chat" }).getByText("Inter").click();
       await settings.getByRole("radiogroup", { name: "Terminal" }).getByText("Commit Mono").click();
       for (let i = 0; i < 4; i++) await settings.getByRole("button", { name: "Terminal text size: larger" }).click();

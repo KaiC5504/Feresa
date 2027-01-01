@@ -14,8 +14,6 @@ export type CategoryProps = {
   appearance: Appearance;
   /** While it is set, the settings cannot be closed or go to another category. */
   busy: Signal<boolean>;
-  /** Brings the window back in front of what Windows has asked. */
-  toFront(): Promise<void>;
 };
 
 type Category = {
@@ -38,13 +36,12 @@ export type CategoryId = (typeof CATEGORIES)[number]["id"];
 export function SettingsDialog(props: {
   first: CategoryId;
   appearance: Appearance;
-  toFront(): Promise<void>;
   onClose(): void;
 }) {
   const [open, setOpen] = createSignal<CategoryId>(props.first);
   const busy = createSignal(false);
   const shown = (): Category => CATEGORIES.find(({ id }) => id === open())!;
-  const given: CategoryProps = { appearance: props.appearance, busy, toFront: () => props.toFront() };
+  const given: CategoryProps = { appearance: props.appearance, busy };
   const titleId = createUniqueId();
 
   return (

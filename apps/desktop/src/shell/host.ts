@@ -21,12 +21,10 @@ export interface ToastAction {
   action: "open" | "allow" | "deny";
 }
 
-/** The parts of the shell that outlive the window, notifications and Quit from the tray, and its place in front. */
+/** The parts of the shell that outlive the window, notifications and Quit from the tray. */
 export interface AppShell {
   notify(n: Notification): Promise<void>;
   exit(): Promise<void>;
-  /** After Windows has asked the owner for permission, which can leave another window in front. */
-  toFront(): Promise<void>;
   onToast(handler: (action: ToastAction) => void): () => void;
   onQuit(handler: () => void): () => void;
 }

@@ -586,14 +586,7 @@ export function App(props: {
     });
   const toggleDevices = () => (page() === "devices" ? leavePage() : showDevices());
   const openSettings = (first: CategoryId) =>
-    ask((onClose) => (
-      <SettingsDialog
-        first={first}
-        appearance={appearance}
-        toFront={async () => props.shell?.toFront().catch(() => {})}
-        onClose={onClose}
-      />
-    ));
+    ask((onClose) => <SettingsDialog first={first} appearance={appearance} onClose={onClose} />);
   const addProject = async (path: string) => {
     await state.addProject(path);
     leavePage();

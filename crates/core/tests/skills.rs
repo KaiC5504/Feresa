@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::fake_claude;
 use feresa_agents::find_claude;
-use feresa_core::skills::{ClaudeSkillReviewer, Pin, SkillAsk, SkillLock, SkillReviewer};
+use feresa_core::skills::{ClaudeSkillReviewer, Denied, Skill, SkillAsk, SkillLock, SkillReviewer};
 use feresa_core::store::items::{self, Row};
 use feresa_core::store::projects::{self, NewProject};
 use feresa_core::store::sessions::{self, Place};
@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+const PIN: &str = "moon-comet";
 const SKILL: &str = "---\nname: pdf-tables\ndescription: Reads tables.\n---\n\nAsk which PDF.\n";
 
 /// What the lock was asked to approve, and what it answers.
@@ -37,8 +38,10 @@ struct FakeLock {
     pinned: Mutex<Vec<(String, String, bool)>>,
     /// Approved by its name before.
     by_name: Mutex<bool>,
-    answer: Mutex<Option<io::ErrorKind>>,
-    /// Written into the shown copy while the admin prompt is open.
+    answer: Mutex<Option<Denied>>,
+    /// What the owner chose last, and whether that was done behind the Windows prompt.
+    chosen: Mutex<Option<(SkillProof, bool)>>,
+    /// Written into the shown copy while the lock is asked.
     tamper: Mutex<Option<String>>,
 }
 
@@ -56,18 +59,37 @@ impl SkillLock for FakeLock {
         known.then_some(SkillApproval::Files)
     }
 
-    fn pin(&self, pin: Pin) -> BoxFuture<'static, io::Result<()>> {
-        if let Some(text) = self.tamper.lock().unwrap().take() {
-            fs::write(pin.folder.join("SKILL.md"), text).unwrap();
-        }
-        let answer = *self.answer.lock().unwrap();
+    fn state(&self) -> BoxFuture<'static, Result<SkillLockState, Denied>> {
+        Box::pin(std::future::ready(Ok(SkillLockState {
+            here: true,
+            proof: self.chosen.lock().unwrap().map(|(proof, _)| proof),
+            locked_until_ms: None,
+        })))
+    }
+
+    fn set(&self, to: SkillLockSetParams) -> BoxFuture<'static, Result<(), Denied>> {
+        let answer = self.answer.lock().unwrap().clone();
         if answer.is_none() {
-            let asked = (pin.name, pin.fingerprint, pin.own);
+            *self.chosen.lock().unwrap() = Some((to.proof, to.reset));
+        }
+        Box::pin(std::future::ready(answer.map_or(Ok(()), Err)))
+    }
+
+    fn approve(
+        &self,
+        skill: Skill,
+        pin: Option<SkillPin>,
+    ) -> BoxFuture<'static, Result<(), Denied>> {
+        assert_eq!(pin, Some(SkillPin(PIN.into())));
+        if let Some(text) = self.tamper.lock().unwrap().take() {
+            fs::write(skill.folder.join("SKILL.md"), text).unwrap();
+        }
+        let answer = self.answer.lock().unwrap().clone();
+        if answer.is_none() {
+            let asked = (skill.name, skill.fingerprint, skill.own);
             self.pinned.lock().unwrap().push(asked);
         }
-        Box::pin(std::future::ready(
-            answer.map_or(Ok(()), |kind| Err(kind.into())),
-        ))
+        Box::pin(std::future::ready(answer.map_or(Ok(()), Err)))
     }
 }
 
@@ -189,13 +211,12 @@ impl Lab {
     async fn approve(
         &mut self,
         id: &str,
-        name: &str,
         place: SkillPlace,
         own: bool,
     ) -> Result<SkillProposal, RpcError> {
         let params = SkillApproveParams {
             skill_id: id.into(),
-            typed_name: name.into(),
+            pin: Some(SkillPin(PIN.into())),
             place,
             own,
         };
@@ -465,19 +486,32 @@ async fn an_approved_skill_is_installed_for_all_projects() {
     let id = proposal.id.as_str();
     let all = SkillPlace::AllProjects;
 
-    let err = lab.approve(id, "pdf", all, false).await.unwrap_err();
-    assert_eq!(err.code, ErrorCode::BadRequest);
-    *lab.lock.answer.lock().unwrap() = Some(io::ErrorKind::PermissionDenied);
-    let err = lab.approve(id, "pdf-tables", all, false).await.unwrap_err();
-    assert_eq!(
-        err.message,
-        "Not approved: the Windows prompt was declined."
-    );
+    for (why, words) in [
+        (
+            Denied::PinWrong { tries_left: 1 },
+            "That is not your PIN. You have 1 more try.",
+        ),
+        (
+            Denied::Locked { for_ms: 60_001 },
+            "Too many wrong PINs. Try again in 2 minutes.",
+        ),
+        (
+            Denied::NotSetUp,
+            "Set up how you approve skills first, in Settings.",
+        ),
+    ] {
+        *lab.lock.answer.lock().unwrap() = Some(why);
+        let err = lab.approve(id, all, false).await.unwrap_err();
+        assert_eq!(
+            (err.code, err.message.as_str()),
+            (ErrorCode::Conflict, words)
+        );
+    }
     assert!(!lab.installed().exists());
     assert_eq!(lab.get(id).await.state, SkillState::Open);
 
     *lab.lock.answer.lock().unwrap() = None;
-    let approved = lab.approve(id, "pdf-tables", all, false).await.unwrap();
+    let approved = lab.approve(id, all, false).await.unwrap();
     assert_eq!(
         (approved.state, approved.place),
         (SkillState::Approved, Some(all))
@@ -489,8 +523,33 @@ async fn an_approved_skill_is_installed_for_all_projects() {
         [("pdf-tables".into(), proposal.fingerprint.clone(), false)]
     );
     assert!(!lab.waiting().exists());
-    let err = lab.approve(id, "pdf-tables", all, false).await.unwrap_err();
+    let err = lab.approve(id, all, false).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Conflict);
+    lab.core.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn the_owner_changes_how_they_approve() {
+    let mut lab = Lab::with(Arc::new(Late)).await;
+    let state = lab.client.call::<SkillLockGet>(Empty {}).await.unwrap();
+    assert_eq!((state.here, state.proof), (true, None));
+    let params = SkillLockSetParams {
+        proof: SkillProof::Button,
+        pin: None,
+        current_pin: None,
+        reset: true,
+    };
+    *lab.lock.answer.lock().unwrap() = Some(Denied::Declined);
+    let declined = lab.client.call::<SkillLockSet>(params.clone()).await;
+    assert_eq!(
+        declined.unwrap_err().message,
+        "Nothing changed: the Windows prompt was declined."
+    );
+    *lab.lock.answer.lock().unwrap() = None;
+    let state = lab.client.call::<SkillLockSet>(params).await.unwrap();
+    assert_eq!(state.proof, Some(SkillProof::Button));
+    let chosen = *lab.lock.chosen.lock().unwrap();
+    assert_eq!(chosen, Some((SkillProof::Button, true)));
     lab.core.stop(Stop::Quit).await;
 }
 
@@ -501,15 +560,15 @@ async fn files_changed_after_the_review_are_not_approved() {
     let proposal = lab.reviewed(&[("SKILL.md", SKILL)]).await;
     let copy = lab.copy(&proposal.id).join("files");
     fs::write(copy.join("more.py"), "x").unwrap();
-    let approve = lab.approve(&proposal.id, "pdf-tables", all, false).await;
+    let approve = lab.approve(&proposal.id, all, false).await;
     let err = approve.unwrap_err();
     assert!(err.message.contains("no longer the ones"), "{err:?}");
     assert!(lab.lock.pinned.lock().unwrap().is_empty());
 
-    // And while the prompt is open.
+    // And while the lock is asked.
     fs::remove_file(copy.join("more.py")).unwrap();
     *lab.lock.tamper.lock().unwrap() = Some("other".into());
-    let approve = lab.approve(&proposal.id, "pdf-tables", all, false).await;
+    let approve = lab.approve(&proposal.id, all, false).await;
     let err = approve.unwrap_err();
     assert!(err.message.contains("no longer the ones"), "{err:?}");
     assert!(!lab.installed().exists());
@@ -517,7 +576,7 @@ async fn files_changed_after_the_review_are_not_approved() {
     // What changes in the quarantine never reaches the card or the installed skill.
     let proposal = lab.reviewed(&[("SKILL.md", SKILL), ("b.md", "two")]).await;
     fs::write(lab.waiting().join("SKILL.md"), "other").unwrap();
-    let approve = lab.approve(&proposal.id, "pdf-tables", all, true).await;
+    let approve = lab.approve(&proposal.id, all, true).await;
     approve.unwrap();
     assert_eq!(text_of(&lab.installed(), "SKILL.md"), SKILL);
     assert_eq!(text_of(&lab.waiting(), "SKILL.md"), "other");
@@ -532,9 +591,7 @@ async fn an_update_shows_what_changes_and_goes_where_the_skill_is() {
         .reviewed(&[("SKILL.md", SKILL), ("a.py", "one\n"), ("old.md", "x\n")])
         .await;
     assert_eq!(first.installed, None);
-    lab.approve(&first.id, "pdf-tables", here, false)
-        .await
-        .unwrap();
+    lab.approve(&first.id, here, false).await.unwrap();
     let app = lab.dir.path().join("app").join(".claude");
     let target = app.join("skills").join("pdf-tables");
     assert_eq!(text_of(&target, "a.py"), "one\n");
@@ -577,9 +634,7 @@ async fn an_update_shows_what_changes_and_goes_where_the_skill_is() {
     assert_eq!(counts(3), ("old.md".into(), 0, 1));
 
     let lab_id = second.id.clone();
-    lab.approve(&lab_id, "pdf-tables", here, false)
-        .await
-        .unwrap();
+    lab.approve(&lab_id, here, false).await.unwrap();
     assert_eq!(text_of(&target, "a.py"), "two\n");
     assert!(!target.join("old.md").exists());
     let kept = lab.copy(&lab_id).join("replaced");
@@ -594,9 +649,7 @@ async fn an_update_of_files_nobody_approved_shows_every_file() {
     let first = lab
         .reviewed(&[("SKILL.md", SKILL), ("a.py", "one\n")])
         .await;
-    lab.approve(&first.id, "pdf-tables", all, false)
-        .await
-        .unwrap();
+    lab.approve(&first.id, all, false).await.unwrap();
     fs::write(lab.installed().join("a.py"), "slipped in\n").unwrap();
     let files = [("SKILL.md", SKILL), ("a.py", "slipped in\n"), ("b.md", "x")];
     let second = lab.reviewed(&files).await;
@@ -654,7 +707,7 @@ async fn the_replaced_skill_outlives_its_chat() {
     let mut ids = Vec::new();
     for text in ["one", "two"] {
         let id = lab.reviewed(&[("SKILL.md", text)]).await.id;
-        lab.approve(&id, "pdf-tables", all, false).await.unwrap();
+        lab.approve(&id, all, false).await.unwrap();
         ids.push(id);
     }
     let Lab {
@@ -687,7 +740,7 @@ async fn a_skill_already_there_that_the_card_does_not_show_is_not_overwritten() 
     fs::create_dir_all(lab.installed()).unwrap();
     fs::write(lab.installed().join("SKILL.md"), "the owner's").unwrap();
     let all = SkillPlace::AllProjects;
-    let approve = lab.approve(&proposal.id, "pdf-tables", all, false).await;
+    let approve = lab.approve(&proposal.id, all, false).await;
     assert_eq!(approve.unwrap_err().code, ErrorCode::Conflict);
     assert_eq!(text_of(&lab.installed(), "SKILL.md"), "the owner's");
     assert!(lab.lock.pinned.lock().unwrap().is_empty());
@@ -699,7 +752,7 @@ async fn rejecting_deletes_the_files_and_ends_the_review() {
     let mut lab = Lab::with(Arc::new(Endless)).await;
     let proposal = lab.propose(&[("SKILL.md", SKILL)]).await.unwrap();
     let all = SkillPlace::AllProjects;
-    let approve = lab.approve(&proposal.id, "pdf-tables", all, false).await;
+    let approve = lab.approve(&proposal.id, all, false).await;
     assert_eq!(approve.unwrap_err().message, "The review is still running.");
 
     let reject = lab.client.call::<SkillReject>(named(&proposal.id)).await;

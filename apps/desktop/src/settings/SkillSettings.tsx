@@ -40,6 +40,7 @@ export function SkillSettings(props: CategoryProps) {
                     Try again
                   </Button>
                 </div>
+                <Ways {...props} lock={{ here: true }} labelledBy={titleId} />
               </>
             )}
           </Match>
@@ -111,7 +112,6 @@ function Ways(props: CategoryProps & { lock: SkillLockState; labelledBy: string 
       root.querySelector<HTMLElement>("[data-again]")?.focus();
       return;
     }
-    const windowsAsks = step() === "set_up";
     const change = {
       proof: picked(),
       ...(needsNew() ? { pin: fresh } : {}),
@@ -125,7 +125,6 @@ function Ways(props: CategoryProps & { lock: SkillLockState; labelledBy: string 
         setSaved(true);
       } finally {
         setPins(noPins);
-        if (windowsAsks) await props.toFront();
       }
     });
     refocus();

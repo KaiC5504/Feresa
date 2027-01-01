@@ -119,7 +119,7 @@ export type FakeGithub = {
 
 /** The PIN that approves a skill while none was set here. */
 export const FAKE_PIN = "246810";
-const PIN_TRIES = 5;
+const PIN_TRIES = 3;
 const PAGE = 30;
 const CODE_MS = 5 * 60_000;
 
@@ -626,7 +626,7 @@ export function createFakeConnection(seed: {
     delete skillLock.locked_until_ms;
     if (pin === skillPin) return void (pinTries = PIN_TRIES);
     pinTries--;
-    if (pinTries > 0) throw new RpcFailure("bad_request", `That is not the PIN. ${pinTries} ${pinTries === 1 ? "try" : "tries"} left.`);
+    if (pinTries > 0) throw new RpcFailure("conflict", `That is not your PIN. You have ${pinTries} more ${pinTries === 1 ? "try" : "tries"}.`);
     pinTries = PIN_TRIES;
     skillLock.locked_until_ms = now + 5 * 60_000;
     throw new RpcFailure("conflict", "Too many wrong PINs. Try again in 5 minutes.");

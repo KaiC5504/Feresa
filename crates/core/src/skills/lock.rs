@@ -1,35 +1,39 @@
 //! The owner's skill lock: a hook in Claude Code's admin-only managed settings that lets only
-//! approved skills run. Feresa asks its `pin.ps1` to approve one, which takes the Windows admin
-//! prompt, so nothing that can press a button in Feresa can approve a skill.
+//! approved skills run. Its list is changed by its own `pin.ps1`, which the `Keeper` runs once the
+//! owner showed that it is them.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use feresa_protocol::SkillApproval;
+use feresa_protocol::{SkillApproval, SkillLockSetParams, SkillLockState, SkillPin, SkillProof};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 
-const SCRIPT: &str = "pin.ps1";
-const APPROVED: &str = "approved.json";
+use super::keeper::{Ask, Denied, Keeper, Said, Skill, hash_of, is_fit};
+use crate::instance::new_token;
+use crate::store::now_ms;
 
-pub struct Pin {
-    pub name: String,
-    /// The copy the owner was shown; the lock computes its fingerprint once more.
-    pub folder: PathBuf,
-    pub fingerprint: String,
-    /// Later changes to its files need no new approval.
-    pub own: bool,
-}
+pub(super) const SCRIPT: &str = "pin.ps1";
+const APPROVED: &str = "approved.json";
+/// Beside Claude Code's managed settings, which it reads there whatever the environment says.
+pub(super) const LOCK: &str = r"C:\Program Files\ClaudeCode\skill-lock";
 
 pub trait SkillLock: Send + Sync {
     /// Whether this PC has a lock that takes approvals from Feresa.
     fn is_here(&self) -> bool;
     /// How the owner approved the skill `name` with these files, if they did.
     fn approval(&self, name: &str, fingerprint: &str) -> Option<SkillApproval>;
-    /// Answers `PermissionDenied` when the owner declines the admin prompt.
-    fn pin(&self, pin: Pin) -> BoxFuture<'static, io::Result<()>>;
+    fn state(&self) -> BoxFuture<'static, Result<SkillLockState, Denied>>;
+    /// Changes what shows that it is the owner.
+    fn set(&self, to: SkillLockSetParams) -> BoxFuture<'static, Result<(), Denied>>;
+    fn approve(
+        &self,
+        skill: Skill,
+        pin: Option<SkillPin>,
+    ) -> BoxFuture<'static, Result<(), Denied>>;
 }
 
 /// The default: no lock, so no skill can be proposed.
@@ -44,32 +48,114 @@ impl SkillLock for NoSkillLock {
         None
     }
 
-    fn pin(&self, _: Pin) -> BoxFuture<'static, io::Result<()>> {
-        Box::pin(std::future::ready(Err(io::ErrorKind::Unsupported.into())))
+    fn state(&self) -> BoxFuture<'static, Result<SkillLockState, Denied>> {
+        Box::pin(std::future::ready(Ok(NOT_HERE)))
     }
+
+    fn set(&self, _: SkillLockSetParams) -> BoxFuture<'static, Result<(), Denied>> {
+        Box::pin(std::future::ready(Err(Denied::NotSetUp)))
+    }
+
+    fn approve(&self, _: Skill, _: Option<SkillPin>) -> BoxFuture<'static, Result<(), Denied>> {
+        Box::pin(std::future::ready(Err(Denied::NotSetUp)))
+    }
+}
+
+const NOT_HERE: SkillLockState = SkillLockState {
+    here: false,
+    proof: None,
+    locked_until_ms: None,
+};
+
+/// Where the `Keeper` runs.
+#[derive(Clone)]
+enum Kept {
+    #[cfg(windows)]
+    Service,
+    /// In this program, for the stand-in of a debug build.
+    Here {
+        private: PathBuf,
+        keeper: Arc<Mutex<Keeper>>,
+    },
+}
+
+impl Kept {
+    fn here(folder: &Path) -> Self {
+        let private = folder.join("private");
+        let keeper = Keeper::new(private.clone(), folder.join(SCRIPT), run_script);
+        Self::Here {
+            private,
+            keeper: Arc::new(Mutex::new(keeper)),
+        }
+    }
+
+    async fn ask(self, ask: Ask) -> Result<Said, Denied> {
+        match self {
+            #[cfg(windows)]
+            Self::Service => Ok(super::service::ask(ask).await?),
+            Self::Here { keeper, .. } => {
+                let answer = move || crate::lock(&keeper).answer(ask, now_ms());
+                Ok(blocking(answer).await?)
+            }
+        }
+    }
+
+    async fn change(self, ask: Ask) -> Result<(), Denied> {
+        match self.ask(ask).await? {
+            Said::Done => Ok(()),
+            Said::Denied(why) => Err(why),
+            Said::State { .. } => Err(io::Error::from(io::ErrorKind::InvalidData).into()),
+        }
+    }
+
+    /// Sets it up, or sets it up anew, and answers with the key for the first choice.
+    async fn set_up(self) -> Result<String, Denied> {
+        let key = new_token().map_err(io::Error::other)?;
+        let hash = hash_of(&key);
+        blocking(move || match self {
+            #[cfg(windows)]
+            Self::Service => super::service::set_up(&hash),
+            Self::Here { private, .. } => {
+                fs::create_dir_all(&private)?;
+                Ok(Keeper::begin(&private, &hash)?)
+            }
+        })
+        .await??;
+        Ok(key)
+    }
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> io::Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(io::Error::other)
 }
 
 pub struct SystemSkillLock {
     folder: PathBuf,
-    as_admin: bool,
+    kept: Kept,
 }
 
 impl SystemSkillLock {
     /// The lock of this PC. A debug build never reaches it: it uses the stand-in whose folder
-    /// `FERESA_SKILL_LOCK` names, without the admin prompt, or none.
+    /// `FERESA_SKILL_LOCK` names, without the admin prompt and the service, or none.
     pub fn of_this_pc() -> Option<Self> {
         if cfg!(debug_assertions) {
             let folder = std::env::var_os("FERESA_SKILL_LOCK").filter(|dir| !dir.is_empty())?;
-            return Some(Self {
-                folder: folder.into(),
-                as_admin: false,
-            });
+            return Some(Self::stand_in(folder.into()));
         }
-        // Where Claude Code reads its managed settings, whatever the environment says.
-        cfg!(windows).then(|| Self {
-            folder: r"C:\Program Files\ClaudeCode\skill-lock".into(),
-            as_admin: true,
-        })
+        #[cfg(windows)]
+        return Some(Self {
+            folder: LOCK.into(),
+            kept: Kept::Service,
+        });
+        #[cfg(not(windows))]
+        None
+    }
+
+    fn stand_in(folder: PathBuf) -> Self {
+        let kept = Kept::here(&folder);
+        Self { folder, kept }
     }
 }
 
@@ -90,14 +176,62 @@ impl SkillLock for SystemSkillLock {
         same.then_some(SkillApproval::Files)
     }
 
-    fn pin(&self, pin: Pin) -> BoxFuture<'static, io::Result<()>> {
-        let (script, as_admin) = (self.folder.join(SCRIPT), self.as_admin);
+    fn state(&self) -> BoxFuture<'static, Result<SkillLockState, Denied>> {
+        let (here, kept) = (self.is_here(), self.kept.clone());
         Box::pin(async move {
-            let arguments = arguments(&script, &pin)?;
-            tokio::task::spawn_blocking(move || run(&arguments, as_admin))
-                .await
-                .map_err(io::Error::other)?
+            if !here {
+                return Ok(NOT_HERE);
+            }
+            let (proof, locked_until_ms) = match kept.ask(Ask::State).await? {
+                Said::State {
+                    proof,
+                    locked_until_ms,
+                } => (proof, locked_until_ms),
+                Said::Denied(Denied::NotSetUp) => (None, None),
+                Said::Denied(why) => return Err(why),
+                Said::Done => return Err(io::Error::from(io::ErrorKind::InvalidData).into()),
+            };
+            Ok(SkillLockState {
+                here,
+                proof,
+                locked_until_ms,
+            })
         })
+    }
+
+    fn set(&self, to: SkillLockSetParams) -> BoxFuture<'static, Result<(), Denied>> {
+        let (state, kept) = (self.state(), self.kept.clone());
+        Box::pin(async move {
+            if to.proof == SkillProof::Pin && !to.pin.as_ref().is_some_and(is_fit) {
+                return Err(Denied::PinUnfit);
+            }
+            let is_new = match state.await {
+                Ok(state) => state.proof.is_none(),
+                // One that does not answer is set up anew, unless the owner thinks that it does.
+                Err(why) if to.current_pin.is_some() => return Err(why),
+                Err(_) => true,
+            };
+            let key = if to.reset || is_new {
+                Some(kept.clone().set_up().await?)
+            } else {
+                None
+            };
+            kept.change(Ask::Choose {
+                proof: to.proof,
+                pin: to.pin,
+                current: to.current_pin,
+                key,
+            })
+            .await
+        })
+    }
+
+    fn approve(
+        &self,
+        skill: Skill,
+        pin: Option<SkillPin>,
+    ) -> BoxFuture<'static, Result<(), Denied>> {
+        Box::pin(self.kept.clone().change(Ask::Approve { skill, pin }))
     }
 }
 
@@ -109,116 +243,126 @@ struct Approved {
     pinned: HashMap<String, Vec<String>>,
 }
 
-fn arguments(script: &Path, pin: &Pin) -> io::Result<String> {
-    let mut line = "-NoProfile -NonInteractive -ExecutionPolicy Bypass".to_owned();
-    let folder = pin.folder.to_string_lossy();
-    for (flag, value) in [
-        ("-File", script.to_string_lossy().as_ref()),
-        ("-Name", &pin.name),
-        ("-Fingerprint", &pin.fingerprint),
-        ("-Folder", folder.as_ref()),
-    ] {
-        // A quote would end the argument, and a backslash at its end would take the closing one.
-        if value.contains('"') || value.ends_with('\\') {
-            return Err(io::Error::other(format!("{value} cannot be passed on")));
-        }
-        line += &format!(" {flag} \"{value}\"");
+/// What the script is started with. In the service whoever is signed in can ask for it, so nothing
+/// but a plain name, a fingerprint and a folder on a drive of this PC gets through.
+fn arguments(script: &Path, skill: &Skill) -> io::Result<String> {
+    let folder = skill.folder.to_string_lossy();
+    let on_a_drive =
+        matches!(folder.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic());
+    // A quote would end the argument, and a backslash at its end would take the closing one.
+    let whole = !folder.ends_with('\\') && !folder.chars().any(|c| c == '"' || c.is_control());
+    let print = skill.fingerprint.as_bytes();
+    let printed = print.len() == 64 && print.iter().all(u8::is_ascii_hexdigit);
+    if !super::is_name(&skill.name) || !printed || !on_a_drive || !whole {
+        return Err(io::Error::other(
+            "the skill cannot be passed on to the lock",
+        ));
     }
-    if pin.own {
+    let mut line = format!(
+        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" -Name \"{}\" -Fingerprint \"{}\" -Folder \"{folder}\"",
+        script.display(),
+        skill.name,
+        skill.fingerprint,
+    );
+    if skill.own {
         line += " -Own";
     }
     Ok(line)
 }
 
-/// Runs Windows PowerShell with `arguments` and waits for it to end.
+/// Has `script` put the skill on the lock's list, and waits for it to end.
 #[cfg(windows)]
-fn run(arguments: &str, as_admin: bool) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, INFINITE, WaitForSingleObject,
-    };
-    use windows_sys::Win32::UI::Shell::{
-        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-        ShellExecuteExW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_HIDE};
+pub(super) fn run_script(script: &Path, skill: &Skill) -> Result<(), Denied> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let verb = wide(if as_admin { "runas" } else { "open" });
-    let (program, arguments) = (wide(POWERSHELL), wide(arguments));
-    // SAFETY: every field may be zero.
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    // The core has no window, and Windows leaves the prompt of a program without one blinking in
-    // the taskbar. The window in front is the one the owner just pressed Approve in.
-    // SAFETY: takes nothing.
-    info.hwnd = unsafe { GetForegroundWindow() };
-    info.lpVerb = verb.as_ptr();
-    info.lpFile = program.as_ptr();
-    info.lpParameters = arguments.as_ptr();
-    info.nShow = SW_HIDE;
-    // SAFETY: `info` and the texts it points to, each ending with a zero, outlive the call.
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(ERROR_CANCELLED as i32) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        return Err(err);
-    }
-    let mut code = 1;
-    // SAFETY: SEE_MASK_NOCLOSEPROCESS makes `hProcess` this function's own, and it is closed once.
-    unsafe {
-        WaitForSingleObject(info.hProcess, INFINITE);
-        GetExitCodeProcess(info.hProcess, &mut code);
-        CloseHandle(info.hProcess);
-    }
-    match code {
-        0 => Ok(()),
+    let mut powershell = Command::new(POWERSHELL);
+    powershell
+        .raw_arg(arguments(script, skill)?)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let ended = feresa_agents::spawn_alone_std(&mut powershell)?.wait()?;
+    match ended.code() {
+        Some(0) => Ok(()),
         // What `pin.ps1` ends with when the files are not the ones with this fingerprint.
-        3 => Err(io::ErrorKind::InvalidData.into()),
-        code => Err(io::Error::other(format!("the skill lock failed ({code})"))),
+        Some(3) => Err(Denied::FilesChanged),
+        code => Err(Denied::Failed {
+            message: format!("the skill lock failed ({})", code.unwrap_or(-1)),
+        }),
     }
 }
 
 #[cfg(not(windows))]
-fn run(_: &str, _: bool) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+pub(super) fn run_script(script: &Path, skill: &Skill) -> Result<(), Denied> {
+    arguments(script, skill)?;
+    Err(io::Error::from(io::ErrorKind::Unsupported).into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pin(folder: &str, own: bool) -> Pin {
-        Pin {
+    fn skill(folder: &str, own: bool) -> Skill {
+        Skill {
             name: "pdf-tables".into(),
             folder: folder.into(),
-            fingerprint: "ab12".into(),
+            fingerprint: "ab".repeat(32),
             own,
+        }
+    }
+
+    fn pin(text: &str) -> Option<SkillPin> {
+        Some(SkillPin(text.into()))
+    }
+
+    fn with_pin(text: &str) -> SkillLockSetParams {
+        SkillLockSetParams {
+            proof: SkillProof::Pin,
+            pin: pin(text),
+            current_pin: None,
+            reset: false,
         }
     }
 
     #[test]
     fn every_value_stays_one_argument() {
         let script = Path::new(r"C:\Program Files\lock\pin.ps1");
+        let print = "ab".repeat(32);
         assert_eq!(
-            arguments(script, &pin(r"C:\a b\files", true)).unwrap(),
-            r#"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\Program Files\lock\pin.ps1" -Name "pdf-tables" -Fingerprint "ab12" -Folder "C:\a b\files" -Own"#
+            arguments(script, &skill(r"C:\a b\files", true)).unwrap(),
+            format!(
+                r#"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\Program Files\lock\pin.ps1" -Name "pdf-tables" -Fingerprint "{print}" -Folder "C:\a b\files" -Own"#
+            )
         );
-        for folder in [r#"C:\a" -Own "b"#, r"C:\a\"] {
-            assert!(arguments(script, &pin(folder, false)).is_err(), "{folder}");
+        for folder in [r#"C:\a" -Own "b"#, "C:\\a\\", r"\\server\share\a", "a", ""] {
+            assert!(
+                arguments(script, &skill(folder, false)).is_err(),
+                "{folder}"
+            );
         }
+        for name in ["-Own", r#"a" -Own "b"#, ""] {
+            let other = Skill {
+                name: name.into(),
+                ..skill(r"C:\a", false)
+            };
+            assert!(arguments(script, &other).is_err(), "{name}");
+        }
+        let other = Skill {
+            fingerprint: "ab".into(),
+            ..skill(r"C:\a", false)
+        };
+        assert!(arguments(script, &other).is_err());
     }
 
     #[test]
     fn only_approved_files_count_as_approved() {
         let dir = tempfile::tempdir().unwrap();
-        let lock = SystemSkillLock {
-            folder: dir.path().into(),
-            as_admin: false,
-        };
+        let lock = SystemSkillLock::stand_in(dir.path().into());
         assert_eq!(lock.approval("ship", "ab"), None);
         let list = "\u{feff}{\"skills\":[\"Ship\"],\"pinned\":{\"pdf-tables\":[\"ab\",\"cd\"]}}";
         fs::write(dir.path().join(APPROVED), list).unwrap();
@@ -233,28 +377,68 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn the_script_gets_what_was_shown_and_its_refusal_comes_back() {
+    async fn the_script_runs_only_with_the_pin_and_its_refusal_comes_back() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("the lock");
-        std::fs::create_dir(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
         let script = "param([string]$Name, [string]$Fingerprint, [string]$Folder, [switch]$Own)\n\
-            if ($Fingerprint -ne 'ab12') { exit 3 }\n\
+            if (-not $Fingerprint.StartsWith('ab')) { exit 3 }\n\
             \"$Name|$Folder|$Own\" | Set-Content -LiteralPath \"$PSScriptRoot\\got\"\n";
-        std::fs::write(folder.join(SCRIPT), script).unwrap();
-        let lock = SystemSkillLock {
-            folder: folder.clone(),
-            as_admin: false,
-        };
-        assert!(lock.is_here());
-        lock.pin(pin(r"C:\a b\files", true)).await.unwrap();
-        let got = std::fs::read_to_string(folder.join("got")).unwrap();
+        let lock = SystemSkillLock::stand_in(folder.clone());
+        assert!(!lock.state().await.unwrap().here);
+        fs::write(folder.join(SCRIPT), script).unwrap();
+        let state = lock.state().await.unwrap();
+        assert_eq!((state.here, state.proof), (true, None));
+        let files = || skill(r"C:\a b\files", true);
+        let early = lock.approve(files(), None).await;
+        assert_eq!(early, Err(Denied::NotSetUp));
+
+        assert_eq!(lock.set(with_pin("12345")).await, Err(Denied::PinUnfit));
+        lock.set(with_pin("moon-comet")).await.unwrap();
+        assert_eq!(lock.state().await.unwrap().proof, Some(SkillProof::Pin));
+        let wrong = lock.approve(files(), pin("comet-moon")).await;
+        assert_eq!(wrong, Err(Denied::PinWrong { tries_left: 2 }));
+        assert!(!folder.join("got").exists());
+
+        lock.approve(files(), pin("moon-comet")).await.unwrap();
+        let got = fs::read_to_string(folder.join("got")).unwrap();
         assert_eq!(got.trim(), r"pdf-tables|C:\a b\files|True");
 
-        let other = Pin {
-            fingerprint: "cd34".into(),
-            ..pin(r"C:\a", false)
+        let other = Skill {
+            fingerprint: "cd".repeat(32),
+            ..skill(r"C:\a", false)
         };
-        let err = lock.pin(other).await.unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let changed = lock.approve(other, pin("moon-comet")).await;
+        assert_eq!(changed, Err(Denied::FilesChanged));
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_pin_is_replaced_only_by_setting_it_up_again() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(SCRIPT), "").unwrap();
+        let lock = SystemSkillLock::stand_in(dir.path().into());
+        lock.set(with_pin("moon-comet")).await.unwrap();
+        let missing = lock.set(with_pin("other-pin")).await;
+        assert_eq!(missing, Err(Denied::PinMissing));
+        let again = SkillLockSetParams {
+            reset: true,
+            ..with_pin("other-pin")
+        };
+        lock.set(again).await.unwrap();
+        let to_button = SkillLockSetParams {
+            proof: SkillProof::Button,
+            pin: None,
+            current_pin: pin("other-pin"),
+            reset: false,
+        };
+        lock.set(to_button.clone()).await.unwrap();
+        assert_eq!(lock.state().await.unwrap().proof, Some(SkillProof::Button));
+
+        // One that cannot answer any more is set up again too.
+        fs::write(dir.path().join("private").join("kept.json"), "{").unwrap();
+        assert!(lock.state().await.is_err());
+        assert!(lock.set(to_button).await.is_err());
+        lock.set(with_pin("moon-comet")).await.unwrap();
+        assert_eq!(lock.state().await.unwrap().proof, Some(SkillProof::Pin));
     }
 }

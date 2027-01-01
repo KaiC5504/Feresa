@@ -3,66 +3,44 @@
 //! device itself, so the core that passes it on, or any program that pretends to be it, can ask for nothing. Whatever
 //! can use that other device's key can.
 
-use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::pin::pin;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::AtomicIsize;
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use feresa_protocol::ScreenTold;
-use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
-use tokio::sync::{Mutex, Notify, mpsc, watch};
+use feresa_service::{Rights, Runs, stopped};
+use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::{sleep, timeout};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE,
-    HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, NO_ERROR, SetHandleInformation, WAIT_OBJECT_0,
-};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::{
-    DuplicateTokenEx, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SecurityIdentification,
-    SetTokenInformation, TOKEN_ALL_ACCESS, TokenPrimary, TokenSessionId,
-};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT,
+    DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TOKEN_ALL_ACCESS, TokenPrimary,
+    TokenSessionId,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
-use windows::Win32::System::Pipes::{CreatePipe, GetNamedPipeServerSessionId};
+use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
-use windows::Win32::System::Services::{
-    RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
-    SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING,
-    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING,
-    SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
-    StartServiceCtrlDispatcherW,
-};
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, GetCurrentProcess,
     HIGH_PRIORITY_CLASS, OpenProcessToken, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
     STARTUPINFOW, WaitForSingleObject,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{PCWSTR, PWSTR};
 
 use super::install::{forget, home, trusted};
-use super::{PIPE, SERVICE, read_frame, wide};
+use super::{SERVICE, read_frame, wide};
 use crate::seal::{self, Met, Opener, Said, Sealer};
 
-/// What a client needs of the pipe: to read and to write, but not to make another instance of it, which would let it
-/// pretend to be the service.
-const CLIENT: u32 = 0x0012_019b;
-/// Full rights for the system, and the above for whoever is signed in at the device.
-const WHO_MAY: PCWSTR = w!("D:P(A;;GA;;;SY)(A;;0x12019B;;;IU)");
 /// How long a stranger may take to say who it is.
 const HELLO: Duration = Duration::from_secs(10);
 /// How long the part with the picture may take to put the device's own screen back.
@@ -72,9 +50,6 @@ const STUCK: Duration = Duration::from_secs(10);
 const LAST_WORDS: Duration = Duration::from_secs(1);
 const MAX_FRAME: usize = 64 << 20;
 const MAX_LOG: u64 = 1 << 20;
-
-static STOP: Notify = Notify::const_new();
-static STATUS: AtomicIsize = AtomicIsize::new(0);
 
 /// To a file beside the program, as nobody sees what a service prints.
 fn log(line: &str) {
@@ -97,114 +72,12 @@ fn log(line: &str) {
 
 /// Only Windows' service manager can start it.
 pub fn run() -> ExitCode {
-    let mut name = wide(SERVICE);
-    let table = [
-        SERVICE_TABLE_ENTRYW {
-            lpServiceName: PWSTR(name.as_mut_ptr()),
-            lpServiceProc: Some(main),
-        },
-        SERVICE_TABLE_ENTRYW::default(),
-    ];
-    // SAFETY: the table ends with an empty entry and outlives the call.
-    match unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
-    }
-}
-
-fn tell(handle: SERVICE_STATUS_HANDLE, state: SERVICE_STATUS_CURRENT_STATE) {
-    let stopping = state == SERVICE_STOP_PENDING;
-    let status = SERVICE_STATUS {
-        dwWaitHint: if stopping {
-            (TIDY + STUCK).as_millis() as u32
-        } else {
-            0
-        },
-        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-        dwCurrentState: state,
-        dwControlsAccepted: SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
-        ..Default::default()
-    };
-    // SAFETY: a plain call.
-    let _ = unsafe { SetServiceStatus(handle, &status) };
-}
-
-unsafe extern "system" fn main(_: u32, _: *mut PWSTR) {
-    // SAFETY: the name is the one in the table.
-    let handle =
-        unsafe { RegisterServiceCtrlHandlerExW(&HSTRING::from(SERVICE), Some(control), None) };
-    let Ok(handle) = handle else { return };
-    STATUS.store(handle.0 as isize, Relaxed);
-    tell(handle, SERVICE_RUNNING);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build();
-    match runtime {
-        Ok(runtime) => runtime.block_on(async {
-            if let Err(err) = listen().await {
-                log(&format!("cannot go on: {err}"));
-            }
-        }),
-        Err(err) => log(&format!("cannot start: {err}")),
-    }
-    tell(handle, SERVICE_STOPPED);
-}
-
-unsafe extern "system" fn control(what: u32, _: u32, _: *mut c_void, _: *mut c_void) -> u32 {
-    match what {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
-            tell(
-                SERVICE_STATUS_HANDLE(STATUS.load(Relaxed) as *mut _),
-                SERVICE_STOP_PENDING,
-            );
-            STOP.notify_one();
-        }
-        SERVICE_CONTROL_INTERROGATE => {}
-        _ => return ERROR_CALL_NOT_IMPLEMENTED.0,
-    }
-    NO_ERROR.0
-}
-
-struct Rights(PSECURITY_DESCRIPTOR);
-
-impl Rights {
-    fn new() -> io::Result<Self> {
-        let mut rights = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: freed when dropped.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                WHO_MAY,
-                SDDL_REVISION_1,
-                &mut rights,
-                None,
-            )?;
-        }
-        Ok(Rights(rights))
-    }
-
-    fn pipe(&self, first: bool) -> io::Result<NamedPipeServer> {
-        let mut with = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0.0,
-            bInheritHandle: false.into(),
-        };
-        // SAFETY: the attributes are whole, and Windows copies them.
-        unsafe {
-            ServerOptions::new()
-                .first_pipe_instance(first)
-                .reject_remote_clients(true)
-                .in_buffer_size(1 << 16)
-                .out_buffer_size(1 << 20)
-                .create_with_security_attributes_raw(PIPE, (&raw mut with).cast())
-        }
-    }
-}
-
-impl Drop for Rights {
-    fn drop(&mut self) {
-        // SAFETY: Windows made it for this process.
-        unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
-    }
+    feresa_service::run(Runs {
+        service: &SERVICE,
+        tidy: TIDY + STUCK,
+        log,
+        work: || Box::pin(listen()),
+    })
 }
 
 /// Whose turn it is. The screen is shown to one device at a time, and the newest one gets it.
@@ -227,19 +100,19 @@ async fn listen() -> io::Result<()> {
         newest: watch::Sender::new((0, "")),
         one: Mutex::new(()),
     });
-    let mut next = rights.pipe(true)?;
+    let mut next = rights.pipe(SERVICE.pipe, true)?;
     let all = tokio::task::LocalSet::new();
     all.run_until(async {
         loop {
             tokio::select! {
                 connected = next.connect() => connected?,
-                () = STOP.notified() => {
+                () = stopped() => {
                     turns.next("Feresa's service there was stopped.");
                     let _ = timeout(TIDY + STUCK, turns.one.lock()).await;
                     return Ok(());
                 }
             }
-            let pipe = std::mem::replace(&mut next, rights.pipe(false)?);
+            let pipe = std::mem::replace(&mut next, rights.pipe(SERVICE.pipe, false)?);
             let turns = turns.clone();
             tokio::task::spawn_local(async move {
                 if let Err(err) = meet(pipe, &turns).await {
@@ -482,49 +355,5 @@ impl Agent {
 
 /// The way to the service on this device; `None` where there is none.
 pub async fn connect() -> io::Result<Option<NamedPipeClient>> {
-    const BUSY_TRIES: u32 = 40;
-    let mut tries = 0;
-    let handle = loop {
-        match open() {
-            Ok(handle) => break handle,
-            Err(err) if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(None),
-            Err(err) if err.code() != ERROR_PIPE_BUSY.to_hresult() || tries == BUSY_TRIES => {
-                return Err(err.into());
-            }
-            Err(_) => tries += 1,
-        }
-        sleep(Duration::from_millis(50)).await;
-    };
-    // Services are the only ones there, so nobody signed in here is on the other end.
-    if session_of_server(&handle)? != 0 {
-        return Err(io::Error::new(
-            ErrorKind::PermissionDenied,
-            "another program took the place of Feresa's service",
-        ));
-    }
-    // SAFETY: it was opened for overlapped use, and is given away whole.
-    unsafe { NamedPipeClient::from_raw_handle(handle.into_raw_handle()) }.map(Some)
-}
-
-fn open() -> windows::core::Result<OwnedHandle> {
-    // SAFETY: the handle is owned from here on.
-    unsafe {
-        let handle = CreateFileW(
-            &HSTRING::from(PIPE),
-            CLIENT,
-            FILE_SHARE_NONE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-            None,
-        )?;
-        Ok(OwnedHandle::from_raw_handle(handle.0))
-    }
-}
-
-fn session_of_server(pipe: &OwnedHandle) -> windows::core::Result<u32> {
-    let mut session = u32::MAX;
-    // SAFETY: a plain query on an open pipe.
-    unsafe { GetNamedPipeServerSessionId(HANDLE(pipe.as_raw_handle()), &mut session)? };
-    Ok(session)
+    feresa_service::connect(SERVICE.pipe).await
 }

@@ -4,18 +4,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use feresa_service::{ask_admin, folder_in_programs, once_free};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_ALLCLASSES, DiUninstallDevice, SP_COPY_STYLE, SP_DEVINFO_DATA, SPOST_PATH,
     SUOI_FORCEDELETE, SetupCopyOEMInfW, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
     SetupDiGetClassDevsW, SetupUninstallOEMInfW,
 };
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_CANCELLED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS, HWND,
-    WAIT_OBJECT_0,
-};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Security::Cryptography::{
     CERT_CONTEXT, CERT_FIND_SUBJECT_STR_W, CERT_OPEN_STORE_FLAGS, CERT_QUERY_ENCODING_TYPE,
     CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_LOCAL_MACHINE_ID,
@@ -27,27 +24,11 @@ use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, REG_MULTI_SZ, RRF_RT_REG_MULTI_SZ, RegDeleteTreeW, RegGetValueW,
     RegSetKeyValueW,
 };
-use windows::Win32::System::Services::{
-    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
-    CreateServiceW, DeleteService, ENUM_SERVICE_TYPE, OpenSCManagerW, OpenServiceW,
-    QueryServiceStatus, SC_ACTION, SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_ALL_ACCESS,
-    SC_MANAGER_CONNECT, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
-    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
-    SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_STATUS, SERVICE_STATUS,
-    SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, StartServiceW,
-};
-use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
-use windows::Win32::UI::Shell::{
-    FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
-    SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
-};
-use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-use windows::core::{HSTRING, PCWSTR, PWSTR, Result as WinResult, w};
+use windows::core::{HSTRING, PCWSTR, Result as WinResult, w};
 
 use super::{SERVICE, SETTINGS, wide};
 use crate::seal::Id;
 
-const TITLE: &str = "Feresa screen";
 const CERTIFICATE: &str = "Feresa screen driver";
 const PROGRAM: &str = "feresa-screen.exe";
 const SAID: &str = "setup.log";
@@ -67,23 +48,12 @@ const DRIVER: [(&str, &[u8]); 3] = [
     ),
 ];
 const SIGNED_BY: &[u8] = include_bytes!("../../../../drivers/screen/package/FeresaScreen.cer");
-const STOPS_WITHIN: Duration = Duration::from_secs(15);
 /// How long the owner may take to say yes there, and the work after it.
 const ACCEPTED_WITHIN: Duration = Duration::from_secs(180);
 
 /// Only an administrator can write there, so no other program can change what runs with full rights.
 pub(super) fn home() -> PathBuf {
-    // SAFETY: Windows gives a whole string, freed once read.
-    let programs = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)
-            .ok()
-            .map(|path| {
-                let text = path.to_string().unwrap_or_default();
-                windows::Win32::System::Com::CoTaskMemFree(Some(path.0.cast()));
-                text
-            })
-    };
-    PathBuf::from(programs.unwrap_or_else(|| r"C:\Program Files".into())).join("Feresa Screen")
+    folder_in_programs("Feresa Screen")
 }
 
 fn id_of(text: &str) -> Option<Id> {
@@ -151,122 +121,9 @@ pub(super) fn forget(id: &Id) -> WinResult<()> {
     trust(&left)
 }
 
-struct Service(SC_HANDLE);
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        // SAFETY: closed once.
-        let _ = unsafe { CloseServiceHandle(self.0) };
-    }
-}
-
-fn manager(rights: u32) -> WinResult<Service> {
-    // SAFETY: closed when dropped.
-    unsafe { OpenSCManagerW(None, None, rights) }.map(Service)
-}
-
-fn service(rights: u32, of_manager: u32) -> WinResult<Service> {
-    let all = manager(of_manager)?;
-    // SAFETY: closed when dropped.
-    unsafe { OpenServiceW(all.0, &HSTRING::from(SERVICE), rights) }.map(Service)
-}
-
 /// Whether the part is on this device, running or not.
 pub fn is_set_up() -> bool {
-    service(SERVICE_QUERY_STATUS, SC_MANAGER_CONNECT).is_ok()
-}
-
-fn stop(service: &Service) -> WinResult<()> {
-    let mut status = SERVICE_STATUS::default();
-    let since = Instant::now();
-    // SAFETY: plain calls on an open service.
-    unsafe {
-        let _ = ControlService(service.0, SERVICE_CONTROL_STOP, &mut status);
-        loop {
-            QueryServiceStatus(service.0, &mut status)?;
-            if status.dwCurrentState == SERVICE_STOPPED {
-                return Ok(());
-            }
-            if since.elapsed() > STOPS_WITHIN {
-                return Err(windows::Win32::Foundation::ERROR_SERVICE_REQUEST_TIMEOUT.into());
-            }
-            sleep(Duration::from_millis(100));
-        }
-    }
-}
-
-fn start(program: &Path) -> WinResult<()> {
-    let all = manager(SC_MANAGER_ALL_ACCESS)?;
-    let line = HSTRING::from(format!("\"{}\" screen-service", program.display()));
-    let (name, title) = (HSTRING::from(SERVICE), HSTRING::from(TITLE));
-    // SAFETY: plain calls; every string and struct outlives its call.
-    unsafe {
-        let made = CreateServiceW(
-            all.0,
-            &name,
-            &title,
-            SERVICE_ALL_ACCESS,
-            SERVICE_WIN32_OWN_PROCESS,
-            SERVICE_AUTO_START,
-            SERVICE_ERROR_NORMAL,
-            &line,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-        let service = match made {
-            Ok(made) => Service(made),
-            Err(err) if err.code() == ERROR_SERVICE_EXISTS.to_hresult() => {
-                let there = Service(OpenServiceW(all.0, &name, SERVICE_ALL_ACCESS)?);
-                ChangeServiceConfigW(
-                    there.0,
-                    ENUM_SERVICE_TYPE(SERVICE_WIN32_OWN_PROCESS.0),
-                    SERVICE_AUTO_START,
-                    SERVICE_ERROR_NORMAL,
-                    &line,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    &title,
-                )?;
-                there
-            }
-            Err(err) => return Err(err),
-        };
-        let mut about =
-            wide("Shows this device's screen on your other devices that are paired in Feresa.");
-        let about = SERVICE_DESCRIPTIONW {
-            lpDescription: PWSTR(about.as_mut_ptr()),
-        };
-        ChangeServiceConfig2W(
-            service.0,
-            SERVICE_CONFIG_DESCRIPTION,
-            Some((&raw const about).cast()),
-        )?;
-        let mut again = [SC_ACTION {
-            Type: SC_ACTION_RESTART,
-            Delay: 2000,
-        }; 3];
-        let failing = SERVICE_FAILURE_ACTIONSW {
-            dwResetPeriod: 600,
-            cActions: again.len() as u32,
-            lpsaActions: again.as_mut_ptr(),
-            ..Default::default()
-        };
-        ChangeServiceConfig2W(
-            service.0,
-            SERVICE_CONFIG_FAILURE_ACTIONS,
-            Some((&raw const failing).cast()),
-        )?;
-        match StartServiceW(service.0, None) {
-            Err(err) if err.code() != ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => Err(err),
-            _ => Ok(()),
-        }
-    }
+    SERVICE.is_set_up()
 }
 
 const STORES: [&str; 2] = ["Root", "TrustedPublisher"];
@@ -408,17 +265,6 @@ fn add_driver(inf: &Path) -> WinResult<String> {
     Ok(name.to_string_lossy().into_owned())
 }
 
-/// The service says that it stopped a moment before its program lets go of its files.
-fn once_free<T>(what: impl Fn() -> io::Result<T>) -> io::Result<T> {
-    let since = Instant::now();
-    loop {
-        match what() {
-            Err(_) if since.elapsed() < STOPS_WITHIN => sleep(Duration::from_millis(100)),
-            done => return done,
-        }
-    }
-}
-
 fn put_in(ids: &[String]) -> Result<(), String> {
     let why =
         |what: &'static str| move |err: windows::core::Error| format!("{what}: {}", err.message());
@@ -429,9 +275,9 @@ fn put_in(ids: &[String]) -> Result<(), String> {
     };
     let home = home();
     fs::create_dir_all(home.join("driver")).map_err(file("The folder could not be made"))?;
-    if let Ok(before) = service(SERVICE_ALL_ACCESS, SC_MANAGER_CONNECT) {
-        stop(&before).map_err(why("The one from before does not stop"))?;
-    }
+    SERVICE
+        .stop()
+        .map_err(why("The one from before does not stop"))?;
     let own = std::env::current_exe().map_err(file("The program was not found"))?;
     let program = home.join(PROGRAM);
     once_free(|| fs::copy(&own, &program)).map_err(file("The program could not be copied"))?;
@@ -455,19 +301,15 @@ fn put_in(ids: &[String]) -> Result<(), String> {
     }
 
     trust(&trusted).map_err(why("The devices could not be written down"))?;
-    start(&program).map_err(why("The service did not start"))
+    SERVICE
+        .start(&program)
+        .map_err(why("The service did not start"))
 }
 
 fn take_out() -> Result<(), String> {
     let mut left = Vec::new();
-    if let Ok(service) = service(SERVICE_ALL_ACCESS, SC_MANAGER_CONNECT) {
-        let gone = stop(&service).and_then(|()| {
-            // SAFETY: a plain call.
-            unsafe { DeleteService(service.0) }
-        });
-        if let Err(err) = gone {
-            left.push(format!("the service: {}", err.message()));
-        }
+    if let Err(err) = SERVICE.remove() {
+        left.push(format!("the service: {}", err.message()));
     }
     forget_devices();
     for name in drivers() {
@@ -501,7 +343,7 @@ pub fn install(ids: &[String]) -> ExitCode {
     let program = home().join(PROGRAM);
     if done.is_err() && is_set_up() && program.exists() {
         // The one from before works on.
-        let _ = start(&program);
+        let _ = SERVICE.start(&program);
     }
     let said = home().join(SAID);
     let _ = fs::write(said, done.as_ref().err().map_or("", String::as_str));
@@ -525,36 +367,14 @@ pub fn remove() -> ExitCode {
 
 /// Asks at this device's screen to put it in, for the devices with these keys. Blocks until that is done.
 pub fn set_up(ids: &[String]) -> Result<(), String> {
-    let own = std::env::current_exe().map_err(|err| err.to_string())?;
-    let (own, with) = (
-        HSTRING::from(own.as_path()),
-        HSTRING::from(format!("screen-install {}", ids.join(" "))),
-    );
-    let mut ask = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        lpVerb: w!("runas"),
-        lpFile: PCWSTR(own.as_ptr()),
-        lpParameters: PCWSTR(with.as_ptr()),
-        nShow: SW_HIDE.0,
-        ..Default::default()
-    };
-    // SAFETY: the strings outlive the call, and the process is closed once it ended.
-    unsafe {
-        if let Err(err) = ShellExecuteExW(&mut ask) {
-            return Err(if err.code() == ERROR_CANCELLED.to_hresult() {
-                "It was not allowed there.".into()
-            } else {
-                format!("Windows did not ask for it: {}", err.message())
-            });
+    let with = format!("screen-install {}", ids.join(" "));
+    match ask_admin(&with, None, ACCEPTED_WITHIN) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            return Err("It was not allowed there.".into());
         }
-        let over = WaitForSingleObject(ask.hProcess, ACCEPTED_WITHIN.as_millis() as u32);
-        let mut code = 1;
-        let _ = GetExitCodeProcess(ask.hProcess, &mut code);
-        let _ = CloseHandle(ask.hProcess);
-        if over == WAIT_OBJECT_0 && code == 0 {
-            return Ok(());
-        }
+        Err(err) => return Err(format!("Windows did not ask for it: {err}")),
     }
     let why = fs::read_to_string(home().join(SAID)).unwrap_or_default();
     Err(if why.is_empty() {

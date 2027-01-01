@@ -1258,7 +1258,7 @@ fn home_or_desktop(home: HWND) -> HWND {
     }
 }
 
-fn bring_to_front(window: HWND) -> bool {
+pub(crate) fn bring_to_front(window: HWND) -> bool {
     // SAFETY: the window may be gone, which changes nothing.
     unsafe { SwitchToThisWindow(window, 1) };
     comes_to_front(window) || force_to_front(window)

@@ -1,7 +1,6 @@
 import { join } from "node:path";
 import { app, BrowserWindow, type BrowserWindowConstructorOptions, screen } from "electron";
 import { editMenu } from "./editMenu";
-import { comeToFront } from "./front";
 import { native } from "./native";
 import { guard, PARTITION } from "./pages";
 import { type Commands, ORIGIN, type Shell } from "./shell";
@@ -194,7 +193,6 @@ export class Window {
       else window?.maximize();
     },
     window_close: () => this.shell.window?.close(),
-    window_to_front: () => comeToFront(this.shell),
     window_is_seen: () => this.shell.isSeen,
     window_is_maximized: () => this.shell.window?.isMaximized() ?? false,
   };
