@@ -266,7 +266,7 @@ struct ModelWords: View {
         HStack(spacing: 5) {
             Text(model.label).foregroundStyle(Color.text1)
             if let effort = model.efforts.first(where: { $0.id == effort }) {
-                Text(effort.label).foregroundStyle(EffortNight.Power(effort: effort.id) == .none ? Color.text3 : .frost)
+                Text(effort.label).foregroundStyle(EffortNight.light(of: effort.id) == 0 ? Color.text3 : .frost)
             }
         }
     }

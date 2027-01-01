@@ -1,287 +1,344 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    /// From Extra high up the panel is under a night sky.
+    /// From High up the panel is under a night sky.
     @Entry var isNight = false
 }
 
-/// Where the effort's bar and the middle of its knob are in the panel.
+/// Where the effort's bar is in the panel, and what there is on it.
 nonisolated struct NightSpot: Equatable {
     var bar: CGRect
-    var knob: CGFloat
+    /// The middle of the knob, where the finger or the picked level has it; nil without a level.
+    var knob: CGFloat?
+    /// How strong the night is at each level, from 0 to 1.
+    var lights: [CGFloat]
 
     static let space = "night"
+    static let knobSize: CGFloat = 44
+
+    /// From 0 at the middle of the first level to 1 at that of the last.
+    func part(of x: CGFloat) -> CGFloat {
+        let length = bar.width - Self.knobSize
+        return length > 0 ? clamp((x - bar.minX - Self.knobSize / 2) / length) : 0
+    }
+
+    fileprivate func light(at x: CGFloat) -> CGFloat {
+        guard lights.count > 1 else { return lights.first ?? 0 }
+        let along = part(of: x) * CGFloat(lights.count - 1), before = min(Int(along), lights.count - 2)
+        return mix(lights[before], lights[before + 1], along - CGFloat(before))
+    }
 }
 
-/// The night over the model panel from Extra high up: the knob is Feresa's moon with its star flying round it, over dust
-/// in the bar that flashes now and then. The dust keeps its places and sizes, and the moon only slides over it: dust tied
-/// to the moon would shrink on the way back from Max.
+/// The night over the model panel from High up: the knob is Feresa's moon with its star flying round it, and a river of
+/// dust runs along the bar into it. All of it follows from where the knob is, so that no step between two levels shows.
 struct EffortNight: ViewModifier {
-    enum Power: Int {
-        case none, night, storm
-
-        init(effort: String?) {
-            self = switch effort {
-            case "xhigh": .night
-            case "max": .storm
-            default: .none
-            }
+    static func light(of effort: String?) -> CGFloat {
+        switch effort {
+        case "high": 1 / 3
+        case "xhigh": 2 / 3
+        case "max": 1
+        default: 0
         }
     }
 
-    let power: Power
-    /// Nil until it is laid out.
+    let isOn: Bool
+    let sky: NightSky
     let spot: NightSpot?
-    @State private var began: Date?
-    @State private var night = Going(to: 0)
-    @State private var storm = Going(to: 0)
-    /// How far the dust shows, which follows the moon more slowly.
-    @State private var edge: Going?
-    @Environment(\.accessibilityReduceMotion) private var still
+    /// Whether anything still moves.
+    let runs: Bool
 
     func body(content: Content) -> some View {
         content
-            .environment(\.isNight, power != .none)
-            .background { sky(isFront: false) }
-            .overlay { sky(isFront: true).allowsHitTesting(false) }
+            .environment(\.isNight, isOn)
+            .animation(.easeInOut(duration: 0.7), value: isOn)
+            .background { NightFrames(sky: sky, spot: spot, runs: runs) { $0.paintSky($1, $2) } }
+            .overlay { NightFrames(sky: sky, spot: spot, runs: runs) { scene, pen, _ in scene.paintRiver(pen) }.allowsHitTesting(false) }
             .coordinateSpace(.named(NightSpot.space))
-            .onChange(of: spot, initial: true) { _, spot in
-                guard let spot else { return }
-                edge = edge?.turned(to: spot.knob, over: 1.3) ?? Going(to: spot.knob)
-            }
-            .task(id: power) {
-                let isOn = power != .none
-                if isOn, began == nil { began = .now }
-                night = night.turned(to: isOn ? 1 : 0, over: isOn ? 0.9 : 0.35)
-                storm = storm.turned(to: power == .storm ? 1 : 0, over: 1.4)
-                guard !isOn, began != nil else { return }
-                try? await Task.sleep(for: .seconds(0.4))
-                if !Task.isCancelled { (began, storm) = (nil, Going(to: 0)) }
-            }
-    }
-
-    @ViewBuilder private func sky(isFront: Bool) -> some View {
-        if let began, let spot, let edge {
-            NightSky(
-                isFront: isFront, began: began, still: still, bar: spot.bar, night: night, storm: storm, edge: edge, knob: spot.knob)
-                .animation(still ? nil : .glide, value: spot)
-                .accessibilityHidden(true)
-        }
     }
 }
 
-/// A number on its way to another.
-private nonisolated struct Going {
-    private var from: Double
-    private var to: Double
-    private var began = Date.distantPast
-    private var lasts = 1.0
+private struct NightFrames: View {
+    let sky: NightSky
+    let spot: NightSpot?
+    let runs: Bool
+    let paint: @Sendable (NightScene, GraphicsContext, CGSize) -> Void
 
-    init(to: Double) { (from, self.to) = (to, to) }
-
-    func turned(to: Double, over lasts: Double) -> Going {
-        let now = Date.now
-        var next = Going(to: to)
-        (next.from, next.began, next.lasts) = (at(now), now, lasts)
-        return next
-    }
-
-    func at(_ now: Date) -> Double {
-        let part = max(0, min(1, now.timeIntervalSince(began) / lasts))
-        return from + (to - from) * (part < 0.5 ? 4 * pow(part, 3) : 1 - pow(2 - 2 * part, 3) / 2)
-    }
-}
-
-private struct NightSky: View, Animatable {
-    let isFront: Bool
-    let began: Date
-    let still: Bool
-    let bar: CGRect
-    let night: Going
-    let storm: Going
-    let edge: Going
-    var knob: CGFloat
-
-    /// By then all the dust is there.
-    private static let settled = 4.0
-
-    var animatableData: CGFloat {
-        get { knob }
-        set { knob = newValue }
+    init(sky: NightSky, spot: NightSpot?, runs: Bool, paint: @escaping @Sendable (NightScene, GraphicsContext, CGSize) -> Void) {
+        (self.sky, self.spot, self.runs, self.paint) = (sky, spot, runs, paint)
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: still)) { now in
-            let at = still ? Date.distantFuture : now.date
-            let scene = NightScene(
-                bar: bar, knob: knob, edge: edge.at(at), t: still ? Self.settled : max(0, now.date.timeIntervalSince(began)),
-                night: night.at(at), storm: storm.at(at))
-            Canvas { pen, size in
-                if isFront { scene.paintDust(pen, size) } else { scene.paintSky(pen, size) }
+        if let spot {
+            TimelineView(.animation(paused: !runs)) { now in
+                let scene = sky.scene(at: now.date, spot)
+                Canvas { pen, size in
+                    if scene.night > 0.004 { paint(scene, pen, size) }
+                }
             }
+            .accessibilityHidden(true)
         }
+    }
+}
+
+/// Moves the knob and all that follows it. Whoever draws first in a frame moves it on; the others get the same.
+final class NightSky {
+    /// A spring without a bounce, which keeps its speed when its goal changes on the way.
+    private struct Follow {
+        var at: CGFloat = 0
+        var speed: CGFloat = 0
+
+        mutating func go(to goal: CGFloat, pull: CGFloat, _ time: CGFloat) {
+            speed += (pull * pull * (goal - at) - 2 * pull * speed) * time
+            at += speed * time
+        }
+    }
+
+    /// Set with Reduce Motion: all is at its end at once, and stands.
+    var stands = false
+    private var last: Date?
+    private var settled: NightSpot?
+    private var knob = Follow()
+    private var night = Follow()
+    private var effort = Follow()
+    private var clock: CGFloat = 0
+    private var flow: CGFloat = 0
+    private var spin: CGFloat = 0
+    private var grains = NightGrain.all
+
+    fileprivate func scene(at date: Date, _ spot: NightSpot) -> NightScene {
+        if stands {
+            stand(spot)
+        } else {
+            go(to: date, spot)
+        }
+        return NightScene(
+            bar: spot.bar, knob: knob.at, night: clamp(night.at), effort: clamp(effort.at), clock: clock, spin: spin, grains: grains)
+    }
+
+    /// Where the knob and the night are, for the bar itself.
+    func bar(at date: Date, _ spot: NightSpot) -> (knob: CGFloat, night: CGFloat) {
+        let scene = scene(at: date, spot)
+        return (scene.knob, scene.night)
+    }
+
+    private func go(to date: Date, _ spot: NightSpot) {
+        guard let last else {
+            knob.at = spot.knob ?? spot.bar.minX
+            last = date
+            return
+        }
+        // A frame that came late must not throw the dust.
+        let time = CGFloat(min(date.timeIntervalSince(last), 1 / 30))
+        guard time > 0 else { return }
+        self.last = date
+        settled = nil
+        for _ in 0..<2 { step(time / 2, spot) }
+        for at in grains.indices { grains[at].run(time, knob: knob.at, speed: knob.speed, effort: clamp(effort.at), flow: flow, bar: spot.bar) }
+    }
+
+    private func step(_ time: CGFloat, _ spot: NightSpot) {
+        if let goal = spot.knob { knob.go(to: goal, pull: 11, time) }
+        let light = spot.knob == nil ? 0 : spot.light(at: knob.at)
+        effort.go(to: light, pull: 6, time)
+        night.go(to: smooth((light - 0.05) / 0.25), pull: 5.5, time)
+        clock += time
+        flow += time * mix(0.5, 2.2, effort.at)
+        spin += time * mix(1, 1.9, effort.at)
+    }
+
+    private func stand(_ spot: NightSpot) {
+        guard settled != spot else { return }
+        settled = spot
+        let light = spot.knob == nil ? 0 : spot.light(at: spot.knob ?? 0)
+        knob = Follow(at: spot.knob ?? spot.bar.minX)
+        (effort, night) = (Follow(at: light), Follow(at: smooth((light - 0.05) / 0.25)))
+        (clock, flow, spin, grains) = (4, 4, 4, NightGrain.all)
+        guard light > 0 else { return }
+        for _ in 0..<120 {
+            for at in grains.indices { grains[at].run(1 / 30, knob: knob.at, speed: 0, effort: light, flow: flow, bar: spot.bar) }
+        }
+    }
+}
+
+private nonisolated func clamp(_ n: CGFloat) -> CGFloat { max(0, min(1, n)) }
+private nonisolated func smooth(_ n: CGFloat) -> CGFloat { clamp(n) * clamp(n) * (3 - 2 * clamp(n)) }
+private nonisolated func mix(_ a: CGFloat, _ b: CGFloat, _ part: CGFloat) -> CGFloat { a + (b - a) * part }
+
+/// A grain of the river.
+private nonisolated struct NightGrain {
+    /// From -1 to 1 across the bar.
+    let lane: CGFloat
+    let radius, phase, pace, light, chance: CGFloat
+    var place: CGPoint?
+    var speed = CGVector.zero
+    /// It comes up slowly wherever it starts.
+    var shown: CGFloat = 0
+    /// How much of it the place it is at lets through.
+    var seen: CGFloat = 0
+
+    static let all: [NightGrain] = {
+        var dice = Dice(seed: 91)
+        return (0..<440).map { _ in
+            NightGrain(
+                lane: (dice.roll() + dice.roll() + dice.roll()) / 3 * 2 - 1, radius: (0.4 + pow(dice.roll(), 3) * 0.95) * 1.1,
+                phase: dice.roll() * 2 * .pi, pace: 0.7 + dice.roll() * 1.3, light: 0.4 + dice.roll() * 0.6, chance: dice.roll())
+        }
+    }()
+
+    mutating func run(_ time: CGFloat, knob: CGFloat, speed moon: CGFloat, effort: CGFloat, flow: CGFloat, bar: CGRect) {
+        let start = bar.minX + 1
+        guard var at = place, abs(knob - at.x) >= 15 else {
+            // Half of it starts on the way: a river from its start alone would take seconds to reach the moon.
+            let x = place == nil || Bool.random() ? start + .random(in: 0...1) * max(20, knob - start - 30) : start + .random(in: 0...6)
+            place = CGPoint(x: x, y: bar.midY + lane * 15)
+            (speed, shown, seen) = (CGVector(dx: 20, dy: 0), 0, 0)
+            return
+        }
+        let ahead = knob - at.x, near = exp(-abs(ahead) / 42)
+        let pace = mix(14, 78, effort) * (0.55 + 0.9 * chance)
+        // What the moon has left behind on its way back falls into it from the other side.
+        let along = (ahead > 0 ? pace * (1 + 1.3 * near) : -(46 - ahead * 2.6)) + moon * near * 0.85
+        let across = (bar.midY + lane * 15 * (1 - 0.45 * near) - at.y) * 2.2 + sin(at.x * 0.035 - flow * 1.4 + phase) * 7
+        speed.dx += (along - speed.dx) * min(1, time * 4)
+        speed.dy += (across - speed.dy) * min(1, time * 5)
+        shown += (1 - shown) * min(1, time * 1.3)
+        seen = shown * clamp((at.x - start) / 26) * (0.45 + 0.55 * exp(-abs(ahead) / 120)) * clamp((abs(ahead) - 14) / 12)
+        at.x += speed.dx * time
+        at.y = max(bar.midY - 16.5, min(bar.midY + 16.5, at.y + speed.dy * time))
+        place = at
     }
 }
 
 private nonisolated struct NightScene {
     let bar: CGRect
     let knob: CGFloat
-    let edge: CGFloat
-    let t: Double
-    let night: Double
-    let storm: Double
+    let night: CGFloat
+    let effort: CGFloat
+    let clock: CGFloat
+    let spin: CGFloat
+    let grains: [NightGrain]
 
-    private static let radius: CGFloat = 22
     private static let star = Path { path in
-        path.move(to: CGPoint(x: 0, y: -1))
+        path.move(to: CGPoint(x: 0, y: -0.83))
         for (to, by) in [
-            (CGPoint(x: 1, y: 0), CGPoint(x: 0.1, y: -0.1)), (CGPoint(x: 0, y: 1), CGPoint(x: 0.1, y: 0.1)),
-            (CGPoint(x: -1, y: 0), CGPoint(x: -0.1, y: 0.1)), (CGPoint(x: 0, y: -1), CGPoint(x: -0.1, y: -0.1)),
+            (CGPoint(x: 0.83, y: 0), CGPoint(x: 0.1, y: -0.1)), (CGPoint(x: 0, y: 0.83), CGPoint(x: 0.1, y: 0.1)),
+            (CGPoint(x: -0.83, y: 0), CGPoint(x: -0.1, y: 0.1)), (CGPoint(x: 0, y: -0.83), CGPoint(x: -0.1, y: -0.1)),
         ] { path.addQuadCurve(to: to, control: by) }
     }
     /// A light that ends without an edge.
     private static let falloff = (0...8).map { (at: Double($0) / 8, light: pow(max(0, cos(Double($0) / 8 * .pi / 2)), 2.6)) }
 
     private nonisolated struct Star {
-        let x, y, r, light, phase: CGFloat
-    }
-
-    private nonisolated struct Grain {
-        /// `x` along the whole bar, `y` from -1 to 1 across it.
-        let x, y, r, phase, pace, drift, light, far, sway, chance: CGFloat
+        let x, y, radius, light, phase, chance: CGFloat
     }
 
     private static let stars: [Star] = {
         var dice = Dice(seed: 23)
-        return (0..<70).map { _ in
-            Star(x: dice.roll(), y: dice.roll(), r: 0.4 + dice.roll() * 0.8, light: 0.2 + dice.roll() * 0.6, phase: dice.roll() * 9)
+        return (0..<80).map { _ in
+            Star(
+                x: dice.roll(), y: dice.roll(), radius: 0.4 + dice.roll() * 0.8, light: 0.2 + dice.roll() * 0.6, phase: dice.roll() * 9,
+                chance: dice.roll())
         }
     }()
-
-    private static let grains: [Grain] = {
-        var dice = Dice(seed: 91)
-        return (0..<354).map { _ in
-            let y = (dice.roll() + dice.roll() + dice.roll()) / 3 * 2 - 1
-            return Grain(
-                x: dice.roll(), y: y, r: 0.35 + pow(dice.roll(), 3) * 0.95, phase: dice.roll() * 2 * .pi, pace: 0.9 + dice.roll() * 1.8,
-                drift: 0.006 + dice.roll() * 0.014, light: 0.35 + dice.roll() * 0.65, far: 60 + dice.roll() * 200,
-                sway: (dice.roll() - 0.5) * 50, chance: dice.roll())
-        }
-    }()
-    private static let inBar = 264
 
     /// Dots about as bright are filled in one go: hundreds of fills would not fit in a frame.
     private nonisolated struct Shades {
-        private var paths = [Path](repeating: Path(), count: 25)
+        private static let steps = 32
+        private var paths = [Path](repeating: Path(), count: steps + 1)
 
-        mutating func add(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ light: CGFloat) {
-            let shade = Int((NightScene.clamp(light) * 24).rounded())
-            if shade > 0 { paths[shade].addEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)) }
+        mutating func add(_ at: CGPoint, _ radius: CGFloat, _ light: CGFloat) {
+            let shade = Int((clamp(light) * CGFloat(Self.steps)).rounded())
+            if shade > 0 { paths[shade].addEllipse(in: CGRect(x: at.x - radius, y: at.y - radius, width: 2 * radius, height: 2 * radius)) }
         }
 
         func fill(_ pen: GraphicsContext, _ color: Color) {
-            for (at, path) in paths.enumerated() where !path.isEmpty { pen.fill(path, with: .color(color.opacity(Double(at) / 24))) }
+            for (at, path) in paths.enumerated() where !path.isEmpty {
+                pen.fill(path, with: .color(color.opacity(Double(at) / Double(Self.steps))))
+            }
         }
     }
 
-    private static func clamp(_ n: CGFloat) -> CGFloat { max(0, min(1, n)) }
-    private static func smooth(_ n: CGFloat) -> CGFloat { pow(clamp(n), 2) * (3 - 2 * clamp(n)) }
-    private static func part(_ n: Double) -> Double { n - n.rounded(.down) }
+    private var middle: CGPoint { CGPoint(x: knob, y: bar.midY) }
+    private var lit: CGFloat { night * mix(0.5, 1, effort) }
+    private var breath: CGFloat { 0.5 + 0.5 * sin(clock * 1.15) }
 
-    private var lit: CGFloat { Self.smooth((t - 0.5) / 1.2) }
-    private var breath: CGFloat { 0.5 + 0.5 * sin(t * 1.15) }
+    /// Each one comes up at an effort of its own and over a long stretch, so that none switches on.
+    private func share(_ chance: CGFloat) -> CGFloat { smooth((effort * 1.25 - chance) / 0.5 + 0.4) }
 
-    /// The one at `at` of those that are `few` by night and `many` in a storm, which come and go one after another.
-    private func shows(_ at: Int, few: CGFloat, many: CGFloat) -> CGFloat {
-        Self.clamp((few + (many - few) * storm - CGFloat(at)) / 14)
-    }
-
-    private func glow(_ pen: GraphicsContext, _ radius: CGFloat, _ light: CGFloat) {
-        let stops = Self.falloff.map { Gradient.Stop(color: .frost.opacity($0.light * Self.clamp(light)), location: $0.at) }
-        let middle = CGPoint(x: knob, y: bar.midY)
+    private func glow(_ pen: GraphicsContext, _ at: CGPoint, _ radius: CGFloat, _ light: CGFloat, flat: CGFloat = 1) {
+        var pen = pen
+        pen.translateBy(x: at.x, y: at.y)
+        pen.scaleBy(x: 1, y: flat)
+        let stops = Self.falloff.map { Gradient.Stop(color: .frost.opacity($0.light * clamp(light)), location: $0.at) }
         pen.fill(
-            Path(ellipseIn: CGRect(x: middle.x - radius, y: middle.y - radius, width: 2 * radius, height: 2 * radius)),
-            with: .radialGradient(Gradient(stops: stops), center: middle, startRadius: 0, endRadius: radius))
+            Path(ellipseIn: CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius)),
+            with: .radialGradient(Gradient(stops: stops), center: .zero, startRadius: 0, endRadius: radius))
     }
 
     func paintSky(_ pen: GraphicsContext, _ size: CGSize) {
         pen.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: 0x1b1c20).opacity(night)))
         var shades = Shades()
-        for (at, star) in Self.stars.enumerated() {
-            let light = star.light * night * shows(at, few: 38, many: 84) * (0.6 + 0.4 * sin(t * 1.1 + star.phase))
-            shades.add(star.x * size.width, star.y * size.height, star.r, light)
+        for star in Self.stars {
+            let light = star.light * night * share(star.chance) * (0.6 + 0.4 * sin(clock * 1.1 + star.phase))
+            shades.add(CGPoint(x: star.x * size.width, y: star.y * size.height), star.radius, light)
         }
         shades.fill(pen, .white)
-        glow(pen, 150, night * lit * (0.19 + 0.09 * storm + 0.04 * breath))
+        var light = pen
+        light.blendMode = .plusLighter
+        glow(light, middle, 150, lit * (0.27 + 0.04 * breath), flat: 0.8)
     }
 
-    func paintDust(_ pen: GraphicsContext, _ size: CGSize) {
-        let middle = CGPoint(x: knob, y: bar.midY)
-        pen.drawLayer { layer in
-            let moon = CGRect(x: middle.x - Self.radius, y: middle.y - Self.radius, width: 2 * Self.radius, height: 2 * Self.radius)
-            layer.clip(to: Path(ellipseIn: moon), options: .inverse)
-            layer.blendMode = .plusLighter
-            paintBar(layer)
-            paintSpray(layer, size)
-            glow(layer, 40, night * lit * (0.3 + 0.12 * storm + 0.06 * breath))
-        }
-        paintFlights(pen, middle)
+    func paintRiver(_ pen: GraphicsContext) {
+        let radius = NightSpot.knobSize / 2 - 0.2
+        var free = pen
+        free.clip(
+            to: Path(ellipseIn: CGRect(x: middle.x - radius, y: middle.y - radius, width: 2 * radius, height: 2 * radius)), options: .inverse)
+        var light = free
+        light.blendMode = .plusLighter
+        var inBar = light
+        inBar.clip(to: Path(roundedRect: bar, cornerRadius: bar.height / 2))
+        glow(inBar, CGPoint(x: knob - 46, y: bar.midY), 190, lit * 0.4, flat: 0.15)
+        paintGrains(free)
+        glow(light, middle, 42, lit * (0.4 + 0.06 * breath))
+        paintFlights(pen)
     }
 
-    private func paintBar(_ pen: GraphicsContext) {
+    private func paintGrains(_ pen: GraphicsContext) {
         var white = Shades(), frost = Shades()
-        for (at, grain) in Self.grains.prefix(Self.inBar).enumerated() {
-            let along = Self.part(grain.x + t * grain.drift)
-            let x = bar.minX + 1 + along * (bar.width - 2)
-            let there = shows(at, few: 150, many: 250) * Self.smooth((edge + 6 - x) / 46) * min(1, along * 14, (1 - along) * 14)
-            let landed = Self.smooth((t - 0.1 - grain.chance * 0.9) / 1.1)
-            let light = there * landed * night * grain.light
+        for (at, grain) in grains.enumerated() {
+            guard let place = grain.place else { continue }
+            let light = grain.seen * night * share(grain.chance) * grain.light * mix(0.72, 1.05, effort)
             if light < 0.01 { continue }
-            let off = 1 - landed, twinkle = pow(0.5 + 0.5 * sin(t * grain.pace + grain.phase), 2)
-            let y = bar.midY + grain.y * 15 + sin(t * 0.5 + grain.phase) * 1.2
-            let shine = light * (0.35 + 0.65 * twinkle)
-            let place = CGPoint(x: x + grain.far * off * off, y: y + grain.sway * off * landed * 2)
-            if grain.chance > 0.6 { frost.add(place.x, place.y, grain.r * 1.1, shine) } else { white.add(place.x, place.y, grain.r * 1.1, shine) }
-            let flash = Self.part(t * (0.16 + 0.1 * grain.chance) + grain.phase) / 0.22
-            if at % 9 == 0, flash < 1 {
-                let swell = sin(flash * .pi)
-                fillStar(pen, CGPoint(x: x, y: y), 6 * (0.55 + 0.45 * swell), .white.opacity(swell * there * landed * night))
+            let twinkle = pow(0.5 + 0.5 * sin(clock * grain.pace + grain.phase), 2)
+            if at % 14 == 0 {
+                fillStar(pen, place, 4.6, .white.opacity(light * (0.25 + 0.75 * twinkle)))
+            } else if grain.chance > 0.6 {
+                frost.add(place, grain.radius, light * (0.4 + 0.6 * twinkle))
+            } else {
+                white.add(place, grain.radius, light * (0.4 + 0.6 * twinkle))
             }
         }
         white.fill(pen, .white)
         frost.fill(pen, .frost)
     }
 
-    /// The few grains that leave the moon.
-    private func paintSpray(_ pen: GraphicsContext, _ size: CGSize) {
-        guard t > 1 else { return }
-        var white = Shades()
-        for (at, grain) in Self.grains.suffix(from: Self.inBar).enumerated() {
-            let way = Self.part(t * (0.16 + grain.drift * 6) + grain.chance)
-            let x = knob + 16 + way * 22 + sin(grain.phase + way * 3) * 11 * way
-            let y = bar.midY + grain.y * 14 - way * way * 70 * (0.3 + grain.light * 0.7)
-            let light = sin(way * .pi) * 0.75 * grain.light * night * Self.clamp(t - 1) * shows(at, few: 16, many: 76)
-            if x < size.width - 4 { white.add(x, y, grain.r * (1 - way * 0.4), light) }
-        }
-        white.fill(pen, .white)
-    }
-
-    private func paintFlights(_ pen: GraphicsContext, _ middle: CGPoint) {
-        let turn = 3 * (1 - Self.smooth(t / 1.6))
-        for one in 0..<3 {
+    /// One star by High, which parts into three by Max.
+    private func paintFlights(_ pen: GraphicsContext) {
+        let open = smooth((effort - 0.36) / 0.64)
+        for one in (0..<3).reversed() {
             let n = CGFloat(one)
-            let light = night * (one == 0 ? 1 : Self.smooth((storm - 0.25 * (n - 1)) / 0.6))
+            let light = night * (one == 0 ? 1 : smooth(open * 6))
             if light < 0.01 { continue }
-            let at = t * (1.25 + 0.2 * n) + n * 2.1 + turn, tilt = -0.42 + n * 0.5
+            let tilt = -0.42 + n * 0.5 * open
             var tail = Shades()
             for step in (0...20).reversed() {
-                let angle = at - CGFloat(step) * 0.045
-                let x = cos(angle) * (35 + n * 5), y = sin(angle) * (10 + n * 3)
+                let back = CGFloat(step), angle = spin - n * 2.1 * open - back * mix(0.036, 0.052, effort)
+                let x = cos(angle) * (35 + n * 5 * open), y = sin(angle) * (10 + n * 3 * open)
                 let place = CGPoint(x: middle.x + x * cos(tilt) - y * sin(tilt), y: middle.y + x * sin(tilt) + y * cos(tilt))
                 // The far half of its way is behind the moon.
-                let seen = sin(angle) > 0 ? 1 : Self.clamp((hypot(place.x - middle.x, place.y - middle.y) - 21) / 4)
+                let seen = sin(angle) > 0 ? 1 : clamp((hypot(place.x - middle.x, place.y - middle.y) - 21) / 4)
                 if step > 0 {
-                    tail.add(place.x, place.y, 1.3 * (1 - CGFloat(step) / 22), 0.5 * (1 - CGFloat(step) / 21) * light * seen)
+                    tail.add(place, 1.3 * (1 - back / 22), 0.5 * (1 - back / 21) * light * seen)
                 } else {
                     tail.fill(pen, .frost)
                     fillStar(pen, place, 6, .frost.opacity(light * seen))
@@ -290,7 +347,7 @@ private nonisolated struct NightScene {
         }
     }
 
-    private func fillStar(_ pen: GraphicsContext, _ at: CGPoint, _ r: CGFloat, _ color: Color) {
-        pen.fill(Self.star.applying(CGAffineTransform(translationX: at.x, y: at.y).scaledBy(x: r, y: r)), with: .color(color))
+    private func fillStar(_ pen: GraphicsContext, _ at: CGPoint, _ radius: CGFloat, _ color: Color) {
+        pen.fill(Self.star.applying(CGAffineTransform(translationX: at.x, y: at.y).scaledBy(x: radius, y: radius)), with: .color(color))
     }
 }

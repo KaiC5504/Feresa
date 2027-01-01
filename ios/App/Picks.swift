@@ -318,6 +318,9 @@ struct ModelPicks: View {
     /// The level under the finger, which is told once it is let go.
     @State private var dragged: String?
     @State private var spot: NightSpot?
+    @State private var sky = NightSky()
+    @State private var runs = true
+    @Environment(\.accessibilityReduceMotion) private var still
 
     private var shown: Pick { wanted ?? now }
     private var model: ModelChoice? { models.first { $0.id == shown.model } }
@@ -335,14 +338,22 @@ struct ModelPicks: View {
             if let levels = ([model?.efforts ?? []] + models.map(\.efforts)).first(where: { !$0.isEmpty }) {
                 EffortSlider(
                     levels: levels, picked: shown.effort, missing: model?.efforts.isEmpty == true ? model?.label : nil,
-                    dragged: $dragged, spot: $spot
+                    dragged: $dragged, spot: $spot, sky: sky, runs: runs
                 ) { put(Pick(model: shown.model, effort: $0)) }
             }
         }
-        .modifier(EffortNight(power: .init(effort: effort), spot: spot))
+        .modifier(EffortNight(isOn: isNight, sky: sky, spot: spot, runs: runs))
         .clipShape(.rect(cornerRadius: 26, style: .continuous))
         .sensoryFeedback(.selection, trigger: shown.model)
         .onChange(of: now) { if now == wanted { wanted = nil } }
+        .onChange(of: still, initial: true) { sky.stands = still }
+        .task(id: Going(spot: spot, still: still)) {
+            runs = !still
+            guard !still, !isNight else { return }
+            // By then the knob is there and the last light is gone.
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { runs = false }
+        }
         .task(id: wanted) {
             guard wanted != nil else { return }
             // The device may have refused it, or picked another effort with the model.
@@ -350,6 +361,13 @@ struct ModelPicks: View {
             if !Task.isCancelled { wanted = nil }
         }
     }
+
+    private struct Going: Equatable {
+        let spot: NightSpot?
+        let still: Bool
+    }
+
+    private var isNight: Bool { EffortNight.light(of: effort) > 0 }
 
     private func put(_ new: Pick) {
         wanted = new
@@ -366,12 +384,13 @@ private struct EffortSlider: View {
     @Binding var dragged: String?
     /// Where the night over the panel finds it.
     @Binding var spot: NightSpot?
+    let sky: NightSky
+    let runs: Bool
     let pick: (String) -> Void
     @State private var bar = CGRect.zero
-    @Environment(\.isNight) private var isNight
-    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var finger: CGFloat?
 
-    private static let knob: CGFloat = 44
+    private static let knob = NightSpot.knobSize
     private var at: Int? { levels.firstIndex { $0.id == dragged ?? picked } }
 
     var body: some View {
@@ -397,50 +416,39 @@ private struct EffortSlider: View {
     private var words: String { missing.map { "Not with \($0)" } ?? at.map { levels[$0].label } ?? "Default" }
 
     private var track: some View {
-        ZStack(alignment: .leading) {
-            Capsule().fill(isNight ? Color(hex: 0x0f1013) : .page).frame(height: 36)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(NightSpot.space)) } action: { bar = $0 }
-            if let at {
-                Capsule().fill(isNight ? .clear : Color(hex: 0x4a4a4a)).frame(width: place(at) + Self.knob / 2, height: 36)
-            }
-            ForEach(levels.indices, id: \.self) { level in
-                Circle().fill(Color.text3).frame(width: 6, height: 6).offset(x: place(level) - 3)
-                    .animation(.easeOut(duration: 0.4)) { $0.opacity(isNight && level < at ?? 0 ? 0 : 1) }
-            }
-            if let at {
-                knob
-                    .offset(x: place(at) - Self.knob / 2)
-                    .transition(.opacity)
-            }
-        }
-        .animation(still ? nil : .glide, value: at)
-        .frame(maxWidth: .infinity, minHeight: 60)
-        .contentShape(.rect)
-        .onChange(of: at.map { NightSpot(bar: bar, knob: bar.minX + place($0)) }, initial: true) { _, now in
-            spot = bar.isEmpty ? nil : now
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { dragged = levels[level(at: $0.location.x)].id }
-                .onEnded {
-                    let id = levels[level(at: $0.location.x)].id
-                    if id != picked { pick(id) }
-                    dragged = nil
+        Color.clear.frame(height: 36)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(NightSpot.space)) } action: { bar = $0 }
+            .overlay {
+                if let spot {
+                    TimelineView(.animation(paused: !runs)) { now in
+                        let (knob, night) = sky.bar(at: now.date, spot)
+                        EffortBar(spot: spot, knob: knob - spot.bar.minX, part: spot.part(of: knob), night: night)
+                    }
                 }
-        )
-        .padding(.horizontal, 4)
+            }
+            .frame(maxWidth: .infinity, minHeight: 60)
+            .contentShape(.rect)
+            .onChange(of: now, initial: true) { _, now in spot = now }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged {
+                        finger = $0.location.x
+                        dragged = levels[level(at: $0.location.x)].id
+                    }
+                    .onEnded {
+                        let id = levels[level(at: $0.location.x)].id
+                        if id != picked { pick(id) }
+                        (dragged, finger) = (nil, nil)
+                    }
+            )
+            .padding(.horizontal, 4)
     }
 
-    private var knob: some View {
-        ZStack {
-            Circle().fill(Color.text1).shadow(color: .black.opacity(0.5), radius: 5, y: 3)
-            if isNight {
-                Logo().fill(Color(hex: 0x16171a)).frame(width: 30, height: 30)
-                    .transition(still ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
-            }
-        }
-        .frame(width: Self.knob, height: Self.knob)
-        .animation(.pop, value: isNight)
+    private var now: NightSpot? {
+        guard !bar.isEmpty else { return nil }
+        let middle = Self.knob / 2
+        let x = at.map { level in finger.map { min(max($0, middle), bar.width - middle) } ?? place(level) }
+        return NightSpot(bar: bar, knob: x.map { bar.minX + $0 }, lights: levels.map { EffortNight.light(of: $0.id) })
     }
 
     private var step: CGFloat { max(bar.width - Self.knob, 0) / CGFloat(max(levels.count - 1, 1)) }
@@ -449,5 +457,38 @@ private struct EffortSlider: View {
     private func level(at x: CGFloat) -> Int {
         guard step > 0 else { return 0 }
         return min(max(Int(((x - Self.knob / 2) / step).rounded()), 0), levels.count - 1)
+    }
+}
+
+private struct EffortBar: View {
+    let spot: NightSpot
+    /// In the bar's own points.
+    let knob: CGFloat
+    let part: CGFloat
+    let night: CGFloat
+
+    private static let size = NightSpot.knobSize
+
+    var body: some View {
+        let last = CGFloat(max(spot.lights.count - 1, 1))
+        ZStack(alignment: .leading) {
+            Capsule().fill(Color.page)
+            Capsule().fill(Color(hex: 0x0f1013)).opacity(night)
+            Capsule().fill(Color(hex: 0x4a4a4a)).frame(width: max(knob + Self.size / 2, 0)).opacity(spot.knob == nil ? 0 : 1 - night)
+            ForEach(spot.lights.indices, id: \.self) { level in
+                let at = CGFloat(level) / last
+                Circle().fill(Color.text3).frame(width: 6, height: 6)
+                    .offset(x: Self.size / 2 + (spot.bar.width - Self.size) * at - 3)
+                    .opacity(1 - night * min(max((part - at) * 6 + 0.9, 0), 1))
+            }
+            ZStack {
+                Circle().fill(Color.text1).shadow(color: .black.opacity(0.5), radius: 5, y: 3)
+                Logo().fill(Color(hex: 0x16171a)).frame(width: 30, height: 30).opacity(night)
+            }
+            .frame(width: Self.size, height: Self.size)
+            .offset(x: knob - Self.size / 2)
+            .animation(.easeOut(duration: 0.2)) { $0.opacity(spot.knob == nil ? 0 : 1) }
+        }
+        .frame(width: spot.bar.width, height: 36, alignment: .leading)
     }
 }
