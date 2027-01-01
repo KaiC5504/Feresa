@@ -1,13 +1,15 @@
 //! The code of others, from their pull requests or on a branch. It runs in a session only once the
 //! owner allows it, and what of it would run by itself as an agent starts is left out until then.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{FileChange, GithubRepo, SessionId};
 
+use futures_util::stream::{self, StreamExt};
 use tokio::time::{Instant, timeout_at};
 
 use super::commits::Brought;
@@ -184,7 +186,8 @@ pub(crate) async fn of(
     if head.by_workflow && is_own {
         return None;
     }
-    let (files, changes) = match github::changed(core, repo, number).await {
+    let changed = github::changed(core, repo, number, &head.base, &head.commit);
+    let (files, changes) = match changed.await {
         Ok(files) => {
             let changes = commits::changes_in(&files);
             let there = files
@@ -288,6 +291,13 @@ async fn found(
 
 const ONE_BY_ONE: &str = "Feresa stopped this: it would bring code by somebody other than the owner and run code at once, before anybody can see what came. Run what brings the code first, by itself, and the rest in the next command, which may ask the owner.";
 
+/// How many states of one pull request a diff is compared with.
+const MOST_HEADS: usize = 200;
+/// For how many commits it stays known what they changed.
+const MOST_KNOWN: usize = 1000;
+/// This PC's clock and GitHub's need not agree, in seconds.
+const CLOCKS_APART: i64 = 120;
+
 /// How many of the words a command gives Git are looked up.
 const MOST_NAMES: usize = 8;
 
@@ -296,7 +306,7 @@ fn folder_of(folder: Option<&String>, ask: &HookAsk) -> String {
     folder.cloned().unwrap_or_else(own)
 }
 
-pub(super) fn call_of(ask: &HookAsk) -> &str {
+pub(crate) fn call_of(ask: &HookAsk) -> &str {
     ask.call.as_deref().unwrap_or(&ask.id)
 }
 
@@ -306,10 +316,15 @@ fn is_same(a: &Pull, b: &Pull) -> bool {
 
 /// Looks up what a diff can be of by now, as somebody may have pushed since the look before it was
 /// printed. It stays to be looked up while GitHub cannot say, and is `None` for the owner's own.
-async fn read_again(core: &Core, mut it: Printed, until: Instant) -> Option<Printed> {
+async fn read_again(
+    core: &Core,
+    id: &SessionId,
+    mut it: Printed,
+    until: Instant,
+) -> Option<Printed> {
     let repo = github_repo(&it.pull.repo).filter(|_| it.pull.number > 0);
     let Some(repo) = repo else {
-        it.by = None;
+        (it.by, it.before) = (None, None);
         return Some(it);
     };
     let head = github::pull_head(core, &repo, it.pull.number);
@@ -322,13 +337,52 @@ async fn read_again(core: &Core, mut it: Printed, until: Instant) -> Option<Prin
         let Ok(now) = timeout_at(until, now).await else {
             return Some(it);
         };
+        let mut now = now?;
+        // One an earlier Feresa printed has no time.
+        if !is_same && it.since > 0 {
+            let look = github::heads_since(core, &repo, now.number, since_ms(it.since));
+            let Ok(Ok(heads)) = timeout_at(until, look).await else {
+                return Some(it);
+            };
+            if heads.len() > MOST_HEADS {
+                return Some(it);
+            }
+            let is_new = |head: &String| !has_head(&it.pull, head) && *head != now.head;
+            let between: Vec<String> = heads.into_iter().filter(is_new).collect();
+            if !between.is_empty() {
+                let Ok(home) = home(core, id).await else {
+                    return Some(it);
+                };
+                let between = between.join(" ");
+                let its = changes_at(core, &home, &between, None, &now, &head.base, until);
+                let its = its
+                    .await
+                    .map(|its| its.into_iter().flat_map(|(_, its)| its));
+                let its: Option<Vec<String>> = its.map(Iterator::collect);
+                let runs = |its: &Vec<String>| {
+                    let runs = its.iter().filter(|path| runs_by_itself(path));
+                    runs.cloned().collect()
+                };
+                let between = Pull {
+                    head: between,
+                    files: its.as_ref().map(runs),
+                    changes: its,
+                    ..now.clone()
+                };
+                join(&mut now, between);
+            }
+        }
         match is_same || it.pull.head.is_empty() {
-            true => it.pull = now?,
-            false => join(&mut it.pull, now?),
+            true => it.pull = now,
+            false => join(&mut it.pull, now),
         }
     }
-    it.by = None;
+    (it.by, it.before) = (None, None);
     Some(it)
+}
+
+fn since_ms(since: i64) -> i64 {
+    (since - CLOCKS_APART) * 1000
 }
 
 /// What is known by now of a diff that was printed, `None` when it is the owner's. GitHub is asked
@@ -344,7 +398,7 @@ pub(super) async fn printed_now(
         return Ok(Some(it.clone()));
     }
     let now = match it.by {
-        Some(_) => read_again(core, it.clone(), until).await,
+        Some(_) => read_again(core, id, it.clone(), until).await,
         None => with_changes(core, home, it.clone(), until).await,
     };
     keep_printed(core, id, it.pull.clone(), now.clone()).await?;
@@ -368,46 +422,102 @@ async fn with_changes(
     let is_own = own.as_ref() == Some(&it.pull.repo);
     let (now, onto) = looked_up(core, &repo, it.pull.number, is_own, until).await?;
     if !now.author.is_empty() {
-        let its = changes_at(core, home, &it.pull.head, &now, &onto, until).await;
+        let its = changes_at(core, home, &it.pull.head, None, &now, &onto, until);
+        let its = its.await;
         it.pull.changes = its.map(|its| its.into_iter().flat_map(|(_, its)| its).collect());
         it.pull.author = now.author;
     }
     Some(it)
 }
 
+/// What each commit of a repository changed beside a branch, which stays. Whoever waits for many of
+/// them gets on with every look, also when the time of one runs out.
+#[derive(Default)]
+pub(crate) struct Changes(Mutex<HashMap<[String; 3], Vec<String>>>);
+
+async fn changed_at(
+    core: &Core,
+    repo: &GithubRepo,
+    onto: &str,
+    head: &str,
+    until: Instant,
+) -> Option<Vec<String>> {
+    let key = [repo_key(repo), onto.to_owned(), head.to_owned()];
+    let known = core.outside_changes.0.lock().unwrap().get(&key).cloned();
+    if known.is_some() {
+        return known;
+    }
+    let look = github::changed_at(core, repo, onto, head);
+    match timeout_at(until, look).await.ok()? {
+        Ok(files) => {
+            let its = commits::changes_in(&files);
+            let mut known = core.outside_changes.0.lock().unwrap();
+            if known.len() >= MOST_KNOWN {
+                known.clear();
+            }
+            known.insert(key, its.clone());
+            Some(its)
+        }
+        Err(err) => {
+            tracing::warn!("what {head} changed is not known: {}", err.message);
+            None
+        }
+    }
+}
+
 /// What the pull request changed at each of these commits, `None` when GitHub does not tell of all.
-/// Where none is known it is taken for what it is `now`.
+/// With `since`, in seconds, every commit it was at from then on counts too. Where neither is known,
+/// its newest one does.
 pub(super) async fn changes_at(
     core: &Core,
     home: &Path,
     heads: &str,
+    since: Option<i64>,
     now: &Pull,
     onto: &str,
     until: Instant,
 ) -> Option<Vec<(String, Vec<String>)>> {
     let repo = github_repo(&now.repo)?;
-    let base = commits::base(home).await.ok().flatten();
-    let mut found = Vec::new();
-    for head in heads.split(' ') {
-        if head.is_empty() || head == now.head {
-            found.push((now.head.clone(), now.changes.clone()?));
-            continue;
-        }
-        if let Some(base) = &base
-            && commits::is_in(home, head, base).await
-        {
-            continue;
-        }
-        let look = github::changed_at(core, &repo, onto, head);
+    let heads = heads.split(' ').filter(|head| !head.is_empty());
+    let mut heads: Vec<String> = heads.map(str::to_owned).collect();
+    // An earlier Feresa kept no time.
+    let since = since.filter(|since| *since > 0);
+    if since.is_none() && heads.is_empty() {
+        heads.push(now.head.clone());
+    }
+    if let Some(since) = since {
+        let look = github::heads_since(core, &repo, now.number, since_ms(since));
         match timeout_at(until, look).await.ok()? {
-            Ok(files) => found.push((head.to_owned(), commits::changes_in(&files))),
+            Ok(more) => heads.extend(more),
             Err(err) => {
-                tracing::warn!("what {head} changed is not known: {}", err.message);
+                let number = now.number;
+                tracing::warn!("what #{number} was at is not known: {}", err.message);
                 return None;
             }
         }
+        let mut seen = HashSet::new();
+        heads.retain(|head| seen.insert(head.clone()));
+        if heads.len() > MOST_HEADS {
+            return None;
+        }
     }
-    Some(found)
+    let base = commits::base(home).await.ok().flatten();
+    let looks = heads.into_iter().map(async |head| {
+        if head == now.head {
+            return Some(Some((head, now.changes.clone()?)));
+        }
+        if let Some(base) = &base
+            && commits::is_in(home, &head, base).await
+        {
+            return Some(None);
+        }
+        let its = changed_at(core, &repo, onto, &head, until).await?;
+        Some(Some((head, its)))
+    });
+    let looks = stream::iter(looks.collect::<Vec<_>>()).buffered(merged::MOST_ASKED);
+    let found: Vec<Option<_>> = looks.collect().await;
+    let found: Option<Vec<_>> = found.into_iter().collect();
+    Some(found?.into_iter().flatten().collect())
 }
 
 async fn keep_printed(
@@ -545,8 +655,19 @@ pub(crate) async fn takes(
             }
         }
         if !prints.iter().any(|it| is_same(&it.pull, &pull)) {
-            let by = Some(call.clone());
-            prints.push(Printed { pull, by });
+            // One that GitHub has not told of yet stays as unsure as it was.
+            let unsure = had.filter(|it| it.by.is_some());
+            prints.push(Printed {
+                pull,
+                by: Some(call.clone()),
+                since: unsure.map_or(since, |it| it.since.min(since)),
+                before: had.map(|had| {
+                    Box::new(Printed {
+                        before: None,
+                        ..had.clone()
+                    })
+                }),
+            });
         }
     }
     if applies {
@@ -557,7 +678,7 @@ pub(crate) async fn takes(
             }
             if it.by.is_some() {
                 let pull = it.pull.clone();
-                let now = read_again(core, it, until).await;
+                let now = read_again(core, id, it, until).await;
                 keep_printed(core, id, pull, now.clone()).await?;
                 match now {
                     Some(now) => it = now,
@@ -937,13 +1058,21 @@ pub(crate) async fn ended(core: &Core, id: &SessionId, ask: &HookAsk) {
     let failed = ask.point == HookPoint::AfterFailure;
     let call = call_of(ask);
     let look = async {
-        let code = async {
-            match goes_on {
-                true => Ok(()),
-                false => has_printed(core, id, call).await,
-            }
-        };
-        tokio::join!(listed::printed(core, id, ask, goes_on), code).1?;
+        let (what, code) = tokio::join!(
+            listed::printed(core, id, call, goes_on),
+            has_printed(core, id, call, goes_on)
+        );
+        if let Some(what) = what {
+            let (session, call) = (id.clone(), call.to_owned());
+            let code = code.as_ref().cloned().unwrap_or_default();
+            let keep = move |db: &mut rusqlite::Connection| {
+                let tx = db.transaction()?;
+                store::has_printed(&tx, &session, &call, &what, &code)?;
+                Ok(tx.commit()?)
+            };
+            core.store.call(keep).await?;
+        }
+        code?;
         settle(core, id, Some((call, failed, goes_on)), None).await?;
         has_made(core, id, ask).await
     };
@@ -952,8 +1081,15 @@ pub(crate) async fn ended(core: &Core, id: &SessionId, ask: &HookAsk) {
     }
 }
 
-/// The command with this call has printed all it will.
-async fn has_printed(core: &Core, id: &SessionId, call: &str) -> anyhow::Result<()> {
+/// The command with this call has printed all it will, unless it goes on. Gives the code of others
+/// that it printed, in words for the owner.
+async fn has_printed(
+    core: &Core,
+    id: &SessionId,
+    call: &str,
+    goes_on: bool,
+) -> anyhow::Result<Vec<String>> {
+    let mut named = Vec::new();
     let session = id.clone();
     let printed = core.store.call(move |db| store::printed(db, &session));
     let until = Instant::now() + LOOK_UP;
@@ -961,11 +1097,29 @@ async fn has_printed(core: &Core, id: &SessionId, call: &str) -> anyhow::Result<
         if it.by.as_deref() != Some(call) {
             continue;
         }
+        if goes_on {
+            named.push(it.pull.code_named());
+            continue;
+        }
         let pull = it.pull.clone();
-        let now = read_again(core, it, until).await;
+        let now = read_again(core, id, it, until).await;
+        named.extend(now.iter().map(|it| it.pull.code_named()));
         keep_printed(core, id, pull, now).await?;
     }
-    Ok(())
+    Ok(named)
+}
+
+/// A command that was refused, by Feresa or by the owner, leaves no mark.
+pub(crate) async fn never_ran(core: &Core, id: &SessionId, call: &str) {
+    let (session, call) = (id.clone(), call.to_owned());
+    let forget = move |db: &mut rusqlite::Connection| {
+        let tx = db.transaction()?;
+        store::never_printed(&tx, &session, &call)?;
+        Ok(tx.commit()?)
+    };
+    if let Err(err) = core.store.call(forget).await {
+        tracing::error!(session = %id.0, "a refused command still counts as read: {err:#}");
+    }
 }
 
 /// Code that a patch brought, by what is known of the diff now, and `None` when that is the owner's.
@@ -974,7 +1128,7 @@ async fn patched(core: &Core, id: &SessionId, pull: Pull) -> anyhow::Result<Opti
     let session = id.clone();
     let printed = core.store.call(move |db| store::printed(db, &session));
     let mut printed = printed.await?.into_iter();
-    let Some(Printed { pull: now, by }) = printed.find(|it| is_same(&it.pull, &pull)) else {
+    let Some(Printed { pull: now, by, .. }) = printed.find(|it| is_same(&it.pull, &pull)) else {
         return Ok(None);
     };
     if by.is_some() {

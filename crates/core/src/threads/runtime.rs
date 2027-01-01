@@ -24,8 +24,8 @@ use feresa_protocol::{
     FileAttachment, ImageInput, Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged,
     OnThreadAlert, OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId,
     SlashCommand, StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta,
-    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome,
-    UPDATING,
+    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolResult, ToolStep,
+    TurnId, TurnOutcome, UPDATING,
 };
 use rusqlite::Connection;
 use tokio::runtime::Handle;
@@ -1181,7 +1181,8 @@ impl ThreadTask {
             },
             HookPoint::BeforeWeb => {
                 let url = ask.input["url"].as_str().unwrap_or_default();
-                match outside::page_held(&core, &self.session_id, url).await {
+                let call = Some(outside::code::call_of(&ask));
+                match outside::page_held(&core, &self.session_id, url, call).await {
                     Some(reason) => HookAnswer::Refuse(reason),
                     None => HookAnswer::Nothing,
                 }
@@ -1200,6 +1201,10 @@ impl ThreadTask {
                 }
             }
         };
+        if matches!(answer, HookAnswer::Refuse(_)) && ask.point != HookPoint::BeforeWork {
+            let call = outside::code::call_of(&ask);
+            outside::code::never_ran(&core, &self.session_id, call).await;
+        }
         // Not every tool is asked about afterwards, such as an edit.
         let answer = match answer {
             HookAnswer::Nothing
@@ -1315,6 +1320,9 @@ impl ThreadTask {
         self.answered(&event);
         if let ThreadEvent::Upsert { item } = &event {
             self.steps.saw(item);
+            if let ItemBody::ToolStep(step) = &item.body {
+                self.step_changed(&item.id, step).await;
+            }
         }
         let mut ended = None;
         let started = matches!(event, ThreadEvent::TurnStarted { .. });
@@ -2267,6 +2275,40 @@ impl ThreadTask {
             return Err(conflict("That is not running any more."));
         }
         self.pass(Input::StopTask { task_id })
+    }
+
+    /// A step goes by the id of its call.
+    async fn step_changed(&self, id: &ItemId, step: &ToolStep) {
+        let (core, session) = (&self.core, &self.session_id);
+        if step.status == StepStatus::Denied {
+            return outside::code::never_ran(core, session, &id.0).await;
+        }
+        if step.status != StepStatus::Done {
+            return;
+        }
+        let path = |name: &str| step.input[name].as_str().map(Path::new);
+        match step.kind {
+            ToolKind::Read => {
+                if let Some(file) = path("file_path") {
+                    outside::file_read(core, session, file).await;
+                }
+            }
+            ToolKind::Write => {
+                if let Some(file) = path("file_path") {
+                    outside::file_written(core, file).await;
+                }
+            }
+            // It names only files without this.
+            ToolKind::Search if step.input["output_mode"] == "content" => {
+                let folder = path("path")
+                    .map_or_else(|| Path::new(&self.workdir).to_owned(), Path::to_owned);
+                outside::file_read(core, session, &folder).await;
+                if let Some(ToolResult::Text { text, .. }) = &step.result {
+                    outside::lines_found(core, session, &folder, text).await;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The code that the owner lets run with this answer.

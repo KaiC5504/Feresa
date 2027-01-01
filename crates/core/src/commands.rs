@@ -31,7 +31,18 @@ pub struct Word {
     pub called: bool,
 }
 
-/// One program and its arguments, without quotes. Redirections are left out.
+/// Where a command's output goes, or its input comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// `>`, which leaves nothing of what the file had.
+    Into,
+    /// `>>`
+    After,
+    /// `<`
+    From,
+}
+
+/// One program and its arguments, without quotes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Command {
     pub words: Vec<Word>,
@@ -48,6 +59,8 @@ pub struct Command {
     /// The `((…))` of Bash in it or right before it, which run nothing, each with how many words
     /// stand in front of it.
     pub sums: Vec<(usize, String)>,
+    /// The files it is redirected to and from, but for where its errors go.
+    pub files: Vec<(Way, Word)>,
 }
 
 /// The simple commands of a line, the ones in a `$(…)` before the one that takes their output.
@@ -67,6 +80,8 @@ struct Splitter<'a> {
     called: bool,
     /// The next word is where output goes or input comes from.
     redirected: bool,
+    way: Option<Way>,
+    files: Vec<(Way, Word)>,
     /// That word is itself what the command reads.
     here_word: bool,
     input: String,
@@ -164,6 +179,8 @@ impl<'a> Splitter<'a> {
             word: None,
             called: false,
             redirected: false,
+            way: None,
+            files: Vec::new(),
             here_word: false,
             input: String::new(),
             pipeline: 0,
@@ -456,6 +473,7 @@ impl<'a> Splitter<'a> {
         if !self.word.as_ref().is_some_and(number) {
             self.end_word();
         }
+        let is_errors = self.word.as_ref().is_some_and(|word| word.text == "2");
         self.word = None;
         let mut sign = String::from(c);
         while let Some(c) = self.chars.next_if(|c| "<>&|".contains(*c)) {
@@ -476,6 +494,13 @@ impl<'a> Splitter<'a> {
             self.heredocs.push((end, None));
         } else {
             self.redirected = true;
+            self.way = match sign.as_str() {
+                _ if is_errors => None,
+                ">" | ">|" => Some(Way::Into),
+                ">>" => Some(Way::After),
+                "<" => Some(Way::From),
+                _ => None,
+            };
             self.here_word = self.shell == Shell::Bash && sign == "<<<";
         }
     }
@@ -541,6 +566,8 @@ impl<'a> Splitter<'a> {
         } else if self.here_word {
             self.input.push_str(&word.text);
             self.input.push('\n');
+        } else if let Some(way) = self.way.take() {
+            self.files.push((way, word));
         }
     }
 
@@ -548,6 +575,7 @@ impl<'a> Splitter<'a> {
         self.end_word();
         self.redirected = false;
         let input = std::mem::take(&mut self.input);
+        let files = std::mem::take(&mut self.files);
         if let Some(first) = self.words.first_mut() {
             first.called = std::mem::take(&mut self.called);
             self.commands.push(Command {
@@ -558,7 +586,11 @@ impl<'a> Splitter<'a> {
                 blocks: self.blocks.clone(),
                 apart: None,
                 sums: std::mem::take(&mut self.sums),
+                files,
             });
+        } else if let Some(last) = self.commands.last_mut() {
+            // As after the bracket that ends a subshell.
+            last.files.extend(files);
         }
         let last = self.commands.len().checked_sub(1);
         for (_, reads) in &mut self.heredocs {

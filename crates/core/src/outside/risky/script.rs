@@ -5,7 +5,8 @@ use std::collections::HashSet;
 
 use super::{
     Body, Command, Flow, Found, INTERPRETERS, Item, MAX_QUOTED, Open, RUN_TEXT, SHELLS, Segment,
-    Study, Sub, TEXT_STARTERS, Value, Word, file_of, flatten, is_address, name_of, text_at,
+    Study, Sub, TEXT_STARTERS, Value, Word, file_of, flatten, is_address, is_glued, name_of,
+    text_at,
 };
 
 mod lexer;
@@ -126,6 +127,9 @@ pub(super) fn reader<'a>(command: &Command<'a>) -> Option<(usize, &'a str)> {
             from += if has_value { 2 } else { 1 };
         }
         from += 1;
+        if opens_shell(command, from) {
+            return Some((command.words.len() - 1, "sh"));
+        }
     }
     let last = command.words.iter().rposition(Option::is_some)?;
     if command.name == "uv" && text(from) == "run" && text(last) == "-" && last == from + 1 {
@@ -144,6 +148,23 @@ pub(super) fn reader<'a>(command: &Command<'a>) -> Option<(usize, &'a str)> {
         let reads = is_code(name) && super::takes_code(name, after);
         (!is_value && (is_image || reads)).then_some((at, if is_image { image } else { name }))
     })
+}
+
+/// Whether `ssh` starts the other computer's own shell, as no command for it stands at `from`.
+fn opens_shell(command: &Command, from: usize) -> bool {
+    let is_end = command.words.len() <= from;
+    let is_sent = matches!(text_at(&command.words, from), ">" | "2>" | "<");
+    // `-N` and the like run nothing there.
+    let mut options = command
+        .after(command.first)
+        .take_while(|word| word.raw.starts_with('-'));
+    let only_connects = options.any(|word| {
+        let is_plain = word.raw[1..]
+            .chars()
+            .all(|c| !SSH_VALUES.contains(c) || c == 'W');
+        is_plain && word.raw.contains(['N', 'W', 'V', 'G'])
+    });
+    (is_end || is_sent) && command.words.len() > command.first + 1 && !only_connects
 }
 
 /// The interpreter that reads what `command` is given, unless a shell reads it.
@@ -202,14 +223,6 @@ fn files_of(command: &Command, statements: &[Segment]) -> HashSet<String> {
     let files = words.iter().filter(is_name);
     let files = files.map(|word| file_of(&word.text).to_string());
     files.filter(|file| !file.is_empty()).collect()
-}
-
-fn goes_on(item: &Item) -> bool {
-    match item {
-        Item::Word(word) => word.glued,
-        Item::Group(sub) => sub.glued,
-        Item::Body(_) => false,
-    }
 }
 
 impl Study {
@@ -690,7 +703,7 @@ impl Study {
         let mut texts = Vec::new();
         let mut at = 0;
         while at < items.len() {
-            let more = items[at + 1..].iter().take_while(|item| goes_on(item));
+            let more = items[at + 1..].iter().take_while(|item| is_glued(item));
             let end = at + 1 + more.count();
             let is_text = |at: usize| {
                 matches!(&items[at], Item::Word(word) if word.quoted) && !is_method(items, at)

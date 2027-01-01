@@ -247,7 +247,7 @@ pub(crate) async fn run(core: &Core, params: BrowserUseParams) -> Result<PageAns
     let BrowserUseParams { thread_id, task } = params;
     let session = core.chat(&thread_id).await?.session_id;
     if let PageTask::Open { url, .. } = &task
-        && let Some(why) = outside::page_held(core, &session, url).await
+        && let Some(why) = outside::page_held(core, &session, url, None).await
     {
         return Err(conflict(why));
     }
@@ -261,7 +261,7 @@ pub(crate) async fn run(core: &Core, params: BrowserUseParams) -> Result<PageAns
     let answer = ask::<OnBrowserAsked>(core, thread_id, words, asked).await?;
     // It can get there by a click, a script or a page the owner opened.
     if let Some(url) = page_address(&answer.text)
-        && let Some(why) = outside::page_held(core, &session, url).await
+        && let Some(why) = outside::page_held(core, &session, url, None).await
     {
         return Err(conflict(why));
     }

@@ -78,12 +78,18 @@ pub(super) const PULL_SIZE: &str = include_str!("queries/pull_size.graphql");
 
 pub(super) const HEAD: &str = include_str!("queries/head.graphql");
 
+/// Where a pull request's branch is, and its commits with those that were pushed over.
+pub(super) const HEAD_BRANCH: &str = include_str!("queries/head_branch.graphql");
+
 /// Who wrote the items with these ids, of any repository, and with `comments` those beside them.
 pub(super) fn written(ids: &[String], whole: bool, comments: bool) -> String {
     let ids: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
-    let body = if whole { "body" } else { "" };
+    let body = match whole {
+        true => "body editor { login }",
+        false => "",
+    };
     let fields = format!(
-        "number title {body} author {{ login __typename }} editor {{ login }} viewerDidAuthor repository {{ nameWithOwner viewerCanAdminister }}"
+        "number title {body} author {{ login __typename }} viewerDidAuthor repository {{ nameWithOwner viewerCanAdminister }} timelineItems(itemTypes: RENAMED_TITLE_EVENT, last: 1) {{ nodes {{ ... on RenamedTitleEvent {{ actor {{ login __typename }} }} }} }}"
     );
     let said =
         "totalCount nodes { author { login __typename } editor { login } viewerDidAuthor body";
@@ -95,7 +101,7 @@ pub(super) fn written(ids: &[String], whole: bool, comments: bool) -> String {
         false => Default::default(),
     };
     format!(
-        "query Written {{ nodes(ids: [{}]) {{ __typename ... on Issue {{ {fields} {comments} }} ... on PullRequest {{ {fields} {comments} {reviews} }} }} }}",
+        "query Written {{ viewer {{ login }} nodes(ids: [{}]) {{ __typename ... on Issue {{ {fields} {comments} }} ... on PullRequest {{ {fields} {comments} {reviews} }} }} }}",
         ids.join(", ")
     )
 }

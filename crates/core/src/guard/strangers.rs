@@ -128,6 +128,7 @@ impl Reader<'_> {
     }
 
     pub(super) fn prints(&self, it: Prints) {
+        self.has_printed();
         let mut prints = self.protected.prints.borrow_mut();
         if !prints.contains(&it) {
             prints.push(it);

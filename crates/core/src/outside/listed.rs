@@ -1,25 +1,24 @@
 //! Whose texts a command of GitHub CLI is about to print. GitHub is asked the same question for
 //! nothing but the ids, and then who wrote those.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::Duration;
 
 use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{OutsideState, RpcError, SessionId};
 use futures_util::future::{join_all, try_join_all};
 use tokio::time::{Instant, timeout_at};
 
+use serde::{Deserialize, Serialize};
+
 use super::code::{LOOK_UP, call_of};
-use super::{signs, was_read};
+use super::signs;
 use crate::Core;
 use crate::github::{self, Written};
+use crate::guard::Files;
+use crate::store::{now_ms, outside as store};
 
 /// Nobody can count on a stranger's text to come between the look and a command quicker than this.
-const QUICK: Duration = Duration::from_secs(3);
-/// A command that was cut off never tells of its end.
-const FORGOTTEN: Duration = Duration::from_secs(60 * 60);
+const QUICK_MS: i64 = 3000;
 const MOST_IDS: usize = 1000;
 /// For one call, each with a GitHub CLI of its own.
 const MOST_LOOK_UPS: usize = 10;
@@ -34,7 +33,7 @@ pub(crate) enum Prints {
     Listed(Listed),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Listed {
     /// For GitHub CLI, which answers them with ids.
     pub args: Vec<String>,
@@ -53,49 +52,25 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
-    fn running_on(&self) -> String {
+    pub(crate) fn running_on(&self) -> String {
         format!("{}, in a command that runs on", self.what)
     }
 }
 
-/// The lists that commands still at work print, by the command's call.
-#[derive(Default)]
-pub(crate) struct Printing(Mutex<HashMap<String, (Instant, Vec<Listed>)>>);
-
-impl Printing {
-    fn begin(&self, call: &str, listed: Vec<Listed>) {
-        let mut printing = self.0.lock().unwrap();
-        printing.retain(|_, (since, _)| since.elapsed() < FORGOTTEN);
-        printing.insert(call.to_owned(), (Instant::now(), listed));
-    }
-
-    fn take(&self, call: &str) -> Vec<Listed> {
-        let ended = self.0.lock().unwrap().remove(call);
-        ended.map(|(_, listed)| listed).unwrap_or_default()
-    }
-
-    /// What to look at again.
-    fn end(&self, call: &str) -> Vec<Listed> {
-        let ended = self.0.lock().unwrap().remove(call);
-        let Some((since, mut listed)) = ended else {
-            return Vec::new();
-        };
-        let is_slow = since.elapsed() >= QUICK;
-        listed.retain(|it| is_slow || it.again);
-        listed
-    }
-}
-
-/// Keeps what a stranger wrote of what the command is about to print.
+/// Keeps what a stranger wrote of what the command is about to print, and the files it writes that
+/// to. `prints_code` tells that it prints a stranger's code too.
 pub(crate) async fn prints(
     core: &Core,
     id: &SessionId,
     prints: Vec<Prints>,
+    files: Files,
+    prints_code: bool,
     ask: &HookAsk,
     until: Instant,
-) {
-    if prints.is_empty() {
-        return;
+) -> anyhow::Result<()> {
+    let is_harmless = prints.is_empty() && !prints_code && !files.matters;
+    if is_harmless {
+        return Ok(());
     }
     // Feresa hears of no end of these, and somebody can write while they run.
     let runs_on = ask.tool == "Monitor"
@@ -112,32 +87,54 @@ pub(crate) async fn prints(
             Prints::Listed(it) => listed.push(it),
         }
     }
+    let since_ms = now_ms();
     read.extend(by_strangers(core, &listed, until).await);
-    if !read.is_empty() {
-        was_read(core, id, read).await;
-    }
     listed.retain(|it| !it.settled);
-    if !listed.is_empty() {
-        core.outside_printing.begin(call_of(ask), listed);
-    }
+    let printing = store::Printing {
+        since_ms,
+        what: read,
+        listed,
+        files: files.written,
+    };
+    let (session, call) = (id.clone(), call_of(ask).to_owned());
+    let keep = move |db: &mut rusqlite::Connection| {
+        let tx = db.transaction()?;
+        store::begins_printing(&tx, &session, &call, &printing)?;
+        Ok(tx.commit()?)
+    };
+    core.store.call(keep).await
 }
 
-/// Looks again at what a slow command listed, as somebody can have written meanwhile. `goes_on`
-/// tells that Claude Code no longer waits for the command, whose end Feresa hears nothing of.
-pub(crate) async fn printed(core: &Core, id: &SessionId, ask: &HookAsk, goes_on: bool) {
-    let read = match goes_on {
-        true => {
-            let listed = core.outside_printing.take(call_of(ask));
-            listed.iter().map(Listed::running_on).collect()
-        }
-        false => {
-            let listed = core.outside_printing.end(call_of(ask));
-            by_strangers(core, &listed, Instant::now() + LOOK_UP).await
+/// What a stranger wrote of what an ended command printed, `None` for a command that prints none.
+/// A slow one is looked at again, as somebody can have written meanwhile. `goes_on` tells that
+/// Claude Code no longer waits for it, and Feresa hears nothing of its end.
+pub(super) async fn printed(
+    core: &Core,
+    id: &SessionId,
+    call: &str,
+    goes_on: bool,
+) -> Option<Vec<String>> {
+    let (session, its) = (id.clone(), call.to_owned());
+    let kept = core
+        .store
+        .call(move |db| store::printing(db, &session, &its));
+    let it = match kept.await {
+        Ok(it) => it?,
+        Err(err) => {
+            tracing::error!(session = %id.0, "what a command printed is not known: {err:#}");
+            return None;
         }
     };
-    if !read.is_empty() {
-        was_read(core, id, read).await;
+    let (mut read, mut listed) = (it.what, it.listed);
+    if goes_on {
+        read.extend(listed.iter().map(Listed::running_on));
+    } else {
+        // A clock that was set back says nothing.
+        let is_quick = (0..QUICK_MS).contains(&(now_ms() - it.since_ms));
+        listed.retain(|it| it.again || !is_quick);
+        read.extend(by_strangers(core, &listed, Instant::now() + LOOK_UP).await);
     }
+    Some(read)
 }
 
 async fn by_strangers(core: &Core, listed: &[Listed], until: Instant) -> Vec<String> {

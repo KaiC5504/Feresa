@@ -7,8 +7,8 @@ use feresa_protocol::{
     CheckState, ChecksSummary, FileChange, FileDiff, GithubAround, GithubCheck, GithubClosedAs,
     GithubComment, GithubCommit, GithubCounts, GithubDetails, GithubEvent, GithubEventKind,
     GithubIssue, GithubKind, GithubLabel, GithubLeftOut, GithubLink, GithubMeta, GithubMilestone,
-    GithubPage, GithubPull, GithubPullChecks, GithubReaction, GithubReview, GithubReviewComment,
-    GithubState, GithubSummary, OutsideState, ReviewState, TimelineEntry,
+    GithubPage, GithubPull, GithubPullChecks, GithubReaction, GithubRepo, GithubReview,
+    GithubReviewComment, GithubState, GithubSummary, OutsideState, ReviewState, TimelineEntry,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -388,6 +388,31 @@ fn by_others_in(node: Node, is_admin: bool) -> Option<OutsideState> {
     }
 }
 
+/// Whose the title of an item is, and their name: whoever gave it last.
+fn title_by(node: Node, viewer: &str, is_admin: bool) -> Result<(Option<OutsideState>, String)> {
+    let author = person(node.get("author")?).0;
+    let renamed = match node.node("timelineItems") {
+        Some(_) => node.nodes("timelineItems")?.pop(),
+        None => None,
+    };
+    let Some(renamed) = renamed else {
+        let by = match by_others(node) {
+            Some(OutsideState::Allowed) if !is_admin => Some(OutsideState::Waiting),
+            by => by,
+        };
+        return Ok((by, author));
+    };
+    let actor = &renamed.0["actor"];
+    let by = match actor["login"].as_str() {
+        Some(login) if !viewer.is_empty() && login.eq_ignore_ascii_case(viewer) => None,
+        Some("github-actions") if is_admin && actor["__typename"] == "Bot" => {
+            Some(OutsideState::Allowed)
+        }
+        _ => Some(OutsideState::Waiting),
+    };
+    Ok((by, person(renamed.get("actor")?).0))
+}
+
 /// The title of an item, with its description where that was asked for, or a comment on it.
 #[derive(Debug, Clone)]
 pub(crate) struct Written {
@@ -403,7 +428,8 @@ pub(crate) struct Written {
 }
 
 /// Each item with its comments, where those were asked for.
-pub(super) fn written(data: Value, comments: bool) -> Result<Vec<Vec<Written>>> {
+pub(super) fn written(data: Value, whole: bool, comments: bool) -> Result<Vec<Vec<Written>>> {
+    let viewer = data["viewer"]["login"].as_str().unwrap_or_default();
     let nodes = data["nodes"].as_array().context(ODD)?;
     let read = nodes.iter().map(Node).map(|node| {
         let kind = match node.get("__typename")? {
@@ -414,14 +440,28 @@ pub(super) fn written(data: Value, comments: bool) -> Result<Vec<Vec<Written>>> 
         let (title, body): (&str, String) = (node.get("title")?, node.asked("body")?);
         let repo = node.needed("repository")?;
         let is_admin = repo.asked("viewerCanAdminister")?;
+        let (mut by, mut author) = title_by(node, viewer, is_admin)?;
+        if whole {
+            let its = by_others_in(node, is_admin);
+            let is_worse = match by {
+                None => its.is_some(),
+                Some(OutsideState::Allowed) => its == Some(OutsideState::Waiting),
+                Some(OutsideState::Waiting) => false,
+            };
+            if is_worse {
+                let editor = node.0["editor"]["login"].as_str().map(str::to_owned);
+                by = its;
+                author = editor.unwrap_or(person(node.get("author")?).0);
+            }
+        }
         let item = Written {
             is_comment: false,
             kind,
             number: node.get("number")?,
             repo: repo.get("nameWithOwner")?,
-            author: person(node.get("author")?).0,
+            author,
             text: format!("{title}\n\n{body}"),
-            by: by_others_in(node, is_admin),
+            by,
         };
         let mut said = Vec::new();
         if comments {
@@ -951,6 +991,52 @@ pub(super) fn changed(stdout: &[u8]) -> Result<Vec<Changed>> {
     Ok(rest_files(stdout)?.into_iter().map(read).collect())
 }
 
+/// What each path holds: how the file is kept, and Git's id of what is in it.
+pub(super) type Tree = HashMap<String, (String, String)>;
+
+/// `None` when GitHub left some of it out.
+pub(super) fn tree(stdout: &[u8]) -> Result<Option<Tree>> {
+    #[derive(Deserialize)]
+    struct Entry {
+        path: String,
+        mode: String,
+        r#type: String,
+        sha: String,
+    }
+    #[derive(Deserialize)]
+    struct Listed {
+        tree: Vec<Entry>,
+        truncated: bool,
+    }
+    let said: Listed = serde_json::from_slice(stdout).context(ODD)?;
+    let files = said.tree.into_iter().filter(|it| it.r#type != "tree");
+    let files = files.map(|it| (it.path, (it.mode, it.sha)));
+    Ok((!said.truncated).then(|| files.collect()))
+}
+
+/// What changed from one tree to another. A renamed file is a deleted one and a new one.
+pub(super) fn between(before: &Tree, after: &Tree) -> Vec<Changed> {
+    let file = |path: &String, change, blob: &String| Changed {
+        path: path.clone(),
+        was: None,
+        change,
+        blob: Some(blob.clone()),
+    };
+    let there = after.iter().filter_map(|(path, its)| {
+        let change = match before.get(path) {
+            Some(had) if had == its => return None,
+            Some(_) => FileChange::Modified,
+            None => FileChange::Added,
+        };
+        Some(file(path, change, &its.1))
+    });
+    let gone = before.iter().filter(|(path, _)| !after.contains_key(*path));
+    let gone = gone.map(|(path, (_, blob))| file(path, FileChange::Deleted, blob));
+    let mut found: Vec<Changed> = there.chain(gone).collect();
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
 fn change_of(status: &str) -> FileChange {
     match status {
         "added" | "copied" => FileChange::Added,
@@ -1050,6 +1136,33 @@ pub(super) fn head(data: Value) -> Result<Option<PullHead>> {
                 Some(_) => Some(person(node.get("author")?).0),
                 None => None,
             },
+        })
+    })
+}
+
+/// Where the code of a pull request comes from.
+pub(super) struct HeadBranch {
+    /// `None` once that repository is gone.
+    pub from: Option<GithubRepo>,
+    pub branch: String,
+    /// The newest commit.
+    pub now: String,
+    /// The commits it has, and those that were its newest until something else was pushed over them.
+    pub commits: Vec<String>,
+}
+
+pub(super) fn head_branch(data: Value) -> Result<Option<HeadBranch>> {
+    repository(&data)?.one("pullRequest", |node| {
+        let from = node.0["headRepository"]["nameWithOwner"].as_str();
+        let list = |of: &str| node.0[of]["nodes"].as_array().into_iter().flatten();
+        let own = list("commits").map(|it| &it["commit"]);
+        let over = list("timelineItems").flat_map(|it| [&it["beforeCommit"], &it["afterCommit"]]);
+        let commits = own.chain(over).filter_map(|it| it["oid"].as_str());
+        Ok(HeadBranch {
+            from: from.and_then(crate::guard::github_repo),
+            branch: node.get("headRefName")?,
+            now: node.get("headRefOid")?,
+            commits: commits.map(str::to_owned).collect(),
         })
     })
 }

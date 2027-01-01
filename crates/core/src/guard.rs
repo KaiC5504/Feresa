@@ -9,11 +9,13 @@ mod instead;
 mod merge;
 mod on_mac;
 mod reader;
+mod runners;
+mod saved;
 mod scripts;
 mod servers;
 mod strangers;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -26,13 +28,17 @@ use crate::Core;
 use crate::commands::{Shell, split};
 use crate::made::{CLAUDES_OWN, Kind, list, present};
 use crate::outside::{self, Prints};
-use crate::store::{made as store, projects, refused, sessions, work_through};
+use crate::store::{
+    made as store, outside as read_outside, projects, refused, sessions, work_through,
+};
 use crate::worktrees::path_key;
 pub(crate) use code::{By, Code, Named, Runs, Taken, github_repo, pull_ref, repo_at};
 use instead::Instead;
 use merge::Merges;
 pub(crate) use reader::Added;
 use reader::Reader;
+use saved::Saved;
+pub(crate) use saved::{Files, Wrote};
 pub(crate) use servers::commands_in;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,8 +128,14 @@ struct Protected {
     prints: RefCell<Vec<Prints>>,
     /// Feresa cannot ask GitHub CLI the same.
     changes_gh: bool,
-    /// The scripts it runs are looked into for what they print.
-    reads_scripts: bool,
+    /// The scripts it runs are looked into for what they print, and those they start in turn, as
+    /// many of them in one another.
+    scripts_within: usize,
+    /// How many were looked into.
+    scripts_read: Cell<usize>,
+    /// The files that hold what strangers wrote.
+    saved: Vec<Saved>,
+    files: RefCell<Files>,
     /// The repositories of folders of other projects, by the folder without a slash before it.
     others: HashMap<String, String>,
     code: Code,
@@ -146,7 +158,7 @@ impl Protected {
     async fn read(core: &Core, id: &SessionId) -> anyhow::Result<Protected> {
         let session = core.session(id).await.map_err(|err| anyhow!(err.message))?;
         let own = id.clone();
-        let (sessions, projects, made, by_itself) = core
+        let (sessions, projects, made, by_itself, saved) = core
             .store
             .call(move |db| {
                 Ok((
@@ -154,6 +166,7 @@ impl Protected {
                     projects::list(db)?,
                     store::of_others(db, &own)?,
                     work_through::is_by_itself(db, &own)?,
+                    read_outside::files_held(db)?,
                 ))
             })
             .await?;
@@ -218,7 +231,11 @@ impl Protected {
             folders.push(Folder::new(&temp.join(CLAUDES_OWN), Whose::ClaudesOwn));
         }
         own.extend(entries);
+        let saved = saved
+            .into_iter()
+            .map(|(path, what)| Saved::new(&path, what));
         Ok(Protected {
+            saved: saved.collect(),
             folders,
             own,
             branches,
@@ -229,6 +246,9 @@ impl Protected {
     }
 }
 
+/// A script in a script in a script is read this deep.
+const SCRIPTS_WITHIN: usize = 4;
+
 /// Why the session's chat must not run the commands of one call, which are all judged by what is
 /// protected now. The folders they would have deleted are kept, so that finishing the session can
 /// name those still there.
@@ -238,7 +258,7 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Op
     let until = Instant::now() + outside::LOOK_UP;
     let judged = async {
         let mut protected = Protected {
-            reads_scripts: true,
+            scripts_within: SCRIPTS_WITHIN,
             changes_gh: commands.iter().any(|it| strangers::changes_gh(&it.command)),
             ..Protected::read(core, id).await?
         };
@@ -280,6 +300,11 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Op
         return refusal;
     }
     let (prints, merges) = (protected.prints.into_inner(), protected.merges);
+    let files = protected.files.into_inner();
+    let prints_code = codes.iter().any(|(code, _)| {
+        let taken = code.taken.borrow();
+        taken.iter().any(|it| !it.here)
+    });
     let repo = protected.instead.repo;
     let takes = async {
         for (code, ask) in codes {
@@ -291,7 +316,9 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Op
         anyhow::Ok(None)
     };
     // Side by side, as Claude Code does not wait long.
-    match tokio::join!(outside::prints(core, id, prints, first, until), takes).1 {
+    let prints = outside::prints(core, id, prints, files, prints_code, first, until);
+    let (printed, taken) = tokio::join!(prints, takes);
+    match printed.and(taken) {
         Ok(None) => merge::held(core, id, merges).await,
         Ok(refusal) => refusal,
         Err(err) => {
