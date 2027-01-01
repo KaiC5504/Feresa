@@ -2335,7 +2335,7 @@ impl ThreadTask {
         }
         let seq = self.state.seq + 1;
         let before = self.state.status;
-        let waits_before = self.state.meta.waits_for();
+        let waits_before = self.waits();
         let background_before = self.state.meta.background_agents;
         let running_before = self.tasks_running().count();
         if let Err(err) = self.state.apply(seq, &event) {
@@ -2347,7 +2347,7 @@ impl ThreadTask {
             seq,
             event,
         });
-        if self.state.meta.waits_for() != waits_before {
+        if self.waits() != waits_before {
             self.waits_changed().await;
         }
         if self.state.meta.background_agents != background_before {
@@ -2421,11 +2421,17 @@ impl ThreadTask {
         }
     }
 
+    /// How much the chat waits for in the background, and how much of it is commands.
+    fn waits(&self) -> (u32, u32) {
+        let waits = self.state.meta.waits_for();
+        (waits, waits - self.state.meta.background_agents)
+    }
+
     /// While the chat waits for something in the background, it counts as working.
     async fn waits_changed(&mut self) {
-        let waits = self.state.meta.waits_for();
+        let (waits, commands) = self.waits();
         self.change("saving what the chat waits for", move |db, id| {
-            threads::set_background(db, id, waits)
+            threads::set_background(db, id, waits, commands)
         })
         .await;
         moves::turn_ended(&self.core, &self.session_id);
@@ -2439,12 +2445,12 @@ impl ThreadTask {
         if meta != self.state.meta {
             self.emit(ThreadEvent::Meta { meta }).await;
         }
-        let waits = self.state.meta.waits_for();
+        let (waits, commands) = self.waits();
         if waits == 0 {
             return;
         }
         self.change("restoring what the chat waits for", move |db, id| {
-            threads::restore_background(db, id, waits)
+            threads::restore_background(db, id, waits, commands)
         })
         .await;
     }

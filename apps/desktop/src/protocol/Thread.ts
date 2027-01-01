@@ -13,6 +13,10 @@ export type Thread = { id: ThreadId, session_id: SessionId, agent: AgentKind, ti
  */
 background_agents?: number, 
 /**
+ * How many of those are commands and monitors.
+ */
+background_commands?: number, 
+/**
  * Missing from a Feresa that does not keep it.
  */
 read?: ReadMark, created_ms: number, updated_ms: number, };

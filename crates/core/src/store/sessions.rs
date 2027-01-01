@@ -19,7 +19,7 @@ pub const DEFAULT_TITLE: &str = "New session";
 const SELECT: &str =
     "SELECT s.id, s.project_id, s.title, s.workdir, s.wt_branch, s.wt_base, s.wt_made_by_feresa,
         s.pinned, s.archived, s.created_ms, s.updated_ms,
-        (SELECT group_concat(t.status || ':' || coalesce(tb.agents, 0)) FROM threads t
+        (SELECT group_concat(t.status || ':' || coalesce(tb.waits, 0)) FROM threads t
             LEFT JOIN temp.thread_background tb ON tb.thread_id = t.id WHERE t.session_id = s.id),
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),

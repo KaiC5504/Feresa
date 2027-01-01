@@ -682,7 +682,7 @@ async fn background_agents_keep_a_session_active() {
     let background = async |id: &ThreadId, agents: u32| {
         let id = id.clone();
         store
-            .call(move |db| threads::set_background(db, &id, agents))
+            .call(move |db| threads::set_background(db, &id, agents, 0))
             .await
             .unwrap();
     };

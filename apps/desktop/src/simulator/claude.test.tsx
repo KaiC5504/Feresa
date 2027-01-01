@@ -130,9 +130,9 @@ it("claude_opens_one_behind_the_chat_and_its_unseen_tab_goes_with_the_turn", asy
   expect(app.front()).toBe(front);
   expect(app.tab()!.querySelector(".claude-mark")).not.toBeNull();
   expect(within(app.preview()!).getByText("iPhone 18 Pro")).toBeTruthy();
-  await app.ends({ background_agents: 1 });
+  await app.ends({ background_agents: 2, background_commands: 1 });
   expect(app.tab()).toBeTruthy();
-  await app.ends();
+  await app.ends({ background_agents: 1, background_commands: 1 });
   await waitFor(() => expect(app.tab()).toBeUndefined());
   expect(app.shell.leave).toHaveBeenCalledWith(A);
   // Else it would be shut down as its tab goes.

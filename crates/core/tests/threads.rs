@@ -1877,6 +1877,14 @@ async fn a_chat_works_while_it_waits_for_a_command_but_not_for_a_server() {
     let mut a = h.client().await;
     let agent = waits_for_a_command(&mut h, &mut a).await;
     assert_eq!(session_status(&mut a).await, SessionStatus::Running);
+    let session_id = h.session.id.clone();
+    let listed = a.call::<ThreadList>(ThreadListParams { session_id });
+    let thread = listed.await.unwrap().remove(0);
+    assert_eq!(
+        (thread.background_agents, thread.background_commands),
+        (1, 1)
+    );
+    assert_eq!(thread.agents_at_work(), 0);
 
     agent.emit(builds(Some(TaskOutcome::Done))).await;
     a.event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Idle)

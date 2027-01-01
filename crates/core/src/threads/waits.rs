@@ -30,8 +30,8 @@ fn seconds(line: &str, shell: Shell) -> f64 {
 }
 
 pub(super) struct Line {
-    text: String,
-    shell: Shell,
+    pub(super) text: String,
+    pub(super) shell: Shell,
     pub(super) commands: Vec<Command>,
     /// What each variable is first set to.
     variables: HashMap<String, String>,
@@ -74,6 +74,23 @@ fn ends_after(once: f64, limit: Option<Limit>) -> f64 {
         Some(Limit::Rounds(rounds)) => once * rounds.max(1.0),
         Some(Limit::Seconds(seconds)) => seconds.max(once),
     }
+}
+
+/// The flags in one option of `ssh`, without one that takes a value.
+pub(super) fn ssh_flags(option: &str) -> &str {
+    let flags = option.strip_prefix('-').unwrap_or_default();
+    let end = flags.find(|flag| !SSH_FLAGS.contains(flag));
+    &flags[..end.unwrap_or(flags.len())]
+}
+
+/// The host and what follows it.
+pub(super) fn after_ssh_options<'a, 'b>(texts: &'b [&'a str]) -> &'b [&'a str] {
+    let mut rest = texts;
+    while let Some(option) = rest.first().filter(|it| it.starts_with('-')) {
+        let valued = ssh_flags(option).len() + 2 == option.len();
+        rest = rest.get(if valued { 2 } else { 1 }..).unwrap_or_default();
+    }
+    rest
 }
 
 /// `5`, `0.5s`, `10m`.
@@ -497,12 +514,7 @@ impl Line {
         let texts: Vec<&str> = words[1..].iter().map(|it| it.text.as_str()).collect();
         let lines = match program(first).as_str() {
             "ssh" => {
-                let mut rest = &texts[..];
-                while let Some(option) = rest.first().filter(|it| it.starts_with('-')) {
-                    let alone = option[1..].chars().all(|flag| SSH_FLAGS.contains(flag))
-                        || option.len() > 2;
-                    rest = rest.get(if alone { 1 } else { 2 }..).unwrap_or_default();
-                }
+                let rest = after_ssh_options(&texts);
                 let line = rest.get(1..).unwrap_or_default().join(" ");
                 let given = line.is_empty() || line.split(' ').next().is_some_and(is_shell);
                 let given = given.then(|| input.to_owned());
@@ -579,7 +591,7 @@ fn sent_off(steps: &[Step], group: usize) -> std::ops::Range<usize> {
 type Parts = (std::ops::Range<usize>, std::ops::Range<usize>);
 
 /// What a loop of PowerShell asks and does, or `None` for the `while` at the end of a `do`.
-fn parts_of(commands: &[Command], at: usize) -> Option<Parts> {
+pub(super) fn parts_of(commands: &[Command], at: usize) -> Option<Parts> {
     let (depth, within) = (commands[at].blocks.len(), commands[at].within.len());
     let same = |from: usize, id: fn(&Command) -> &Vec<usize>, level: usize| {
         let from = from.min(commands.len());

@@ -297,6 +297,14 @@ impl Client {
             .remove(0)
     }
 
+    /// A chat tells of what happened in it before its session is listed so.
+    async fn session_until(&mut self, status: SessionStatus) {
+        let listed = async { while self.session().await.status != status {} };
+        tokio::time::timeout(TIMEOUT, listed)
+            .await
+            .expect("timed out waiting for the session's status");
+    }
+
     async fn read_frame(&mut self) -> ServerFrame {
         loop {
             let message = tokio::time::timeout(TIMEOUT, self.ws.next())
@@ -737,7 +745,7 @@ async fn a_command_that_keeps_a_port_open_is_a_server_also_after_an_update() {
     std::fs::write(&open, "").unwrap();
     let serves = |s: &ThreadState| s.meta.background_tasks.iter().any(|task| task.for_good);
     a.until(&mut chat, serves).await;
-    assert_eq!(a.session().await.status, SessionStatus::Idle);
+    a.session_until(SessionStatus::Idle).await;
     lab.hand_over(first).await;
 
     let second = lab.start().await;

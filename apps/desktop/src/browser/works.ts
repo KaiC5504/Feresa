@@ -50,8 +50,9 @@ const GO_ON = "Go on with something else, or end your turn and say what you wait
 /** Before the core gives up on an answer, which would leave what waits here to go on by itself. */
 const ANSWERS_WITHIN = 45_000;
 
-export const isWorking = ({ status, background_agents }: Thread) =>
-  (status !== "idle" && status !== "failed") || (background_agents ?? 0) > 0;
+/** A command it waits for after its turn uses no place; an agent may. */
+export const isWorking = ({ status, background_agents, background_commands }: Thread) =>
+  (status !== "idle" && status !== "failed") || (background_agents ?? 0) > (background_commands ?? 0);
 
 /**
  * What the chats' Claudes do in one kind of place, `kind`, with the owner's Take over and Stop. `rest` is called with a

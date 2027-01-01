@@ -257,6 +257,9 @@ pub struct Thread {
     /// devices know it by this name.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_agents: u32,
+    /// How many of those are commands and monitors.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_commands: u32,
     /// Missing from a Feresa that does not keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -346,6 +349,15 @@ pub struct ThreadMeta {
 pub struct Rewound {
     pub messages: u32,
     pub files: u32,
+}
+
+impl Thread {
+    /// The agents among what it waits for. Unlike a command, they go on with what the chat had
+    /// in hand.
+    pub fn agents_at_work(&self) -> u32 {
+        self.background_agents
+            .saturating_sub(self.background_commands)
+    }
 }
 
 impl ThreadMeta {
