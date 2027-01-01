@@ -622,6 +622,17 @@ async fn a_chat_whose_merge_waits_is_at_work_and_hears_when_it_is_merged() {
     landing_is("OPEN", &head, Some("SUCCESS"));
     let text = takes_message(&mut agent).await;
     assert!(text.starts_with("From Feresa: #12 is merged"), "{text}");
+    let started = std::time::Instant::now();
+    while !run
+        .client
+        .call::<LandingList>(Empty {})
+        .await
+        .unwrap()
+        .is_empty()
+    {
+        assert!(started.elapsed() < TIMEOUT, "it still waits");
+        look_again().await;
+    }
     run.merges(3, &agent).await;
     run.until(&[Done]).await;
     run.lab.stop().await;

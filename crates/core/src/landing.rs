@@ -535,16 +535,20 @@ async fn merged(
     });
     let (command, by_itself) = read.await?;
     let next = command.is_some().then(|| Step::Merged { at_ms: now_ms() });
+    if by_itself {
+        // Told while it still counts as waiting, or it would be asked to go on in between.
+        github::link_session_pull_or_log(core, &session.id).await;
+        let text = format!(
+            "#{number} is merged. Call finish_session now, with completed and how_to_test."
+        );
+        let told = tell(core, &kept, &text).await;
+        finish(core, &kept, next).await?;
+        return told.map_err(said);
+    }
     if !finish(core, &kept, next).await? {
         return Ok(());
     }
     github::link_session_pull_or_log(core, &session.id).await;
-    if by_itself {
-        let text = format!(
-            "#{number} is merged. Call finish_session now, with completed and how_to_test."
-        );
-        return tell(core, &kept, &text).await.map_err(said);
-    }
     core.threads
         .say(core, &kept.chat, NoticeKind::Info, text)
         .await;
