@@ -7,7 +7,7 @@ What the owner has decided and what stands, by topic. Each section keeps the own
 The owner's own ADE (an IDE for AI agents), built because Orca and T3 Code are feature-rich but do not look the way the owner wants. The owner's requirements:
 
 - The look comes first. Features follow.
-- Agents: Claude Code and Codex only. Chatting with them stays the way those tools do it.
+- Agents: Claude Code only ("I dont use codex anymore"). Chatting with it stays the way Claude Code does it.
 - iOS support is a must (§16).
 - Any Windows app can be a tab, a game such as Honkai: Star Rail included, without tripping anti-cheat (§15).
 - In time, "Claude OS": one system across the owner's laptop, PC, Mac mini and phone (§16). A session already moves between the PC and the laptop (§20).
@@ -36,15 +36,15 @@ The goal: a first version the owner uses for real work, then Feresa is developed
 
 The owner: "Claude and gpt will use my subscription usage and not API. And must be legal allowed by Anthropic. Not shady things, just like ORCA and T3."
 
-From Anthropic's [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) page: Claude Code may run inside another product when the binary is unmodified and each user signs in with their own account through Anthropic's own flow; a product may not offer Claude.ai login or "collect, store, or intermediate" credentials; nothing prevents "an end user from signing in to the unmodified Claude Code binary with their own Claude subscription". OpenAI's [Codex App Server](https://learn.chatgpt.com/docs/app-server) exists to "embed Codex into your product", with ChatGPT sign-in as one of its logins.
+From Anthropic's [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) page: Claude Code may run inside another product when the binary is unmodified and each user signs in with their own account through Anthropic's own flow; a product may not offer Claude.ai login or "collect, store, or intermediate" credentials; nothing prevents "an end user from signing in to the unmodified Claude Code binary with their own Claude subscription".
 
 Rules Feresa keeps. They are requirements:
 
-1. Feresa runs the `claude` and `codex` the owner installed, exactly as published. It never ships, patches, wraps or replaces them.
-2. Signing in happens only in their own flows. Feresa never reads, stores, copies or passes on a login, token or credentials file, and never sets a token variable.
+1. Feresa runs the `claude` the owner installed, exactly as published. It never ships, patches, wraps or replaces it.
+2. Signing in happens only in its own flow. Feresa never reads, stores, copies or passes on a login, token or credentials file, and never sets a token variable.
 3. API-key variables are removed from every agent's environment and `--bare` is never used (it ignores the subscription login; the docs say it will become the default for `-p` in a future release, and then Feresa must ask for the full mode explicitly). Each chat reads which account the agent reports and warns when it is not the subscription; on the subscription it shows nothing ("On your subscription remove this word too"). The issue writer, the title call and the skill reviewer (§22) stop before asking the model anything unless `init` reports `apiKeySource: none`; a chat whose title call stops keeps its cut first message as its title.
 4. The source is public on GitHub under GPL-3.0 (the owner's pick); the history before that stays in the private `Feresa-archive`. Anthropic's pages were read again for it: nothing in them stands against publishing the source or others running Feresa on their own sign-in. Before builds are handed to anyone, read them again, along with the rule against "Claude Code" naming and look-alike visuals.
-5. Feresa may say in plain text that a tab runs Claude Code or Codex, but uses neither name nor logo as its own product's.
+5. Feresa may say in plain text that a tab runs Claude Code, but uses neither its name nor its logo as its own product's.
 
 What Feresa adds to what Claude is sent (not a rule against it, the owner said: "no not hard rule, remove"): previews in its question tool (`CLAUDE_CODE_QUESTION_PREVIEW_FORMAT=markdown`, for the question card), Feresa's rules for every chat (about 95 tokens), its MCP server (its instructions, the browser's six tools and `guide` are about 394 tokens while Claude Code defers MCP tools' schemas and about 1,279 if it sends them whole, counted at four characters a token; of the others, whole, `propose_issue_batch` is about 180, `finish_session` 380, `move_session` 207 and `propose_skill`, only on a PC with the skill lock, 170; `set_progress` always goes whole, so Claude has it without a search), what its hooks answer (the overload warning, the refusals and the rules for a subagent, all below, and the reminder and the hold for Progress, §9), the message a moved session goes on with (§20), the title call (§4), the issue writer's ask (§12) and the skill reviewer's (§22), a run of its own for each set of files Claude proposes. When the owner denies a tool or a plan, the agent is told only that, or the owner's own words.
 
@@ -106,7 +106,6 @@ Each instruction goes to the one place that fits it, so a new one never crowds o
 - **A gone conversation**: Claude Code deletes transcripts unused for 30 days; the chat says so and starts a new conversation with the next message, keeping Feresa's copy.
 - **Titles**: 1 or 2 words, given by Claude ("let claude auto give it"); a rough description is enough, and the issue's number stays out, as the sidebar shows it beside the name. An answer of up to 5 words is shortened to 2; a longer one is no title and is left. **A session and its first chat share one name**: renaming either, in the sidebar or on the tab, renames both on every device, and a name given to a session before its first chat goes to that chat. A chat added later keeps a name of its own, and renaming it changes only its tab. One short `claude -p --model haiku --output-format stream-json --verbose --no-session-persistence --tools "" --setting-sources "" --strict-mcp-config --disable-slash-commands --system-prompt <the title prompt>` after the first message, only on the subscription (§3, rule 3); the cut first message shows until it answers; a name the owner gave is never replaced.
 - **Claude Code's own side calls are off** for every `claude` Feresa starts, chats, the title call and the issue writer: `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` and `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`. Feresa uses neither the terminal title nor prompt suggestions. The recording `extra-calls.jsonl` saw neither call from today's Claude Code in a chat turn (stream-json, haiku) with or without the variables, so a turn sends the same tokens as without them; the variables keep a later Claude Code from adding them.
-- **Codex** (not built): speak `codex app-server` (JSON-RPC over stdio) straight from Rust, types generated by `codex app-server generate-json-schema`. Orca's `src/main/codex/app-server` is a working example.
 
 ## 5. Programs and speed
 

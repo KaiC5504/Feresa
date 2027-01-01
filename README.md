@@ -29,7 +29,7 @@
 
 Feresa runs the Claude Code you already have installed and signed in, and puts its chats, worktrees, terminals, changes and GitHub in one window. Start five things at once, see at a glance which one needs you, and answer from your desk or your phone.
 
-It is a personal project, built for its author's own use first, and still early. Claude Code is the only agent for now; Codex is planned.
+It is a personal project, built for its author's own use first, and still early. Claude Code is its only agent.
 
 ## What you get
 
