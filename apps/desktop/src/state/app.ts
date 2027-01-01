@@ -19,6 +19,8 @@ import type { ImageInput } from "../protocol/ImageInput";
 import type { Methods } from "../protocol/methods";
 import type { Move } from "../protocol/Move";
 import type { Session } from "../protocol/Session";
+import type { SessionDeleted } from "../protocol/SessionDeleted";
+import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
 import type { StartSettings } from "../protocol/StartSettings";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
@@ -61,12 +63,18 @@ export type GithubView = {
   fromSession?: boolean;
 };
 
-export interface DeleteOptions {
-  deleteBranch: boolean;
+/** What the owner agreed to lose with a session. */
+export type AgreedLoss = {
   /** Whatever would be lost, when git could not tell what that is. */
   force?: boolean;
   /** The delete check whose losses the owner agreed to; the core refuses to lose anything else. */
   agreed?: string;
+};
+
+export interface DeleteOptions extends AgreedLoss {
+  deleteBranch: boolean;
+  /** Of what is left on this device of a session that is deleted on another one. */
+  here?: AgreedLoss;
 }
 
 export type SessionStart = {
@@ -1167,12 +1175,16 @@ export function createAppState(
 
     /**
      * Takes the session out of the lists at once, then has the core delete it; it comes back when the
-     * core would not. Answers why the branch that was to go is still there, if it is.
+     * core would not. Answers what of it is still there, if anything is.
      */
-    async deleteSession(sessionId: string, options?: DeleteOptions) {
+    async deleteSession(
+      sessionId: string,
+      options?: DeleteOptions,
+      send = (params: SessionDeleteParams): Promise<SessionDeleted> => conn.request("session.delete", params),
+    ) {
       if (standIns.has(sessionId)) return;
       const { deleteBranch, force, agreed } = options ?? {};
-      const answer = conn.request("session.delete", { session_id: sessionId, delete_branch: deleteBranch || undefined, force: force || undefined, agreed });
+      const answer = send({ session_id: sessionId, delete_branch: deleteBranch || undefined, force: force || undefined, agreed });
       batch(() => {
         const session = selectedSession();
         if (session?.id === sessionId) setWanted({ projectId: session.project_id });
