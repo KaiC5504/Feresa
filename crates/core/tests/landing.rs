@@ -81,7 +81,7 @@ fn pull_is(state: &str, head: &str, checks: &[(&str, Option<&str>)]) {
 fn pull_is_from(state: &str, head: &str, checks: &[(&str, Option<&str>)], fork: bool) {
     let (pulls, now) = github_says(12, state, head, checks, fork);
     gh().reply("query BranchPulls(", pulls);
-    gh().reply("query Landing(", now);
+    gh().reply("number=12", now);
 }
 
 /// What GitHub says of a branch's pull request, and of the pull request now.
