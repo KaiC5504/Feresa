@@ -88,7 +88,7 @@ import SwiftUI
         }
         if way == .new {
             page.rows[page.rows.count - 2].body = .you(
-                text: "What is new?", pictures: 0, pictureIds: [], files: [], queued: false,
+                text: "What is new?", pictures: 0, pictureIds: [], files: [], queued: false, given: false,
                 worked: Worked(ms: 5_000, sinceMs: nil, outcome: .completed))
             page.read = ReadMark(toMs: Int64(Self.total - 2), after: [])
         }
@@ -135,7 +135,7 @@ import SwiftUI
         let text = "Also write a line for the changelog"
         page.rows.append(Row(
             id: "queued", atMs: Int64(Self.total), title: text,
-            body: .you(text: text, pictures: 0, pictureIds: [], files: [], queued: true, worked: nil)))
+            body: .you(text: text, pictures: 0, pictureIds: [], files: [], queued: true, given: false, worked: nil)))
         page.about = demo(scene: "working").chat.about
         return page
     }
@@ -180,7 +180,7 @@ import SwiftUI
             body = .reply(text: "The last reply.\n\n" + text, streaming: streaming, turn: nil)
         } else {
             switch n % 6 {
-            case 0: body = .you(text: "Row \(n) asks for one more thing", pictures: UInt32(n % 4 == 0 ? 1 : 0), pictureIds: [], files: [], queued: false, worked: nil)
+            case 0: body = .you(text: "Row \(n) asks for one more thing", pictures: UInt32(n % 4 == 0 ? 1 : 0), pictureIds: [], files: [], queued: false, given: false, worked: nil)
             case 1, 4: body = .reply(text: reply(n), streaming: false, turn: nil)
             case 2, 5:
                 let steps = (0..<(n % 9 + 1)).map { Step(title: "Read file \($0).rs", detail: "src/file\($0).rs", state: .done, thought: false, kind: .read) }

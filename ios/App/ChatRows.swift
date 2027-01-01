@@ -51,10 +51,10 @@ private struct RowView: View {
 
     var body: some View {
         switch row.body {
-        case .you(let text, let pictures, let pictureIds, let files, let queued, _):
+        case .you(let text, let pictures, let pictureIds, let files, let queued, let given, _):
             YouRow(
                 id: row.id, text: text, pictures: Int(pictures), links: pictureIds.map { PictureLink(thread: thread, id: $0) },
-                files: files, queued: queued, isNext: model.sentNow[thread]?.contains(row.id) ?? false,
+                files: files, queued: queued, isNext: given || model.sentNow[thread]?.contains(row.id) ?? false,
                 away: model.isAway(thread), sendNow: { Task { await model.sendNow(row.id, in: thread) } },
                 rewind: can.rewind && !queued ? { turnBack(.rewind) } : nil)
         case .reply(let text, _, _):

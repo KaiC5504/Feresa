@@ -877,6 +877,16 @@ async fn a_message_started_on_between_two_cores_is_not_given_again() {
     *lab.driver.silent.lock().unwrap() = vec![Output::Event(turn_started("t1"))];
     let second = lab.start().await;
     let mut agent = lab.agent().await;
+    let chat = Client::connect(&second).await.open(&lab.thread).await;
+    let shown = chat.items.iter().find(|item| item.id == behind);
+    assert!(matches!(
+        shown.unwrap().body,
+        ItemBody::UserMessage {
+            queued: true,
+            given: true,
+            ..
+        }
+    ));
     agent.send(turn_ended("t1")).await;
     agent.send(Output::Taken(behind)).await;
     agent.emit(turn_started("t2")).await;
