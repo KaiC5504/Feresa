@@ -446,6 +446,12 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (trip_id, reader)
     ) WITHOUT ROWID;
     ",
+    // 33: which Python a library is missing for, `NULL` being `python`, and whether a file was
+    // missing in a worktree, which has less than the project's folder
+    "
+    ALTER TABLE trips ADD COLUMN python TEXT;
+    ALTER TABLE trips ADD COLUMN in_worktree INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the

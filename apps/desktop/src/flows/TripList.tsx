@@ -121,6 +121,17 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
       setByItself(new Map(able().map((place) => [place.id, to])));
     });
 
+  /** The rows that install something, or say why that failed: they stay until the owner is done with them. */
+  const [held, setHeld] = createSignal<ReadonlySet<string>>(new Set());
+  const hold = (id: string, on: boolean) =>
+    setHeld((now) => {
+      if (now.has(id) === on) return now;
+      const next = new Set(now);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
   const rows = createMemo(() => {
     const all = props.places
       .flatMap((place) => (found().get(place.id) ?? []).map((trip): Row => ({ ...trip, id: `${place.id} ${trip.id}`, place, trip })))
@@ -128,8 +139,11 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
       .sort((a, b) => Number(waits(b)) - Number(waits(a)) || b.times - a.times);
     const fixed = all.filter((row) => row.fix?.state === "fixed");
     const open = all.filter((row) => row.fix?.state !== "fixed");
+    const kept = held();
     // What was just fixed has a row, however much is left.
-    return [...open.slice(0, fixed.length > 0 ? SHOWN - 1 : SHOWN), ...fixed].slice(0, SHOWN);
+    let free = (fixed.length > 0 ? SHOWN - 1 : SHOWN) - open.filter((row) => kept.has(row.id)).length;
+    const shown = open.filter((row) => kept.has(row.id) || free-- > 0);
+    return [...shown, ...fixed.slice(0, Math.max(SHOWN - shown.length, 0))];
   });
 
   function TripRow(own: { row: Row }) {
@@ -137,6 +151,9 @@ export function TripList(props: { places: TripPlace[]; onOpen(sessionId: string)
     const [installed, setInstalled] = createSignal(false);
     const { place, trip } = own.row;
     const params = { trip_id: trip.id };
+    const { id } = own.row;
+    createEffect(() => hold(id, ask.busy() || ask.problem() !== undefined));
+    onCleanup(() => hold(id, false));
     const install = () =>
       ask.run(async () => {
         const { after_restart } = await place.conn.request("trips.install", params);

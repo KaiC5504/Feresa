@@ -21,25 +21,34 @@ const NO_PULLS: &str =
 const NO_PILLOW: &str = "Exit code 1\nTraceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\nModuleNotFoundError: No module named 'PIL'";
 const NO_JQ: &str = "Exit code 127\n/usr/bin/bash: line 1: jq: command not found";
 
-/// Has cmake and what was installed with it, finds rg only after a restart, and cannot install jq.
+/// A library or program, and the Python that has it.
+type Put = (String, Option<String>);
+
+/// Has cmake, psutil for `python`, and what was installed with it, finds rg only after a restart,
+/// and cannot install jq.
 #[derive(Default)]
-struct Shelf(Arc<Mutex<Vec<&'static str>>>);
+struct Shelf(Arc<Mutex<Vec<Put>>>);
 
 impl Installer for Shelf {
     fn here(&self, missing: Vec<Missing>) -> BoxFuture<'static, Vec<Missing>> {
-        let there = self.0.lock().unwrap().clone();
-        let is_here = |(_, name): &Missing| name == "cmake" || there.contains(&name.as_str());
+        let mut there = self.0.lock().unwrap().clone();
+        there.extend(["cmake", "psutil"].map(|name| (name.into(), None)));
+        let is_here = |it: &Missing| there.contains(&(it.name.clone(), it.python.clone()));
         let here = missing.into_iter().filter(is_here).collect();
         Box::pin(async move { here })
     }
 
-    fn install(&self, package: &'static Package) -> BoxFuture<'static, Result<bool, String>> {
+    fn install(
+        &self,
+        package: &'static Package,
+        python: Option<String>,
+    ) -> BoxFuture<'static, Result<bool, String>> {
         let there = self.0.clone();
         Box::pin(async move {
             if package.name == "jq" {
                 return Err("The network is down.".into());
             }
-            there.lock().unwrap().push(package.name);
+            there.lock().unwrap().push((package.name.into(), python));
             Ok(package.name == "rg")
         })
     }
@@ -218,6 +227,142 @@ async fn a_missing_file_is_the_projects_and_leaves_once_it_is_there() {
 }
 
 #[tokio::test]
+async fn a_file_that_worktrees_do_not_get_stays_until_git_has_it() {
+    let mut chats = chats().await;
+    let project = chats.client.project(&chats.lab.repo()).await;
+    let apart = chats.client.session(&project, true).await;
+    let mut agent = chats.lab.chat(&mut chats.client, &apart).await.1;
+    for name in ["conf/Local.json", "ours.json"] {
+        let (command, error) = (
+            format!("cat {name}"),
+            format!("Exit code 1\ncat: {name}: No such file or directory"),
+        );
+        // Last in the project's folder, where it was missing too.
+        agent.failed(name, &command, &error).await;
+        chats.first.failed(name, &command, &error).await;
+    }
+    let repo = chats.lab.repo();
+    std::fs::create_dir(repo.join("conf")).unwrap();
+    std::fs::write(repo.join("conf/local.json"), "").unwrap();
+    std::fs::write(repo.join("ours.json"), "").unwrap();
+    let names = |list: Vec<Trip>| -> Vec<String> { list.into_iter().map(|it| it.name).collect() };
+    assert_eq!(chats.list().await.len(), 2, "no worktree gets them");
+
+    chats.lab.git(&["add", "conf"]);
+    chats.lab.git(&["commit", "-q", "-m", "Keep it"]);
+    assert_eq!(names(chats.list().await), ["ours.json"]);
+    chats.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_library_is_looked_for_and_installed_in_the_python_that_failed() {
+    let mut chats = chats().await;
+    let error = "ModuleNotFoundError: No module named 'psutil'";
+    chats.both_fail("python load.py", error).await;
+    assert_eq!(chats.list().await, [], "`python` has it");
+
+    chats.both_fail("py -3.12 load.py", error).await;
+    let list = chats.list().await;
+    let install = "py -3.12 -m pip install --no-input psutil";
+    assert_eq!(list[0].install.as_deref(), Some(install));
+    chats.install(&list[0]).await.unwrap();
+    chats.both_fail("py -3.12 load.py", error).await;
+    assert_eq!(chats.list().await, [], "it has it by now");
+    chats.both_fail("python3 load.py", error).await;
+    assert_eq!(chats.list().await.len(), 1, "another Python has not");
+    chats.lab.stop().await;
+}
+
+/// The chat's command in the background runs, or has ended.
+async fn in_background(agent: &Agent, call: &str, runs: bool) {
+    let task = BackgroundTask {
+        id: format!("task of {call}"),
+        kind: TaskKind::Command,
+        name: "Look".into(),
+        detail: None,
+        by_subagent: false,
+        for_good: false,
+        item_id: Some(ItemId(call.into())),
+        started_ms: 1,
+        ended: (!runs).then_some(TaskEnd {
+            outcome: TaskOutcome::Failed,
+            at_ms: 2,
+        }),
+    };
+    let meta = ThreadMeta {
+        background_tasks: vec![task],
+        ..ThreadMeta::default()
+    };
+    agent.emit(ThreadEvent::Meta { meta }).await;
+}
+
+#[tokio::test]
+async fn what_fails_in_the_background_counts_once_it_has_ended() {
+    let mut chats = chats().await;
+    let printed = chats.lab.dir.path().join("b3.output");
+    std::fs::write(&printed, "").unwrap();
+    let command = "jq . a.json";
+    chats.first.left_printing("a", command, &printed).await;
+    in_background(&chats.first, "a", true).await;
+    // Over before its call is answered.
+    in_background(&chats.second, "b", false).await;
+    std::fs::write(&printed, NO_JQ).unwrap();
+    chats.second.left_printing("b", command, &printed).await;
+    assert_eq!(chats.list().await, [], "the first one still runs");
+    in_background(&chats.first, "a", false).await;
+    while chats.list().await.is_empty() {
+        feresa_testing::look_again().await;
+    }
+
+    // So soon over that it was never seen running.
+    chats.first.left_printing("c", command, &printed).await;
+    let ended = ThreadEvent::TurnEnded {
+        turn_id: TurnId("t1".into()),
+        outcome: TurnOutcome::Completed,
+        usage: None,
+    };
+    chats.first.emit(ended).await;
+    while chats.list().await[0].times < 3 {
+        feresa_testing::look_again().await;
+    }
+    assert_eq!(chats.list().await[0].chats, 2);
+    chats.lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_answer_to_a_failure_in_the_background_comes_with_the_next_call() {
+    let mut chats = chats().await;
+    chats.both_fail("pgrep node", NO_PGREP).await;
+    let list = chats.list().await;
+    let session = chats.fix(&list[0]).await;
+    let _agent = chats.lab.started().await;
+    let answer = Some("Use Get-Process.");
+    chats.fixed(&session, answer).await.unwrap();
+
+    let printed = chats.lab.dir.path().join("b3.output");
+    std::fs::write(&printed, NO_PGREP).unwrap();
+    for call in ["a", "b"] {
+        in_background(&chats.first, call, false).await;
+        let command = "pgrep node";
+        chats.first.left_printing(call, command, &printed).await;
+        chats.have_read().await;
+        let list = chats.list().await;
+        let holds = call == "a";
+        let expected = if holds {
+            TripFixState::Fixed
+        } else {
+            TripFixState::DidNotHold
+        };
+        assert_eq!(state(&list[0]), Some(expected), "{call}: {list:?}");
+        let heard = told(chats.first.ran("next", "cargo check").await);
+        assert!(heard.contains("Use Get-Process."), "{heard}");
+        chats.have_read().await;
+    }
+    assert_eq!(told(chats.first.ran("last", "cargo check").await), "");
+    chats.lab.stop().await;
+}
+
+#[tokio::test]
 async fn failures_of_the_work_and_refusals_are_not_counted() {
     let mut chats = chats().await;
     for (command, error) in [
@@ -277,6 +422,7 @@ async fn what_has_not_failed_for_two_weeks_is_forgotten() {
         let cause = |name: &str| Cause {
             kind: TripKind::Program,
             name: name.into(),
+            python: None,
             in_project: false,
         };
         for thread in ["one", "two"] {
@@ -305,6 +451,7 @@ async fn what_came_back_and_then_was_quiet_for_two_weeks_begins_anew() {
         let cause = Cause {
             kind: TripKind::Program,
             name: "pgrep".into(),
+            python: None,
             in_project: false,
         };
         let fails = |db: &_, chat: &str, day| {
