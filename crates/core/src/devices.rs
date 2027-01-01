@@ -869,6 +869,7 @@ pub(crate) async fn rename(
         for id in online.await.map_err(internal)? {
             core.devices.state().serve(say_hello(core.clone(), id));
         }
+        core.phones.renamed();
         return Ok(());
     };
     let renamed = change(core, move |db, _| store::rename(db, &id, &name));

@@ -60,6 +60,7 @@ impl All {
             }
         }
         drop_copies(&devices);
+        pass_old_copies(&devices);
         let all = Self {
             dir,
             own,
@@ -174,6 +175,12 @@ impl All {
             .filter_map(|device| device.view())
             .map(|device| device.name)
             .collect()
+    }
+
+    /// Once a newer copy of a session was seen on another device, an old one does not count again,
+    /// also when the newer one is gone.
+    pub fn pass_old_copies(&self) {
+        pass_old_copies(&self.paired());
     }
 
     /// Has each message that no device can have yet go to the one its chat's session is on now,
@@ -450,6 +457,8 @@ impl All {
             device.finish();
             let _ = fs::remove_dir_all(&device.shared.dir);
         }
+        // What was newer may have been on one of those.
+        self.each(|device| device.shared.with(|state| state.count_all_copies()));
         self.own.stir.send_replace(());
     }
 
@@ -491,14 +500,8 @@ pub struct Told {
 
 /// Whether `new` knows better than `old` where their session is now.
 fn is_newer(new: (&HomeSession, Told), old: (&HomeSession, Told)) -> bool {
-    // Handing it over raises the number on the device it leaves, which then counts as it did
-    // before: the one it went to may not have said yet that it runs there.
-    let epoch = |session: &HomeSession| {
-        let left = u64::from(session.moved_to.is_some());
-        session.epoch.map(|epoch| epoch.saturating_sub(left))
-    };
     let ((new, told), (old, was)) = (new, old);
-    if let (Some(new), Some(old)) = (epoch(new), epoch(old))
+    if let (Some(new), Some(old)) = (home::epoch(new), home::epoch(old))
         && new != old
     {
         return new > old;
@@ -564,6 +567,23 @@ fn drop_copies(devices: &[Arc<Device>]) {
     }
 }
 
+fn pass_old_copies(devices: &[Arc<Device>]) {
+    let mut newest: HashMap<String, u64> = HashMap::new();
+    for device in devices {
+        for session in device.shared.lock().home() {
+            if let Some(epoch) = home::epoch(session) {
+                let most = newest.entry(session.session_id.clone()).or_default();
+                *most = epoch.max(*most);
+            }
+        }
+    }
+    for device in devices {
+        if device.shared.lock().pass_copies_below(&newest) {
+            device.shared.unsaved.notify_one();
+        }
+    }
+}
+
 /// The session a chat is in.
 fn session_of(devices: &[Arc<Device>], thread_id: &str) -> Option<String> {
     let mut devices = devices.iter();
@@ -578,7 +598,7 @@ fn counts_on(devices: &[Arc<Device>], thread_id: &str) -> Option<(Arc<Device>, H
 fn newest_copy(devices: &[Arc<Device>], id: &str) -> Option<(Arc<Device>, HomeSession, Told)> {
     let copies = devices.iter().filter_map(|device| {
         let state = device.shared.lock();
-        let session = state.home().iter().find(|it| it.session_id == id)?;
+        let session = state.counting().find(|it| it.session_id == id)?;
         Some((device.clone(), session.clone(), state.told()))
     });
     copies.reduce(

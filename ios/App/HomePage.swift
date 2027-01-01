@@ -96,10 +96,11 @@ struct HomePage: View {
     private var nothing: some View {
         VStack(spacing: 14) {
             StatusMark(kind: .finished, size: 56).accessibilityHidden(true)
-            Text(model.home.seenMs == nil && !model.away ? "Connecting to your PC…" : "Nothing here yet")
+            Text(model.home.seenMs == nil && !model.away ? "Connecting to your \(model.hasSeveral ? "devices" : "PC")…" : "Nothing here yet")
                 .type(20, .semibold)
             if model.home.seenMs != nil {
-                Text("Start a session with the plus below, or on your PC.").foregroundStyle(Color.text2)
+                Text("Start a session with the plus below, or on \(model.hasSeveral ? "one of your devices" : "your PC").")
+                    .foregroundStyle(Color.text2)
             }
         }
         .multilineTextAlignment(.center)
@@ -200,6 +201,12 @@ extension Model {
     /// answered, and is with its sessions below.
     var waits: [Ask] {
         home.sessions.filter { !isOff($0) }.flatMap(\.asks).filter { $0.state == .pending || answering[$0.itemId] != nil }
+    }
+
+    /// Everything it asks has an answer that has yet to reach its device.
+    func isAnswered(_ session: HomeSession) -> Bool {
+        let open = session.asks.filter { $0.state == .pending }
+        return !open.isEmpty && open.allSatisfy { unsent.contains($0.itemId) || answering[$0.itemId] != nil }
     }
 
     /// What has ended since the owner last looked, then what works. A session that waits is on the card above and not here as well.

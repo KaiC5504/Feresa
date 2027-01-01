@@ -3,7 +3,7 @@
 
 mod answers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -113,8 +113,12 @@ pub struct State {
     home: Vec<HomeSession>,
     /// When `home` was last true; while the PC tells it of every change that is now.
     seen_ms: Option<i64>,
+    /// Sessions of `home` that are old copies: a newer one was seen on another device.
+    passed: HashSet<String>,
     /// This connection has told Home, so `home` is how things are.
     home_told: bool,
+    /// The PC could not be reached, and has not told Home since.
+    pub off: bool,
     /// Since then, messages whose chat is on another device have gone there.
     placed: bool,
     chats: HashMap<String, Chat>,
@@ -281,7 +285,9 @@ impl State {
             failures: 0,
             home: Vec::new(),
             seen_ms: None,
+            passed: HashSet::new(),
             home_told: false,
+            off: false,
             placed: false,
             chats: HashMap::new(),
             live: None,
@@ -305,6 +311,8 @@ impl State {
             state.files = Files::new(saved.files, dir);
             state.home = saved.home.sessions;
             state.seen_ms = saved.home.seen_ms;
+            state.off = saved.home.off;
+            state.passed = saved.home.passed;
             home::sort(&mut state.home);
             state.outbox = saved
                 .outbox
@@ -339,6 +347,10 @@ impl State {
         if self.link_state != link_state {
             self.note(LogLevel::Info, "link", &format!("{link_state:?}"));
             self.link_state = link_state;
+            if link_state == LinkState::Away && !self.off {
+                self.off = true;
+                self.unsaved.home = true;
+            }
             self.news.link = true;
             self.news.home = true;
         }
@@ -480,7 +492,7 @@ impl State {
 
     pub fn home_view(&self) -> HomeView {
         HomeView {
-            sessions: self.home.clone(),
+            sessions: self.counting().cloned().collect(),
             link: self.link_state,
             pc_name: self
                 .pairing
@@ -525,6 +537,35 @@ impl State {
         &self.home
     }
 
+    /// The sessions of Home but for old copies.
+    pub fn counting(&self) -> impl Iterator<Item = &HomeSession> {
+        let sessions = self.home.iter();
+        sessions.filter(|session| !self.passed.contains(&session.session_id))
+    }
+
+    /// Passes over the copies older than `newest` says; `true` when there is one more. Not one the
+    /// PC says now that it has: a move that failed ends so.
+    pub fn pass_copies_below(&mut self, newest: &HashMap<String, u64>) -> bool {
+        let current = self.is_current();
+        let before = self.passed.len();
+        for session in &self.home {
+            let id = &session.session_id;
+            let epochs = home::epoch(session).zip(newest.get(id));
+            let is_old = epochs.is_some_and(|(epoch, newest)| epoch < *newest);
+            if is_old && !(current && session.moved_to.is_none()) {
+                self.passed.insert(id.clone());
+            }
+        }
+        let more = self.passed.len() > before;
+        self.unsaved.home |= more;
+        more
+    }
+
+    pub fn count_all_copies(&mut self) {
+        self.unsaved.home |= !self.passed.is_empty();
+        self.passed.clear();
+    }
+
     /// The page of a chat the listener follows.
     pub fn open_page(&self, thread_id: &str) -> Option<ChatPage> {
         let chat = self.chats.get(thread_id).filter(|chat| chat.open)?;
@@ -560,7 +601,9 @@ impl State {
         self.link = None;
         self.home.clear();
         self.seen_ms = None;
+        self.passed.clear();
         self.home_told = false;
+        self.off = false;
         self.notify_trouble = None;
         for kept in self.outbox.drain(..) {
             tell(kept.waiters, &Err(PhoneError::NotPaired));
@@ -877,6 +920,10 @@ impl State {
     pub fn take_event(&mut self, event: Event) {
         match event {
             Event::Home { changed, removed } => {
+                let said = changed.iter().map(|session| &session.session_id);
+                for id in said.chain(&removed) {
+                    self.passed.remove(id);
+                }
                 self.home.retain(|have| {
                     !removed.contains(&have.session_id)
                         && changed.iter().all(|new| new.session_id != have.session_id)
@@ -999,7 +1046,9 @@ impl State {
                     &format!("told, sessions: {}", sessions.len()),
                 );
                 self.home = sessions;
+                self.passed.clear();
                 self.home_told = true;
+                self.off = false;
                 self.home_changed();
             }
             (What::Hello | What::Home, _) => return false,
@@ -1158,6 +1207,8 @@ impl State {
         SavedHome {
             sessions: self.home.clone(),
             seen_ms: self.seen(),
+            off: self.off,
+            passed: self.passed.clone(),
         }
     }
 

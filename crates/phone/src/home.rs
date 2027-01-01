@@ -1,5 +1,13 @@
 use feresa_phone_protocol::{Group, HomeSession};
 
+/// Tells the newer of two copies of a session; `None` from a Feresa that does not say. Handing it
+/// over raises the number on the device it leaves, which then counts as it did before: the one it
+/// went to may not have said yet that it runs there.
+pub fn epoch(session: &HomeSession) -> Option<u64> {
+    let left = u64::from(session.moved_to.is_some());
+    session.epoch.map(|epoch| epoch.saturating_sub(left))
+}
+
 /// Groups in their order; in the first the one that has waited longest leads, in the others
 /// the newest.
 pub fn sort(sessions: &mut [HomeSession]) {
