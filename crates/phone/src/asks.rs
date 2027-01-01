@@ -198,7 +198,7 @@ fn fits(text: &str, pictures: &[NewPicture], videos: Option<&NewVideos>) -> Resu
     let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
     let why = if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
         "Those pictures are too big to send at once."
-    } else if videos.is_some_and(|videos| videos.files.len() > MOST_VIDEOS) {
+    } else if videos.is_some_and(|it| it.again.len() + it.files.len() > MOST_VIDEOS) {
         "Those are too many videos for one message."
     } else if text.len() > MOST_TEXT {
         "That message is too long to send."
@@ -250,20 +250,25 @@ fn keep_message(
         });
         bytes.push(picture.data);
     }
-    let (send_id, videos) = match videos {
+    let (send_id, again, videos) = match videos {
         // Last, as what fails after it would lose them.
-        Some(NewVideos { send_id, files }) => {
+        Some(NewVideos {
+            send_id,
+            again,
+            files,
+        }) => {
             let send_id = Uuid::parse_str(&send_id).map_err(failed)?.to_string();
             let names = files::take_videos(shared, &send_id, &thread_id, files)?;
-            (send_id, names)
+            (send_id, again, names)
         }
-        None => (Uuid::now_v7().to_string(), Vec::new()),
+        None => (Uuid::now_v7().to_string(), Vec::new(), Vec::new()),
     };
     let message = SavedMessage {
         send_id,
         thread_id,
         text,
         pictures: sent,
+        again,
         videos,
         at_ms: shared.lock().now_ms(),
         title,

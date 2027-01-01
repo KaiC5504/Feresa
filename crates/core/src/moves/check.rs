@@ -15,13 +15,14 @@ use futures_util::stream::{self, StreamExt};
 use super::ignored;
 use super::plan::Target;
 use super::wire::{Answer, Ask, Check, Found, ProjectMarks, Reply};
-use super::{conversations, work};
+use super::{conversations, videos, work};
 use crate::Core;
 use crate::claude_home::HomeStatus;
 use crate::claude_update::newer;
 use crate::git;
+use crate::phone::videos::VIDEOS_DIR;
 use crate::router::internal;
-use crate::store::{new_id, projects, sessions, threads};
+use crate::store::{items, new_id, projects, sessions, threads};
 use crate::worktrees::path_key;
 
 /// The first git with `--attr-source`.
@@ -340,13 +341,22 @@ async fn work_bytes(core: &Core, session: &Session, home: &HomeStatus) -> anyhow
     let listed = git::run_within(&folder, &args, LONG).await?;
     let mut ignored = ignored::pick(&folder).await?.files;
     let id = session.id.clone();
-    let chats = core
+    let (chats, messages) = core
         .store
-        .call(move |db| threads::list(db, &id))
-        .await?
+        .call(move |db| {
+            let chats = threads::list(db, &id)?;
+            let mut messages = Vec::new();
+            for chat in &chats {
+                messages.extend(items::with(db, &chat.id, VIDEOS_DIR)?);
+            }
+            Ok((chats, messages))
+        })
+        .await?;
+    let chats = chats
         .into_iter()
         .filter_map(|thread| thread.agent_session_id);
     let (chats, projects_dir): (Vec<_>, _) = (chats.collect(), home.projects_dir.clone());
+    let data_dir = core.config.data_dir.clone();
     let sum = tokio::task::spawn_blocking(move || {
         let listed = String::from_utf8_lossy(&listed);
         let listed: HashSet<_> = listed.split('\0').filter(|path| !path.is_empty()).collect();
@@ -356,11 +366,11 @@ async fn work_bytes(core: &Core, session: &Session, home: &HomeStatus) -> anyhow
             .iter()
             .filter_map(|id| conversations::find(&projects_dir, id))
             .map(|found| found.transcript);
-        files
+        let sizes = files
             .chain(found)
             .filter_map(|file| file.symlink_metadata().ok())
-            .map(|about| about.len())
-            .sum()
+            .map(|about| about.len());
+        sizes.sum::<u64>() + videos::bytes(&data_dir, &messages)
     });
     Ok(sum.await?)
 }

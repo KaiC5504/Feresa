@@ -9,8 +9,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use feresa_agents::Input;
 use feresa_core::claude_home::{ClaudeHome, HomeStatus};
-use feresa_phone::{DrawnChat, Line, Phone, PhoneError, Reader, TurnState, drawn_chat};
-use feresa_phone_protocol::{About, ChatPage, RewindCheck, RewindFile, Rewound, RowBody};
+use feresa_phone::{
+    DrawnChat, Line, NewFile, NewVideos, Phone, PhoneError, Reader, TurnState, drawn_chat,
+};
+use feresa_phone_protocol::{
+    About, ChatPage, RewindCheck, RewindFile, Rewound, RowBody, SentVideos,
+};
 use feresa_protocol::*;
 use feresa_testing::until;
 use futures_util::future::BoxFuture;
@@ -125,17 +129,28 @@ impl Desk {
 
     /// Sends a message from the phone; Claude is about to do its first edit for it.
     async fn say(&mut self, text: &str) -> String {
+        self.say_with(text, None).await.0
+    }
+
+    /// Answers the text as Claude got it, too.
+    async fn say_with(&mut self, text: &str, videos: Option<NewVideos>) -> (String, String) {
         let sent = self
             .phone
-            .send(self.id.clone(), text.into(), Vec::new(), None, 60_000);
+            .send(self.id.clone(), text.into(), Vec::new(), videos, 60_000);
         within("the message", sent).await.unwrap();
         let mut agent = match self.agent.take() {
             Some(agent) => agent,
             None => self.lab.agent().await,
         };
-        let (item, uuid) = loop {
-            if let Input::Send { item_id, uuid, .. } = agent.answer().await {
-                break (item_id.0, uuid);
+        let (item, uuid, given) = loop {
+            if let Input::Send {
+                item_id,
+                uuid,
+                text,
+                ..
+            } = agent.answer().await
+            {
+                break (item_id.0, uuid, text);
             }
         };
         self.note_down("user", &uuid);
@@ -145,7 +160,7 @@ impl Desk {
         agent.begins(&format!("t{}", self.turn)).await;
         agent.edits(&self.session.workdir).await;
         self.agent = Some(agent);
-        item
+        (item, given)
     }
 
     /// Claude ends its turn with a reply, which the phone shows.
@@ -263,6 +278,7 @@ async fn a_chat_and_its_files_go_back_from_the_phone_and_return() {
     let changed = RewindCheck {
         messages: 1,
         text: long,
+        videos: None,
         files: vec![
             file("a.txt", false, false),
             file("mine.txt", true, true),
@@ -314,6 +330,74 @@ async fn a_chat_and_its_files_go_back_from_the_phone_and_return() {
     let undo = desk.phone.rewind_undo(desk.id.clone());
     assert!(within("an undo too late", undo).await.is_err());
     desk.lets_go();
+    desk.lab.stop().await;
+}
+
+async fn delete(desk: &mut Desk, session_id: SessionId) {
+    let gone = SessionDeleteParams {
+        session_id,
+        delete_branch: true,
+        force: true,
+        agreed: None,
+    };
+    let gone = desk.lab.window.call::<SessionDelete>(gone);
+    gone.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rewound_video_goes_again_and_stays_for_as_long_as_a_chat_shows_it() {
+    let mut desk = Desk::new().await;
+    desk.say("Start").await;
+    desk.done().await;
+    let picked = desk._dir.path().join("picked");
+    std::fs::write(&picked, "video").unwrap();
+    let new = NewVideos {
+        send_id: "0193a7f0-aaaa-7bbb-8ccc-0123456789ab".into(),
+        again: Vec::new(),
+        files: vec![NewFile {
+            path: picked.to_str().unwrap().into(),
+            name: "a clip.mov".into(),
+            modified_ms: None,
+        }],
+    };
+    let (first, given) = desk.say_with("Look", Some(new)).await;
+    let path = given.strip_prefix("Look\n\n@\"").expect(&given);
+    let path = PathBuf::from(path.strip_suffix('"').unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), b"video");
+    desk.done().await;
+
+    let sent = desk.check(&first).await.unwrap().videos.unwrap();
+    let names = vec![format!("{}/{first}/a clip.mov", desk.id)];
+    let text = "Look".into();
+    assert_eq!(sent, SentVideos { text, names });
+    desk.rewind(&first, false, &[]).await.unwrap();
+    until("the page went back", || desk.about().rewound.is_some()).await;
+    let again = NewVideos {
+        send_id: "0193a7f0-bbbb-7bbb-8ccc-0123456789ab".into(),
+        again: sent.names.clone(),
+        files: Vec::new(),
+    };
+    let (second, same) = desk.say_with("Look", Some(again)).await;
+    assert_eq!(same, given);
+    assert!(desk.phone.transfers().is_empty(), "it was sent twice");
+    let reply = desk.done().await;
+    // Of the message that goes again the video can go back once more.
+    let sent_again = desk.check(&second).await.unwrap().videos;
+    assert_eq!(sent_again, Some(sent));
+
+    let fork = desk.phone.fork(desk.id.clone(), reply, true);
+    let fork = within("the fork", fork).await.unwrap();
+    let fork = within("its chat", desk.phone.open_chat(fork))
+        .await
+        .unwrap();
+    desk.lets_go();
+    let session = desk.session.id.clone();
+    delete(&mut desk, session).await;
+    assert_eq!(std::fs::read(&path).unwrap(), b"video", "the fork shows it");
+    delete(&mut desk, SessionId(fork.session_id)).await;
+    assert!(!path.exists());
+    let left = std::fs::read_dir(desk.lab.dir.path().join("videos")).unwrap();
+    assert_eq!(left.count(), 0);
     desk.lab.stop().await;
 }
 

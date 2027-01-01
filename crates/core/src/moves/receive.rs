@@ -23,10 +23,11 @@ use super::send::{PARTS, last_sent};
 use super::undo::{
     ASIDE, MadeProject, Record, blocking, forget_way_back, give_up, keep_undoing, refs_of, undo,
 };
+use super::videos::Renamed;
 use super::wire::{self, Answer, Part, Prepare, Prepared, staging};
 use super::work::{self, Landing, LandingPlace, WorkUndo};
 use super::{Arriving, FilesUndo, Hashes, Stopped, arrival, broke, conversations, delete_folder};
-use super::{ignored, records};
+use super::{ignored, records, videos};
 use crate::Core;
 use crate::git;
 use crate::outside::code::changes_agents_in;
@@ -114,7 +115,10 @@ pub(super) async fn prepare(core: &Arc<Core>, from: DeviceId, prepare: Prepare) 
 async fn make_ready(core: &Arc<Core>, from: DeviceId, prepare: Prepare) -> Result<(), NotReady> {
     let you = prepare.called.clone();
     let mut names: Vec<_> = prepare.parts.iter().map(|part| &*part.name).collect();
-    let mut expected = PARTS;
+    let mut expected = PARTS.to_vec();
+    if names.iter().any(|name| videos::PARTS.contains(name)) {
+        expected.extend(videos::PARTS);
+    }
     names.sort_unstable();
     expected.sort_unstable();
     if !is_id(&prepare.move_id.0)
@@ -159,7 +163,13 @@ async fn make_ready(core: &Arc<Core>, from: DeviceId, prepare: Prepare) -> Resul
     }
     let sizes = prepare.parts.iter().map(|part| part.bytes);
     let needed = sizes.fold(0, u64::saturating_add);
-    check::has_room(core, &you, target.repo(), needed, "the move needs").await?;
+    // They can be far bigger than the rest, and are there twice until the move is over.
+    let of_videos = prepare
+        .parts
+        .iter()
+        .filter(|it| it.name == videos::PARTS[1]);
+    let twice = of_videos.fold(needed, |sum, part| sum.saturating_add(part.bytes));
+    check::has_room(core, &you, target.repo(), twice, "the move needs").await?;
 
     let staging = staging(&core.config.data_dir, &prepare.move_id)
         .context("the move's id names no folder")?;
@@ -292,7 +302,7 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     let staging = staging(&core.config.data_dir, &coming.id)
         .context("the move's id names no folder")
         .map_err(failed("The session could not be put in place"))?;
-    let records = cleared(core, &staging, &prepare)
+    let (records, renamed) = cleared(core, &staging, &prepare)
         .await
         .map_err(failed("What was sent cannot be used"))??;
     let record = Record::read(&staging).await;
@@ -350,6 +360,21 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     .map_err(failed("The files git ignores could not be put in place"))?;
     go_on()?;
 
+    let (from, all, data_dir, away, kept) = (
+        staging.clone(),
+        records.clone(),
+        core.config.data_dir.clone(),
+        aside.clone(),
+        record.clone(),
+    );
+    blocking(move || {
+        let keep = |undo: &FilesUndo| kept.keep(|it| it.videos = Some(undo.clone()));
+        videos::install(&from, &all, &data_dir, &away, keep)
+    })
+    .await
+    .map_err(failed("The videos could not be put in place"))?;
+    go_on()?;
+
     let home = core.config.claude_home.status().await;
     let home = home.map_err(failed("Claude Code does not answer"))?;
     if !home.signed_in {
@@ -363,7 +388,15 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     );
     let sent = blocking(move || {
         let keep = |undo: &FilesUndo| kept.keep(|it| it.conversations = Some(undo.clone()));
-        conversations::install(&from, &home.projects_dir, &to, &all, &aside, keep)?;
+        let projects = &home.projects_dir;
+        let undo = conversations::install(&from, projects, &to, &all, &aside, keep)?;
+        if !renamed.is_empty() {
+            let done = conversations::rename(projects, &to, &all, &renamed);
+            // Also when it failed halfway: an undo leaves what is not as it was recorded.
+            let now = undo.as_they_are_now()?;
+            kept.keep(|it| it.conversations = Some(now))?;
+            done?;
+        }
         conversations::packed(&from)
     })
     .await
@@ -439,20 +472,27 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     Ok(())
 }
 
-/// The records that were sent, once none of their ids is another session's here.
+/// The records that were sent, once none of their ids is another session's here, and the videos
+/// they name by another path than they came with.
 async fn cleared(
     core: &Core,
     staging: &Path,
     prepare: &Prepare,
-) -> anyhow::Result<Result<Cleared, Stopped>> {
-    let from = staging.to_owned();
-    let records = blocking(move || records::unpack(&from)).await?;
+) -> anyhow::Result<Result<(Cleared, Vec<Renamed>), Stopped>> {
+    let (from, data_dir) = (staging.to_owned(), core.config.data_dir.clone());
+    let (records, renamed) = blocking(move || {
+        let mut records = records::unpack(&from)?;
+        let renamed = videos::rename(&from, &mut records, &data_dir)?;
+        Ok((records, renamed))
+    })
+    .await?;
     anyhow::ensure!(
         records.session.id == prepare.session_id,
         "the records are of another session"
     );
     let cleared = core.store.call(move |db| records::clash(db, records));
-    Ok(cleared.await?.map_err(Stopped))
+    let cleared = cleared.await?.map_err(Stopped);
+    Ok(cleared.map(|records| (records, renamed)))
 }
 
 async fn make_project(
@@ -618,7 +658,7 @@ pub(super) async fn arrive(core: &Arc<Core>, coming: Coming, above: u64) -> anyh
     let staging = staging(&core.config.data_dir, &coming.id).context("a move with a bad id")?;
     let record = Record::read(&staging).await?;
     let records = cleared(core, &staging, &prepare).await?;
-    let records = records.map_err(|Stopped(why)| anyhow::anyhow!(why))?;
+    let (records, _) = records.map_err(|Stopped(why)| anyhow::anyhow!(why))?;
 
     let chats: Vec<_> = records
         .threads
