@@ -6,6 +6,7 @@ import { NotConnected, RpcFailure } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { createFakeAfar, type FakeAfar } from "../dev/afar";
 import { fixtures } from "../dev/fixtures";
+import { withSkill } from "../dev/skill";
 import type { Devices } from "../protocol/Devices";
 import type { Session } from "../protocol/Session";
 import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
@@ -127,6 +128,24 @@ describe("the sessions of another device", () => {
       expect.objectContaining({ thread_id: "laptop-tidy-chat" }),
     );
     expect(view.container.querySelector(".composer-where")?.textContent).toContain("Laptop");
+  });
+
+  it("have their skills approved there, not with what is set up here", async () => {
+    const chat = "laptop-tidy-chat";
+    const { snapshots, skills } = withSkill(fixtures, "pin");
+    const snapshot = await createFakeAfar().request("thread.open", { thread_id: chat });
+    const items = [snapshots["toast-claude"]!.items.at(-1)!];
+    const laptop = createFakeAfar({
+      skills: skills!.map((skill) => ({ ...skill, thread_id: chat })),
+      snapshots: { [chat]: { ...snapshot, items, total_items: items.length } },
+    });
+    const { conn } = await withLaptop(laptop, true, { skillLock: "unset" });
+    fireEvent.click(row("Tidy the settings page")!);
+    const skill = within(await screen.findByRole("group", { name: "Skill: pdf-tables" }));
+    await vi.waitFor(() => skill.getByText("Only the window on that device can do this."));
+    skill.getByRole("button", { name: "Reject" });
+    expect(skill.queryByRole("button", { name: /approv/i })).toBeNull();
+    expect(called(conn, "skill.lock")).toEqual([]);
   });
 
   it("leave the rings of the right panel to the device the window is on", async () => {

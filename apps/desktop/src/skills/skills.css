@@ -334,17 +334,11 @@ button.skill-at:hover {
   margin-left: auto;
 }
 
-.skill-name {
-  width: 190px;
+.skill-pin {
+  width: 120px;
   height: var(--chip-h);
   padding: 0 12px;
   font: var(--fs-code) var(--font-code);
-}
-
-.skill-prompt {
-  padding: 0 16px 12px;
-  color: var(--text-3);
-  font-size: 12.5px;
 }
 
 @media (max-width: 720px) {

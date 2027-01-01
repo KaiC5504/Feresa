@@ -71,6 +71,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(windows)'.dependencies]
+feresa-service.workspace = true
+
 [dev-dependencies]
 feresa-helper.workspace = true
 feresa-phone = { path = "../phone" }

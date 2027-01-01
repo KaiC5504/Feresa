@@ -41,7 +41,9 @@ fn may_from_afar(name: &str) -> bool {
         "device.",
         "devices.",
     ];
-    name != "skill.approve" && !OWN.iter().any(|own| name.starts_with(own))
+    // Approving a skill is for the owner at the device that gets it.
+    const AT_IT: [&str; 3] = ["skill.approve", "skill.lock", "skill.set_lock"];
+    !AT_IT.contains(&name) && !OWN.iter().any(|own| name.starts_with(own))
 }
 
 /// Passes frames between a window here and the core of `to` until one of them ends it.

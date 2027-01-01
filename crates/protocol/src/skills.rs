@@ -1,6 +1,8 @@
 //! Skills Claude proposes in a chat. Feresa keeps a copy of the files, scans it and has a separate
 //! Claude that can only read review it; only the owner approves.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -164,13 +166,68 @@ pub struct SkillFileShown {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct SkillApproveParams {
     pub skill_id: String,
-    /// As the owner typed it.
-    pub typed_name: String,
+    /// The name and the files as the card shows them. What the core has on disk is anybody's to
+    /// change, and nothing else than what the owner saw may be approved.
+    pub name: String,
+    pub fingerprint: String,
+    /// Needed where the owner approves with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<SkillPin>,
     pub place: SkillPlace,
     /// The owner's own skill: later changes to its files need no new approval.
     pub own: bool,
+}
+
+/// As the owner typed it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(transparent)]
+#[ts(type = "string")]
+pub struct SkillPin(pub String);
+
+/// Kept out of every log.
+impl fmt::Debug for SkillPin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SkillPin")
+    }
+}
+
+/// What shows that it is the owner who approves a skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillProof {
+    Pin,
+    /// Nothing but the press itself, which any program running as the owner can do too.
+    Button,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct SkillLockState {
+    /// Whether this device has a skill lock that takes approvals from Feresa.
+    pub here: bool,
+    /// Missing until the owner has set approving up, and no skill can be approved before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<SkillProof>,
+    /// After too many wrong PINs, none is taken before this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_until_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct SkillLockSetParams {
+    pub proof: SkillProof,
+    /// The new one, with `SkillProof::Pin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<SkillPin>,
+    /// The one until now, where there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_pin: Option<SkillPin>,
+    /// Sets it up again behind the Windows admin prompt, for an owner who forgot the PIN.
+    pub reset: bool,
 }
 
 #[cfg(test)]

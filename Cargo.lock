@@ -1062,6 +1062,7 @@ dependencies = [
  "feresa-phone-protocol",
  "feresa-protocol",
  "feresa-screen",
+ "feresa-service",
  "feresa-testing",
  "futures-util",
  "getrandom 0.4.4",
@@ -1188,10 +1189,20 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "feresa-protocol",
+ "feresa-service",
  "image",
  "ring",
  "serde",
  "serde_json",
+ "tokio",
+ "windows",
+]
+
+[[package]]
+name = "feresa-service"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
  "tokio",
  "windows",
 ]

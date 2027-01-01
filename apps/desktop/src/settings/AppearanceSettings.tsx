@@ -1,9 +1,10 @@
-import { createUniqueId, For, type JSX, onMount, Show } from "solid-js";
+import { createUniqueId, For, type JSX, Show } from "solid-js";
 import { Markdown } from "../chat/Markdown";
 import { type Appearance, FONTS, type Part, SIZES, stackOf, ZOOMS } from "../state/appearance";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import "./AppearancePage.css";
+import type { CategoryProps } from "./Settings";
+import "./AppearanceSettings.css";
 
 const NAMES: Record<Part, string> = { chat: "Chat", code: "Code", terminal: "Terminal" };
 const LETTERS: Record<Part, string> = { chat: "Aa Gg 12", code: "{a1} =>", terminal: "{a1} =>" };
@@ -23,43 +24,15 @@ export function inOrder(rows: Row[]) {
 I ran the 24 tests for it, and all of them passed.`;
 
 /** The fonts, text sizes and zoom, each put to use at once, with a chat, code and a terminal to see them in. */
-export function AppearancePage(props: { appearance: Appearance; onLeave(): void }) {
+export function AppearanceSettings(props: CategoryProps) {
   const { look } = props.appearance;
-  let page!: HTMLElement;
-  onMount(() => page.focus({ preventScroll: true }));
-
   return (
-    <section
-      ref={page}
-      class="look-page"
-      aria-label="Appearance"
-      tabindex="-1"
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
-        event.preventDefault();
-        props.onLeave();
-      }}
-    >
-      <div class="look-head ui-row">
-        <h1 class="look-title">Appearance</h1>
-        <Show when={!props.appearance.isUsual()}>
-          <Button
-            kind="ghost"
-            size="sm"
-            onClick={() => {
-              props.appearance.reset();
-              page.focus({ preventScroll: true });
-            }}
-          >
-            Back to defaults
-          </Button>
-        </Show>
-      </div>
+    <div class="look">
       <div class="look-body">
         <div class="look-set">
           <section class="look-part">
             <div class="look-part-head ui-row">
-              <h2>Zoom of the whole window</h2>
+              <h4>Zoom of the whole window</h4>
               <Stepper
                 name="Zoom"
                 hints={["Zoom out (Ctrl+-)", "Zoom in (Ctrl++)"]}
@@ -84,7 +57,17 @@ export function AppearancePage(props: { appearance: Appearance; onLeave(): void 
           </pre>
         </div>
       </div>
-    </section>
+    </div>
+  );
+}
+
+export function BackToDefaults(props: CategoryProps) {
+  return (
+    <Show when={!props.appearance.isUsual()}>
+      <Button kind="ghost" size="sm" onClick={() => props.appearance.reset()}>
+        Back to defaults
+      </Button>
+    </Show>
   );
 }
 
@@ -95,7 +78,7 @@ function PartSettings(props: { part: Part; appearance: Appearance }) {
   return (
     <section class="look-part">
       <div class="look-part-head ui-row">
-        <h2 id={title}>{NAMES[props.part]}</h2>
+        <h4 id={title}>{NAMES[props.part]}</h4>
         <Stepper
           name={`${NAMES[props.part]} text size`}
           hints={["Smaller", "Larger"]}

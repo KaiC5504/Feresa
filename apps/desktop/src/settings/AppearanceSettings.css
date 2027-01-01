@@ -1,40 +1,22 @@
-.look-page {
-  display: flex;
+.look {
   flex: 1;
-  flex-direction: column;
-  gap: 16px;
   min-height: 0;
-  padding: 6px 28px 28px;
+  padding: 0 var(--pad);
   container-type: inline-size;
-}
-
-.look-page:focus {
-  outline: none;
-}
-
-.look-head {
-  flex: none;
-  justify-content: space-between;
-  height: 40px;
-}
-
-.look-title {
-  font: 600 var(--fs-title) / 1.15 var(--font-title);
-  letter-spacing: -0.02em;
 }
 
 .look-body {
   display: grid;
-  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 24px;
-  min-height: 0;
+  height: 100%;
 }
 
 /* Always in Feresa's own font: a pick must not move what it was made with. */
 .look-set {
   min-height: 0;
-  padding-right: 8px;
+  padding: 0 8px var(--pad) 0;
   overflow-y: auto;
   font-family: "Geist", system-ui, sans-serif;
 }
@@ -49,7 +31,7 @@
   min-height: 32px;
 }
 
-.look-part-head h2 {
+.look-part-head h4 {
   font-weight: 600;
 }
 
@@ -88,7 +70,7 @@
 
 .look-fonts {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
   gap: 8px;
   margin-top: 10px;
 }
@@ -134,6 +116,7 @@
 .look-preview {
   --fs: var(--fs-chat);
   min-width: 0;
+  margin-bottom: var(--pad);
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -167,14 +150,15 @@
   color: var(--add);
 }
 
-/* Large zoom or a small window: one under the other, and the page scrolls. */
-@container (max-width: 760px) {
+/* Large zoom or a small window: one under the other, and all of it scrolls. */
+@container (max-width: 560px) {
   .look-body {
     display: block;
     overflow-y: auto;
   }
 
   .look-set {
+    padding-bottom: 0;
     overflow: visible;
   }
 

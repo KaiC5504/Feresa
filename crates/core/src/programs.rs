@@ -5,7 +5,7 @@
 //! seen, and whoever shows the list says so.
 
 mod apps;
-mod behind;
+pub(crate) mod behind;
 mod follow;
 mod mac;
 mod port;

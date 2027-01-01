@@ -1,5 +1,7 @@
 use std::io::{self, Read};
 
+use feresa_service::Service;
+
 mod agent;
 mod desk;
 mod display;
@@ -15,9 +17,14 @@ pub use agent::run as agent;
 pub use install::{install, is_set_up, remove, set_up};
 pub use service::{connect, run as service};
 
-/// The service, its pipe and where its settings are.
-const SERVICE: &str = "FeresaScreen";
-const PIPE: &str = r"\\.\pipe\feresa-screen";
+static SERVICE: Service = Service {
+    name: "FeresaScreen",
+    title: "Feresa screen",
+    about: "Shows this device's screen on your other devices that are paired in Feresa.",
+    argument: "screen-service",
+    pipe: r"\\.\pipe\feresa-screen",
+};
+/// Where its settings are.
 const SETTINGS: &str = r"SOFTWARE\Feresa\Screen";
 
 fn wide(text: &str) -> Vec<u16> {

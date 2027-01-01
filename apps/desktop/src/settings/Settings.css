@@ -1,0 +1,89 @@
+.settings {
+  --pad: 26px;
+  display: flex;
+  width: min(1120px, 100%);
+  height: min(640px, calc(100vh - 32px));
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-card);
+  background: var(--page);
+  box-shadow: var(--sh-focal);
+}
+
+.settings-rail {
+  flex: none;
+  width: 200px;
+  padding: 18px 10px;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  background: var(--frame);
+}
+
+.settings-rail h2 {
+  padding: 0 10px 14px;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.settings-category {
+  gap: 10px;
+  width: 100%;
+  height: var(--row-h);
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  color: var(--text-2);
+  text-align: left;
+}
+
+.settings-category + .settings-category {
+  margin-top: 2px;
+}
+
+.settings-category > .icon {
+  flex: none;
+}
+
+.settings-category:hover:enabled {
+  background: var(--tone);
+}
+
+.settings-category[aria-current] {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.settings-category:focus-visible {
+  outline-offset: -2px;
+}
+
+.settings-main {
+  min-height: 0;
+}
+
+.settings-head {
+  flex: none;
+  gap: 8px;
+  height: 60px;
+  padding: 0 14px 0 var(--pad);
+}
+
+.settings-head h3 {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+/* A small window or a large zoom leaves the rail its icons. */
+@media (max-width: 760px) {
+  .settings {
+    --pad: 18px;
+  }
+
+  .settings-rail {
+    width: 57px;
+  }
+
+  .settings-rail h2,
+  .settings-category > span {
+    display: none;
+  }
+}

@@ -3,9 +3,12 @@
 //! reviewed, shown and in the end installed. Nothing in a skill is ever run.
 
 mod files;
+mod keeper;
 mod lock;
 mod reviewer;
 mod scan;
+#[cfg(windows)]
+pub mod service;
 
 use std::collections::HashMap;
 use std::fs;
@@ -16,13 +19,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::Context;
 use feresa_protocol::{
     ErrorCode, FileChange, OnSkillChanged, RpcError, Session, SkillApproveParams, SkillFile,
-    SkillFileShown, SkillFinding, SkillPlace, SkillProposal, SkillProposeParams, SkillReview,
-    SkillState, ThreadId,
+    SkillFileShown, SkillFinding, SkillLockSetParams, SkillLockState, SkillPlace, SkillProposal,
+    SkillProposeParams, SkillReview, SkillState, ThreadId,
 };
 use tokio::sync::oneshot::{Receiver, Sender, channel};
 
 use self::files::SkillFileData;
-pub use self::lock::{NoSkillLock, Pin, SkillLock, SystemSkillLock};
+pub use self::keeper::{Denied, Skill};
+pub use self::lock::{NoSkillLock, SkillLock, SystemSkillLock};
 pub use self::reviewer::{ClaudeSkillReviewer, NoSkillReviewer, SkillAsk, SkillReviewer};
 use crate::router::{bad_request, blocking, conflict, internal, not_found, unavailable};
 use crate::session_work::Working;
@@ -45,6 +49,7 @@ const MAX_SHOWN_LINES: usize = 4000;
 const SYNCED: &str = "synced";
 const NOT_APPROVED: &str =
     "The skill installed now is not one you approved as it is, so every file is shown here";
+const BUSY: &str = "A skill is being approved. Try again in a moment.";
 const NO_LOCK: &str = "This PC has no skill lock that takes approvals from Feresa.";
 const FILES_CHANGED: &str =
     "The skill's files are no longer the ones on this card. Ask Claude to propose it again.";
@@ -60,7 +65,7 @@ pub(crate) struct Skills {
 struct State {
     /// The reviews under way, by proposal. One ends once its sender is dropped.
     reviews: HashMap<String, Sender<()>>,
-    /// The proposal the Windows prompt is out for.
+    /// The proposal the lock is asked to approve.
     approving: Option<String>,
     closed: bool,
 }
@@ -291,7 +296,7 @@ pub(crate) async fn reject(core: &Core, id: &str) -> Result<SkillProposal, RpcEr
     let _changing = core.skills.changing.lock().await;
     let proposal = open(core, id).await?;
     if core.skills.state().approving.as_deref() == Some(id) {
-        return Err(conflict("Answer the Windows prompt first."));
+        return Err(conflict(BUSY));
     }
     let (waiting, fingerprint) = (
         quarantine(core, &proposal.name),
@@ -314,11 +319,8 @@ pub(crate) async fn approve(
     let id = params.skill_id;
     let changing = core.skills.changing.lock().await;
     let mut proposal = open(core, &id).await?;
-    if params.typed_name != proposal.name {
-        return Err(bad_request(format!(
-            "Type {} to approve it.",
-            proposal.name
-        )));
+    if (&params.name, &params.fingerprint) != (&proposal.name, &proposal.fingerprint) {
+        return Err(conflict(FILES_CHANGED));
     }
     if matches!(proposal.review, SkillReview::Running { .. }) {
         return Err(conflict("The review is still running."));
@@ -336,31 +338,22 @@ pub(crate) async fn approve(
     {
         let mut state = core.skills.state();
         if state.approving.is_some() {
-            return Err(conflict("Answer the Windows prompt first."));
+            return Err(conflict(BUSY));
         }
         state.approving = Some(id.clone());
     }
     let _approving = Approving(&core.skills);
-    // The prompt can stay open for long, and other cards go on meanwhile.
+    // The lock reads every file, and other cards go on meanwhile.
     drop(changing);
 
-    let pin = Pin {
+    let skill = Skill {
         name: proposal.name.clone(),
         folder: folder(core, &id).join(FILES),
         fingerprint: proposal.fingerprint.clone(),
         own: params.own,
     };
-    core.config
-        .skill_lock
-        .pin(pin)
-        .await
-        .map_err(|err| match err.kind() {
-            io::ErrorKind::PermissionDenied => {
-                conflict("Not approved: the Windows prompt was declined.")
-            }
-            io::ErrorKind::InvalidData => conflict(FILES_CHANGED),
-            _ => unavailable(format!("Not approved: {err}.")),
-        })?;
+    let approved = core.config.skill_lock.approve(skill, params.pin).await;
+    approved.map_err(|why| denied("Not approved", why))?;
 
     let _changing = core.skills.changing.lock().await;
     // Read once more, and installed from what was read: these are the files the lock approved.
@@ -379,6 +372,49 @@ pub(crate) async fn approve(
     .map_err(|err| unavailable(format!("Approved, but it could not be installed: {err}.")))?;
     proposal.place = Some(params.place);
     close(core, proposal, SkillState::Approved).await
+}
+
+pub(crate) async fn lock_state(core: &Core) -> Result<SkillLockState, RpcError> {
+    let state = core.config.skill_lock.state().await;
+    state.map_err(|why| denied("The skill lock cannot be read", why))
+}
+
+pub(crate) async fn set_lock(
+    core: &Core,
+    params: SkillLockSetParams,
+) -> Result<SkillLockState, RpcError> {
+    let skill_lock = &core.config.skill_lock;
+    if !skill_lock.is_here() {
+        return Err(conflict(NO_LOCK));
+    }
+    let set = skill_lock.set(params).await;
+    set.map_err(|why| denied("Not saved", why))?;
+    lock_state(core).await
+}
+
+/// Why the lock did not do it, in words for the owner; `what` is what did not happen.
+fn denied(what: &str, why: Denied) -> RpcError {
+    match why {
+        Denied::NotSetUp => conflict("Set up how you approve skills first, in Settings."),
+        Denied::PinMissing => bad_request("Type your PIN."),
+        Denied::PinUnfit => bad_request("A PIN has 6 to 64 characters."),
+        Denied::PinWrong { tries_left: 1 } => {
+            conflict("That is not your PIN. You have 1 more try.")
+        }
+        Denied::PinWrong { tries_left } => conflict(format!(
+            "That is not your PIN. You have {tries_left} more tries."
+        )),
+        Denied::Locked { for_ms } => {
+            let minutes = for_ms.div_euclid(60_000) + i64::from(for_ms.rem_euclid(60_000) > 0);
+            let s = if minutes == 1 { "" } else { "s" };
+            conflict(format!(
+                "Too many wrong PINs. Try again in {minutes} minute{s}."
+            ))
+        }
+        Denied::Declined => conflict(format!("{what}: the Windows prompt was declined.")),
+        Denied::FilesChanged => conflict(FILES_CHANGED),
+        Denied::Failed { message } => unavailable(format!("{what}: {message}.")),
+    }
 }
 
 /// At start: a review that was cut off gave no verdict, and a proposal goes with its chat.

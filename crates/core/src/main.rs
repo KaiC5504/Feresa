@@ -28,7 +28,8 @@ use feresa_protocol::{AgentKind, PROTOCOL_VERSION, ThreadId};
 const USAGE: &str = "usage: feresa-core [--dev] [--data-dir <path>] [--next] [--backup] [--version]
        feresa-core mcp --data-dir <path> --thread <id> [--no-project]
        feresa-core on <device> [--data-dir <path>] -- <command>
-       feresa-core screen-remove";
+       feresa-core screen-remove
+       feresa-core skills-remove";
 
 type Mode = fn() -> ExitCode;
 
@@ -102,7 +103,28 @@ fn run_as_asked() -> Result<ExitCode, String> {
             return Ok(run());
         }
     }
-    // Puts that service in for the devices with these ids, as an administrator.
+    #[cfg(windows)]
+    {
+        use feresa_core::skills::service;
+        // The service that approves skills.
+        let skills: [(&str, Mode); 2] = [
+            ("skills-service", service::service),
+            ("skills-remove", service::remove),
+        ];
+        for (name, run) in skills {
+            if given.next_if(|arg| arg == name).is_some() {
+                return Ok(run());
+            }
+        }
+        // Puts that one in for whoever has the key with this hash, as an administrator.
+        if given.next_if(|arg| arg == "skills-install").is_some() {
+            let hash = given.next().and_then(|hash| hash.into_string().ok());
+            return Ok(service::install(
+                &hash.ok_or("skills-install needs a hash")?,
+            ));
+        }
+    }
+    // Puts the screen's service in for the devices with these ids, as an administrator.
     if given.next_if(|arg| arg == "screen-install").is_some() {
         let ids = given.map(|id| id.into_string().map_err(|_| "an id is not text"));
         return Ok(feresa_screen::install(&ids.collect::<Result<Vec<_>, _>>()?));

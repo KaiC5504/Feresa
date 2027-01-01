@@ -1,6 +1,5 @@
 import { batch, createEffect, createMemo, createSignal, type JSX, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
 import "./App.css";
-import { AppearancePage } from "./appearance/AppearancePage";
 import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
 import { createLooks } from "./browser/looks";
@@ -78,6 +77,8 @@ import type { RateLimit } from "./protocol/RateLimit";
 import type { Session } from "./protocol/Session";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
+import { SettingsContext } from "./settings/context";
+import { type CategoryId, SettingsDialog } from "./settings/Settings";
 import { FilesToggle } from "./shell/FilesToggle";
 import { Frame } from "./shell/Frame";
 import { type AppShell, detectHost, type PickerShell, type UpdateReady, type UpdateShell } from "./shell/host";
@@ -136,8 +137,8 @@ function threadTabStatus(thread: Thread): TabStatus | undefined {
 
 const TAB_ICONS: Partial<Record<TabRef["kind"], IconName>> = { simulator: "phone", screen: "laptop", app: "gamepad", file: "file", agent: "agents", host: "server" };
 
-/** A page over the chats: the start page of a project, the devices, or the fonts and sizes. */
-type Page = { startIn: string } | "devices" | "appearance";
+/** A page over the chats: the start page of a project, or the devices. */
+type Page = { startIn: string } | "devices";
 
 const PANEL_KEY = "feresa.panel";
 const FILES_KEY = "feresa.panel.files";
@@ -585,12 +586,8 @@ export function App(props: {
       setPage("devices");
     });
   const toggleDevices = () => (page() === "devices" ? leavePage() : showDevices());
-  const toggleAppearance = () =>
-    batch(() => {
-      if (page() === "appearance") return leavePage();
-      state.showPhone(false);
-      setPage("appearance");
-    });
+  const openSettings = (first: CategoryId) =>
+    ask((onClose) => <SettingsDialog first={first} appearance={appearance} onClose={onClose} />);
   const addProject = async (path: string) => {
     await state.addProject(path);
     leavePage();
@@ -1377,7 +1374,7 @@ export function App(props: {
             projects={state.listedProjects()}
             sessions={state.sessions()}
             selected={
-              page() !== "devices" && page() !== "appearance" && (!pageShown() || startProject() !== undefined)
+              page() !== "devices" && (!pageShown() || startProject() !== undefined)
                 ? state.selectedSession()?.id
                 : undefined
             }
@@ -1386,7 +1383,7 @@ export function App(props: {
             github={{ selected: state.github() !== undefined && page() === undefined, onOpen: showGithub }}
             chats={{ selected: startProject()?.chats === true, onOpen: () => void newLooseChat() }}
             devices={{ selected: page() === "devices" || state.phone(), onOpen: toggleDevices }}
-            appearance={{ selected: page() === "appearance", onOpen: toggleAppearance }}
+            onSettings={() => openSettings("appearance")}
             deviceKind={devices.kindOf}
             deviceOf={hub.deviceOf}
             afar={{
@@ -1420,6 +1417,7 @@ export function App(props: {
         <LocalPagesContext.Provider value={findLocalPages}>
         <DraftsContext.Provider value={draftsEnv}>
         <NewProjectsContext.Provider value={newProjects}>
+        <SettingsContext.Provider value={openSettings}>
         <MovesContext.Provider value={movesEnv}>
         <DeviceTasksContext.Provider value={deviceTasks}>
         <PresenceContext.Provider value={state.isReading}>
@@ -1524,12 +1522,9 @@ export function App(props: {
               </Show>
               <div class="app-float" />
               <Switch>
-                {/* Before the lists: these need none of them. */}
+                {/* Before the lists: it needs none of them. */}
                 <Match when={state.phone()}>
                   <PhonePage store={phoneStore} onBack={showDevices} />
-                </Match>
-                <Match when={page() === "appearance"}>
-                  <AppearancePage appearance={appearance} onLeave={leavePage} />
                 </Match>
                 <Match when={state.lists().state === "loading"}>
                   <LoadingState />
@@ -1853,6 +1848,7 @@ export function App(props: {
         </PresenceContext.Provider>
         </DeviceTasksContext.Provider>
         </MovesContext.Provider>
+        </SettingsContext.Provider>
         </NewProjectsContext.Provider>
         </DraftsContext.Provider>
         </LocalPagesContext.Provider>

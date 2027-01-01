@@ -62,6 +62,8 @@ import type { RewindFiles } from "../protocol/RewindFiles";
 import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import type { SkillFileShown } from "../protocol/SkillFileShown";
+import type { SkillLockState } from "../protocol/SkillLockState";
+import type { SkillProof } from "../protocol/SkillProof";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SlashCommand } from "../protocol/SlashCommand";
 import type { StartSettings } from "../protocol/StartSettings";
@@ -116,6 +118,9 @@ export type FakeGithub = {
   };
 };
 
+/** The PIN that approves a skill while none was set here. */
+export const FAKE_PIN = "246810";
+const PIN_TRIES = 3;
 const PAGE = 30;
 const CODE_MS = 5 * 60_000;
 
@@ -221,6 +226,8 @@ export function createFakeConnection(seed: {
   localIssues?: Record<string, GithubIssue[]>;
   drafts?: IssueDraft[];
   skills?: SkillProposal[];
+  /** How skills are approved, `FAKE_PIN` with a PIN; not set up yet unless given. */
+  skillLock?: SkillProof | "unset" | "absent";
   /** The projects Claude proposed in the chats without one. */
   proposals?: ProjectProposal[];
   /** The pull requests that wait for their checks. */
@@ -281,6 +288,10 @@ export function createFakeConnection(seed: {
   };
   let drafts = [...(seed.drafts ?? [])];
   let skills = [...(seed.skills ?? [])];
+  let skillLock: SkillLockState = { here: seed.skillLock !== "absent" };
+  if (seed.skillLock === "pin" || seed.skillLock === "button") skillLock.proof = seed.skillLock;
+  let skillPin = FAKE_PIN;
+  let pinTries = PIN_TRIES;
   let proposals = [...(seed.proposals ?? [])];
   let works = [...(seed.workThroughs ?? [])];
   let landings = [...(seed.landings ?? [])];
@@ -608,6 +619,18 @@ export function createFakeConnection(seed: {
     const found = skills.find((s) => s.id === id);
     if (found === undefined) throw new RpcFailure("not_found", "This skill's card is no longer kept here.");
     return found;
+  };
+
+  const checkPin = (pin: string | undefined) => {
+    const now = Date.now();
+    if ((skillLock.locked_until_ms ?? 0) > now) throw new RpcFailure("conflict", "Too many wrong PINs. Try again in 5 minutes.");
+    delete skillLock.locked_until_ms;
+    if (pin === skillPin) return void (pinTries = PIN_TRIES);
+    pinTries--;
+    if (pinTries > 0) throw new RpcFailure("conflict", `That is not your PIN. You have ${pinTries} more ${pinTries === 1 ? "try" : "tries"}.`);
+    pinTries = PIN_TRIES;
+    skillLock.locked_until_ms = now + 5 * 60_000;
+    throw new RpcFailure("conflict", "Too many wrong PINs. Try again in 5 minutes.");
   };
 
   const saveSkill = (id: string, change: Partial<SkillProposal>) => {
@@ -1656,8 +1679,20 @@ export function createFakeConnection(seed: {
       return file;
     },
     "skill.review": ({ skill_id }) => saveSkill(skill_id, { review: { type: "running", started_ms: Date.now() } }),
-    "skill.approve": ({ skill_id, typed_name, place }) => {
-      if (typed_name !== skillNamed(skill_id).name) throw new RpcFailure("bad_request", "Type its name to approve it.");
+    "skill.lock": () => skillLock,
+    "skill.set_lock": ({ proof, pin, current_pin, reset }) => {
+      if (!skillLock.here) throw new RpcFailure("unavailable", "This PC has no skill lock.");
+      const size = [...(pin ?? "")].length;
+      if (proof === "pin" && (size < 6 || size > 64)) throw new RpcFailure("bad_request", "A PIN has 6 to 64 characters.");
+      if (skillLock.proof === "pin" && !reset) checkPin(current_pin);
+      skillLock = { here: true, proof };
+      skillPin = pin ?? "";
+      pinTries = PIN_TRIES;
+      return skillLock;
+    },
+    "skill.approve": ({ skill_id, pin, place }) => {
+      if (skillLock.proof === undefined) throw new RpcFailure("conflict", "Set up how you approve a skill first.");
+      if (skillLock.proof === "pin") checkPin(pin);
       return saveSkill(skill_id, { state: "approved", place });
     },
     "skill.reject": ({ skill_id }) => saveSkill(skill_id, { state: "rejected" }),

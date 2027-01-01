@@ -805,6 +805,8 @@ fn method_names_are_unique_and_match_the_table() {
         "skill.review",
         "skill.approve",
         "skill.reject",
+        "skill.lock",
+        "skill.set_lock",
         "device.list",
         "device.pair_start",
         "device.pair_stop",

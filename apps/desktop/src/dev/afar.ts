@@ -1,5 +1,7 @@
+import { RpcFailure } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
 import type { Dialed } from "../devices/hub";
+import type { Methods } from "../protocol/methods";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { Thread } from "../protocol/Thread";
@@ -72,6 +74,9 @@ export const besideAfar: Pick<Seed, "ownWork" | "projectChecks"> = {
   projectChecks: { lockbox: { missing_project: { bytes: 120_000_000, folder: "C:\\Work\\Lockbox" } } },
 };
 
+/** What a core does only for its own window. */
+const ITS_OWN: (keyof Methods)[] = ["skill.approve", "skill.lock", "skill.set_lock"];
+
 /** Another device's core. */
 export function createFakeAfar(seed: Partial<Seed> = {}): FakeAfar {
   const sessions = seed.sessions ?? [
@@ -82,5 +87,14 @@ export function createFakeAfar(seed: Partial<Seed> = {}): FakeAfar {
   const threads = seed.threads ?? sessions.map(chatOf);
   const snapshots = seed.snapshots ?? Object.fromEntries(threads.map((thread) => [thread.id, snapshotOf(thread)]));
   const fake = createFakeConnection({ firstId: 1000, projects: [feresa, notes], trips: [jq], ...seed, sessions, threads, snapshots });
-  return Object.assign(fake, { lastError: () => undefined, refused: () => false, close: () => {} });
+  const { request } = fake;
+  return Object.assign(fake, {
+    request: (async (method, params) => {
+      if (ITS_OWN.includes(method)) throw new RpcFailure("bad_request", "Only the window on that device can do this.");
+      return request(method, params);
+    }) as typeof request,
+    lastError: () => undefined,
+    refused: () => false,
+    close: () => {},
+  });
 }
