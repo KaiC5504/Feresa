@@ -21,4 +21,8 @@ after?: AfterMergeStep,
 /**
  * Why GitHub cannot be asked about it, such as `gh` being signed out.
  */
-trouble?: string, };
+trouble?: string, 
+/**
+ * With `Away`: what the install said last, which is what the owner can do.
+ */
+needs?: string, };

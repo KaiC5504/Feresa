@@ -34,6 +34,10 @@ pub enum AfterMergeStep {
     /// It may wait for other pull requests to be merged first.
     Due,
     Runs,
+    /// The project's iPhone app is built and installed.
+    Installs,
+    /// The app could not be installed yet, such as on a locked iPhone. Feresa tries it again.
+    Away,
 }
 
 /// A pull request that waits for its checks, or the command that runs after its merge.
@@ -55,6 +59,10 @@ pub struct Landing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub trouble: Option<String>,
+    /// With `Away`: what the install said last, which is what the owner can do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub needs: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -98,7 +106,17 @@ pub enum AfterMergeState {
     Replaced,
 }
 
-/// A command a chat suggests to run in the project's folder after a merge.
+/// How a project's iPhone app gets on the owner's iPhone after a merge.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AppInstall {
+    /// For Git Bash, in a fresh checkout of what was merged.
+    pub command: String,
+    /// The files and folders the app is built from, named from the project's folder with `/`
+    /// between the parts. It is installed only when one of them changed; none means always.
+    pub paths: Vec<String>,
+}
+
+/// A command a chat suggests to run after a merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AfterMerge {
     pub id: String,
@@ -115,6 +133,14 @@ pub struct AfterMerge {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub before: Option<String>,
+    /// Only for the command that installs the project's iPhone app: as in `AppInstall`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_paths: Option<Vec<String>>,
+    /// The paths that go with `before`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_paths_before: Option<Vec<String>>,
     pub state: AfterMergeState,
 }
 
@@ -124,6 +150,10 @@ pub struct AfterMergeProposeParams {
     pub thread_id: ThreadId,
     pub command: String,
     pub why: String,
+    /// Makes it the command that installs the project's iPhone app: as in `AppInstall`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -4,4 +4,8 @@ import type { ThreadId } from "./ThreadId";
 /**
  * From Feresa's MCP server, on Claude's `propose_after_merge`.
  */
-export type AfterMergeProposeParams = { thread_id: ThreadId, command: string, why: string, };
+export type AfterMergeProposeParams = { thread_id: ThreadId, command: string, why: string, 
+/**
+ * Makes it the command that installs the project's iPhone app: as in `AppInstall`.
+ */
+app_paths?: Array<string>, };
