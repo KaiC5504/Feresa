@@ -391,9 +391,11 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
         let projects = &home.projects_dir;
         let undo = conversations::install(&from, projects, &to, &all, &aside, keep)?;
         if !renamed.is_empty() {
-            conversations::rename(projects, &to, &all, &renamed)?;
+            let done = conversations::rename(projects, &to, &all, &renamed);
+            // Also when it failed halfway: an undo leaves what is not as it was recorded.
             let now = undo.as_they_are_now()?;
             kept.keep(|it| it.conversations = Some(now))?;
+            done?;
         }
         conversations::packed(&from)
     })

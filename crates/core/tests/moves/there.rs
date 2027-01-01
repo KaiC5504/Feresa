@@ -432,6 +432,20 @@ async fn videos_go_along_and_are_named_by_where_they_are() {
     for path in &at_pc {
         assert!(heard(&lab, &lab.pc).await.contains(&in_json(path)));
     }
+    // As the summary of a compacted conversation has it, and as Claude itself said it.
+    let folder = lab.session_at(&lab.pc).await.unwrap().workdir;
+    let folder = conversations().join(folder_name(Path::new(&folder)));
+    let file = format!("{conversation}.jsonl");
+    let mut text = read(&folder, &file);
+    for (role, uuid) in [("user", MESSAGE), ("assistant", ANOTHER)] {
+        let content = format!("{role} saw {}.", at_pc[0].display());
+        let message = serde_json::json!({ "role": role, "content": content });
+        let line = serde_json::json!({
+            "type": role, "uuid": uuid, "sessionId": conversation, "message": message,
+        });
+        text.push_str(&format!("{line}\n"));
+    }
+    write(&folder, &file, &text);
 
     let mut way = lab.there();
     let params = way.params();
@@ -455,6 +469,11 @@ async fn videos_go_along_and_are_named_by_where_they_are() {
         assert!(there.contains(&in_json(new)), "{there}");
         assert!(!there.contains(&in_json(old)), "{there}");
     }
+    assert!(there.contains("user saw"), "{there}");
+    let folder = lab.session_at(&lab.laptop).await.unwrap().workdir;
+    let folder = conversations().join(folder_name(Path::new(&folder)));
+    let said_itself = format!("assistant saw {}", in_json(&at_pc[0]));
+    assert!(read(&folder, &file).contains(&said_itself));
 
     let mut way = lab.back();
     let params = way.params();

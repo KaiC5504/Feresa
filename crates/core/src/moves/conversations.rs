@@ -10,6 +10,7 @@ use feresa_agents::claude::is_conversation_id;
 use super::carried::{self, FilesUndo, Install, Limits, Replaces, is_real_folder};
 use super::records::Cleared;
 use super::videos::Renamed;
+use crate::phone::videos::{in_json, reference};
 
 const NAME: &str = "conversations";
 const TRANSCRIPT: &str = ".jsonl";
@@ -153,8 +154,14 @@ pub fn rename(
     let folder = projects_dir.join(folder_name(cwd));
     for record in &records.threads {
         let theirs = renamed.iter().filter(|it| it.thread == record.thread.id);
+        // The references first, as the quotes around a path come and go with its spaces. The
+        // path alone is what a summary of the conversation has.
         let theirs: Vec<_> = theirs
-            .map(|it| Ok((in_json(&it.from)?, in_json(&it.to)?)))
+            .flat_map(|Renamed { from, to, .. }| {
+                let references = (reference(from), reference(to));
+                [references, (from.clone(), to.clone())]
+            })
+            .map(|(from, to)| Ok((in_json(&from)?, in_json(&to)?)))
             .collect::<anyhow::Result<_>>()?;
         let Some(id) = &record.thread.agent_session_id else {
             continue;
@@ -182,12 +189,6 @@ pub fn rename(
         }
     }
     Ok(())
-}
-
-/// As it stands inside a string.
-fn in_json(text: &str) -> anyhow::Result<String> {
-    let quoted = serde_json::to_string(text)?;
-    Ok(quoted[1..quoted.len() - 1].to_owned())
 }
 
 fn is_the_agents(line: &str) -> bool {

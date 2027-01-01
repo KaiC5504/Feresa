@@ -200,34 +200,53 @@ async fn try_delete(core: &Core, chats: Vec<ThreadId>) -> anyhow::Result<()> {
         return Ok(());
     }
     let finding = core.store.call(move |db| {
+        let naming = items::all_with(db, &in_json(&format!("{VIDEOS_DIR}{MAIN_SEPARATOR}"))?)?;
         let mut gone = Vec::new();
         for (chat, folder, messages) in left {
             // A session that moved back has its chats again.
             if threads::get(db, &chat)?.is_some() {
                 continue;
             }
-            if !items::any_has(db, &chat.0)? {
-                gone.push(folder);
-                continue;
-            }
+            let (mut nobodys, mut is_empty) = (Vec::new(), true);
             for (message, folder) in messages {
-                let path = format!("{}{MAIN_SEPARATOR}{message}", chat.0);
-                let path = serde_json::to_string(&path)?;
-                if !items::any_has(db, path.trim_matches('"'))? {
-                    gone.push(folder);
+                let path = in_json(&format!("{}{MAIN_SEPARATOR}{message}", chat.0))?;
+                match naming.iter().any(|json| json.contains(&path)) {
+                    true => is_empty = false,
+                    false => nobodys.push(folder),
                 }
             }
+            // Last, so that the mark stays while anything does.
+            nobodys.extend(is_empty.then_some(folder));
+            gone.push(nobodys);
         }
         Ok(gone)
     });
-    for folder in finding.await? {
-        if let Err(err) = tokio::fs::remove_dir_all(&folder).await
-            && err.kind() != ErrorKind::NotFound
-        {
-            tracing::warn!("cannot delete {}: {err}", folder.display());
+    for folders in finding.await? {
+        for folder in folders {
+            if let Err(err) = tokio::fs::remove_dir_all(&folder).await
+                && err.kind() != ErrorKind::NotFound
+            {
+                tracing::warn!("cannot delete {}: {err}", folder.display());
+                break;
+            }
         }
     }
     Ok(())
+}
+
+/// The chat is here again, so a deletion leaves its videos alone, also before it is in the
+/// database.
+pub(crate) fn is_back(data_dir: &Path, chat: &ThreadId) -> std::io::Result<()> {
+    match std::fs::remove_file(of_chat(data_dir, chat).join(CHAT_IS_GONE)) {
+        Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// As it stands inside a string.
+pub(crate) fn in_json(text: &str) -> serde_json::Result<String> {
+    let quoted = serde_json::to_string(text)?;
+    Ok(quoted[1..quoted.len() - 1].to_owned())
 }
 
 /// The folders with an id for a name.
@@ -244,7 +263,8 @@ fn folders_in(folder: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
         .collect())
 }
 
-/// The owner took the message back: its videos go, unless it is in its chat after all.
+/// The owner took the message back: its videos go, unless it is in its chat after all or
+/// something else names them, such as what a rewind can bring back.
 pub(super) async fn let_go(core: &Arc<Core>, send_id: &str) {
     let (all, id) = (core.config.data_dir.join(VIDEOS_DIR), send_id.to_owned());
     let finding = move || {
@@ -259,8 +279,11 @@ pub(super) async fn let_go(core: &Arc<Core>, send_id: &str) {
     };
     let (thread, message) = (ThreadId(thread), ItemId(send_id.to_owned()));
     let folder = of_chat(&core.config.data_dir, &thread).join(send_id);
-    let sent = core.db(move |db| items::has(db, &thread, &message)).await;
-    if !matches!(sent, Ok(false)) {
+    let needed = core.db(move |db| {
+        let path = in_json(&format!("{}{MAIN_SEPARATOR}{}", thread.0, message.0))?;
+        Ok(items::has(db, &thread, &message)? || !items::all_with(db, &path)?.is_empty())
+    });
+    if !matches!(needed.await, Ok(false)) {
         return;
     }
     if let Err(err) = tokio::fs::remove_dir_all(folder).await

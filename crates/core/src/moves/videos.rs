@@ -8,13 +8,13 @@ use feresa_protocol::{FileAttachment, Item, ItemBody, ThreadId};
 
 use super::carried::{self, FilesUndo, Install, Limits, Replaces};
 use super::records::{Cleared, Records};
-use crate::phone::videos::{Kept, VIDEOS_DIR, reference};
+use crate::phone::videos::{Kept, VIDEOS_DIR, is_back, reference};
 
 /// Announced only when there are any, as a Feresa that does not know them takes no other parts.
 pub(super) const PARTS: [&str; 2] = ["videos.json", "videos.data"];
 const NAME: &str = "videos";
 
-/// How a chat's messages named a video, and how they do here.
+/// The path of a chat's video where it came from, and here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Renamed {
     pub thread: ThreadId,
@@ -116,13 +116,12 @@ pub fn rename(from: &Path, records: &mut Records, data_dir: &Path) -> anyhow::Re
                 if path == file.path {
                     continue;
                 }
+                *text = text.replace(&reference(&file.path), &reference(&path));
                 let one = Renamed {
                     thread: record.thread.id.clone(),
-                    from: reference(&file.path),
-                    to: reference(&path),
+                    from: std::mem::replace(&mut file.path, path.clone()),
+                    to: path,
                 };
-                *text = text.replace(&one.from, &one.to);
-                file.path = path;
                 if !renamed.contains(&one) {
                     renamed.push(one);
                 }
@@ -169,5 +168,9 @@ pub fn install(
         replaces: Replaces::Anything,
         keeps_unless_continued: false,
     };
-    carried::install(&install, belongs, record).map(drop)
+    carried::install(&install, belongs, record)?;
+    for chat in &chats {
+        is_back(data_dir, chat)?;
+    }
+    Ok(())
 }
