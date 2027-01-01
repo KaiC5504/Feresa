@@ -155,12 +155,23 @@ async fn a_file_for_a_page_goes_over_in_parts_under_a_name_windows_takes() {
         let path = dir.path().join("given");
         std::fs::write(&path, bytes).unwrap();
         let path = path.to_str().unwrap().to_owned();
-        let given = phone.give_page_file("chat".into(), path, name.into());
+        let given = phone.give_page_file("chat".into(), path, name.into(), None, vec![]);
         let id = given.await.unwrap();
         let there = pc.said().page_files.get(&id).cloned();
         assert_eq!(there, Some((wanted.into(), bytes.to_vec())));
     }
+    for folders in [&["Trip"][..], &["Trip", "a:b"]] {
+        let path = dir.path().join("given").to_str().unwrap().to_owned();
+        let folders = folders.iter().map(|one| (*one).into()).collect();
+        let own = Some("one-id".into());
+        let given = phone.give_page_file("chat".into(), path, "x.txt".into(), own, folders);
+        assert_eq!(given.await.unwrap(), "one-id");
+    }
+    for path in ["Trip/x.txt", "Trip/a-b/x.txt"] {
+        let there = pc.said().page_files.contains_key(&format!("one-id/{path}"));
+        assert!(there, "{path} did not arrive");
+    }
     let missing = dir.path().join("nothing").to_str().unwrap().to_owned();
-    let refused = phone.give_page_file("chat".into(), missing, "x".into());
+    let refused = phone.give_page_file("chat".into(), missing, "x".into(), None, vec![]);
     assert!(refused.await.is_err());
 }
