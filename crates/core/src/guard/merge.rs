@@ -202,7 +202,7 @@ async fn not_passed(core: &Core, session: &Session, number: u32) -> Option<Strin
     if let Some(why) = waits_for(number, &checks) {
         return Some(why);
     }
-    if !checks.checks.is_empty() || !has_workflows(Path::new(&session.workdir)) {
+    if !checks.checks.is_empty() || !github::has_workflows(Path::new(&session.workdir)) {
         return None;
     }
     let pull = github::summary(core, &session.project_id, GithubKind::Pull, number).await;
@@ -234,11 +234,6 @@ fn waits_for(number: u32, checks: &GithubPullChecks) -> Option<String> {
         ));
     }
     None
-}
-
-fn has_workflows(folder: &Path) -> bool {
-    std::fs::read_dir(folder.join(".github/workflows"))
-        .is_ok_and(|mut files| files.next().is_some())
 }
 
 #[cfg(test)]

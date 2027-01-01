@@ -2008,6 +2008,7 @@ impl ThreadTask {
                 ItemBody::IssueDraft { .. }
                     | ItemBody::SkillCard { .. }
                     | ItemBody::ProjectCard { .. }
+                    | ItemBody::AfterMergeCard { .. }
                     | ItemBody::Approval(_)
             )
         };

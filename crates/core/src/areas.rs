@@ -101,7 +101,7 @@ const AREAS: &[Area] = &[
         tools: &[],
         main: Main::Line(
             When::Always,
-            "Waiting for something that can take a minute or more, such as checks on GitHub: in the background, never in a loop or a sleep the chat stands still for.",
+            "Waiting for something that can take a minute or more, such as a release that is built elsewhere: in the background, never in a loop or a sleep the chat stands still for.",
         ),
         agents: Agents::Nothing("the owner does not write to them, so they may wait"),
         guide: None,
@@ -241,6 +241,17 @@ const AREAS: &[Area] = &[
             "/tmp can hold other sessions' files",
             "it does not say which branches it deletes",
         ],
+    },
+    Area {
+        name: "merging",
+        tools: &["merge_when_passed", "propose_after_merge"],
+        main: Main::Line(
+            When::Always,
+            "A pull request of yours that you may merge: merge_when_passed right after the push, then end your turn. Never wait for its checks. What must run after every merge, such as a build: propose_after_merge.",
+        ),
+        agents: Agents::Nothing("the main agent pushes and merges"),
+        guide: None,
+        refuses: &[],
     },
     Area {
         name: "deleting folders",

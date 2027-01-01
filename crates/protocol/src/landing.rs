@@ -1,0 +1,134 @@
+//! A chat's pull request that Feresa merges once its checks have passed, and the command of the
+//! project that runs after a merge.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{ProjectId, SessionId, ThreadId};
+
+pub const AFTER_MERGE_TOOL: &str = "mcp__feresa__propose_after_merge";
+
+const SUGGESTED: &str = "Suggested ";
+
+/// What `propose_after_merge` answers Claude; its first line is how the chat finds the card again.
+pub fn after_merge_result_text(id: &str) -> String {
+    format!(
+        "{SUGGESTED}{id}.\nThe owner sees it as a card in this chat and approves or declines it there. \
+         Until then what they approved before keeps running after a merge. Tell them so in one sentence."
+    )
+}
+
+/// The card's id in a `propose_after_merge` answer.
+pub fn after_merge_id_in(text: &str) -> Option<&str> {
+    let id = text
+        .lines()
+        .next()?
+        .strip_prefix(SUGGESTED)?
+        .strip_suffix('.')?;
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
+}
+
+/// A pull request that waits for its checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Landing {
+    pub session_id: SessionId,
+    pub pull: u32,
+    /// The checks that have ended, out of `total`; both are 0 until GitHub lists some.
+    pub done: u32,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LandingChanged {
+    pub session_id: SessionId,
+    /// Absent once it waits no more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub now: Option<Landing>,
+}
+
+/// From Feresa's MCP server, on Claude's `merge_when_passed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LandingAskParams {
+    pub thread_id: ThreadId,
+    /// The merge commit's first line.
+    pub subject: String,
+    pub body: String,
+    /// Do not merge it after all.
+    #[serde(default)]
+    pub cancel: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LandingAnswer {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LandingCancelParams {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterMergeState {
+    Open,
+    Approved,
+    Declined,
+    /// A newer suggestion for the project took its place.
+    Replaced,
+}
+
+/// A command a chat suggests to run in the project's folder after a merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AfterMerge {
+    pub id: String,
+    /// Goes up with every change, so a window can tell an older answer from a newer one.
+    pub revision: u32,
+    pub thread_id: ThreadId,
+    pub project_id: ProjectId,
+    /// The project's name.
+    pub project: String,
+    /// For Git Bash.
+    pub command: String,
+    pub why: String,
+    /// What runs until this is approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before: Option<String>,
+    pub state: AfterMergeState,
+}
+
+/// From Feresa's MCP server, on Claude's `propose_after_merge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AfterMergeProposeParams {
+    pub thread_id: ThreadId,
+    pub command: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AfterMergeParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AfterMergeDecideParams {
+    pub id: String,
+    pub approve: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_id_comes_back_out_of_the_answer() {
+        assert_eq!(
+            after_merge_id_in(&after_merge_result_text("a-k3x9qa")),
+            Some("a-k3x9qa")
+        );
+        assert_eq!(after_merge_id_in("Suggested ."), None);
+        assert_eq!(after_merge_id_in("The command is empty."), None);
+    }
+}

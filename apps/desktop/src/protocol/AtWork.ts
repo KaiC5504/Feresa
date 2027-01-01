@@ -13,7 +13,7 @@ agents: number,
  */
 moves: number, 
 /**
- * Commands run for another device, or by one for this device.
+ * Commands run for another device, or by one for this device, and those that follow a merge.
  */
 commands: number, 
 /**

@@ -152,6 +152,15 @@ pub enum ItemBody {
         name: String,
         status: StepStatus,
     },
+    /// Claude's `propose_after_merge` call; the core keeps the suggestion under `suggestion_id`,
+    /// which is known once the call has answered.
+    AfterMergeCard {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        suggestion_id: Option<String>,
+        command: String,
+        status: StepStatus,
+    },
     /// Something an agent sent that had no item of its own, kept as it arrived. Stored chats
     /// still hold these; the interface does not show them.
     Other {

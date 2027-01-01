@@ -9,6 +9,7 @@ mod fork;
 mod github;
 mod hello;
 pub(crate) mod images;
+mod landing;
 mod local_issues;
 mod moves;
 mod phone;
@@ -39,6 +40,7 @@ pub(crate) fn register(router: &mut Router) {
     fork::register(router);
     github::register(router);
     images::register(router);
+    landing::register(router);
     local_issues::register(router);
     moves::register(router);
     phone::register(router);

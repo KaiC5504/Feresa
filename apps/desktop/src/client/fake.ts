@@ -50,6 +50,8 @@ import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
 import type { ProjectCheck } from "../protocol/ProjectCheck";
+import type { AfterMerge } from "../protocol/AfterMerge";
+import type { Landing } from "../protocol/Landing";
 import type { ProjectProposal } from "../protocol/ProjectProposal";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { Programs } from "../protocol/Programs";
@@ -220,6 +222,10 @@ export function createFakeConnection(seed: {
   skills?: SkillProposal[];
   /** The projects Claude proposed in the chats without one. */
   proposals?: ProjectProposal[];
+  /** The pull requests that wait for their checks. */
+  landings?: Landing[];
+  /** The commands Claude suggested to run after a merge. */
+  afterMerges?: AfterMerge[];
   /** What `skill.file` answers per path. */
   skillFiles?: Record<string, SkillFileShown>;
   /** What the core kept of the browser's pages; `visits` counts as one unless given. */
@@ -249,7 +255,7 @@ export function createFakeConnection(seed: {
   };
   let projects = [...seed.projects];
   let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
-  const startSettings = new Map<string, { skill?: string; files: string[] }>();
+  const startSettings = new Map<string, { skill?: string; files: string[]; after_merge?: string }>();
   const startSettingsOf = (id: string): StartSettings => {
     if (!projects.some((p) => p.id === id)) throw new RpcFailure("not_found", "That project is not in Feresa.");
     const kept = startSettings.get(id) ?? { skill: "efficient", files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/"] };
@@ -275,6 +281,8 @@ export function createFakeConnection(seed: {
   let skills = [...(seed.skills ?? [])];
   let proposals = [...(seed.proposals ?? [])];
   let works = [...(seed.workThroughs ?? [])];
+  let landings = [...(seed.landings ?? [])];
+  let afterMerges = [...(seed.afterMerges ?? [])];
   let localFiles = { ...seed.localFiles };
   let defaultBranches = { ...seed.defaultBranches };
   let devices: Devices = seed.devices ?? {
@@ -622,6 +630,20 @@ export function createFakeConnection(seed: {
     return changed("project.proposal_changed", saved);
   };
 
+  const afterMergeNamed = (id: string) => {
+    const found = afterMerges.find((a) => a.id === id);
+    if (found === undefined) throw new RpcFailure("not_found", "This command's card is no longer kept here.");
+    return found;
+  };
+
+  const closeAfterMerge = (id: string, state: AfterMerge["state"]) => {
+    const { before: _, ...open } = afterMergeNamed(id);
+    if (open.state !== "open") throw new RpcFailure("conflict", "This card is closed.");
+    const saved: AfterMerge = { ...open, state, revision: open.revision + 1 };
+    afterMerges = afterMerges.map((a) => (a.id === id ? saved : a));
+    return changed("after_merge.changed", saved);
+  };
+
   /** Whether the draft's session is on another device, which then has the draft. */
   const elsewhere = (draft: IssueDraft) => {
     const sessionId = threads.find((t) => t.id === draft.thread_id)?.session_id;
@@ -832,8 +854,9 @@ export function createFakeConnection(seed: {
       return seed.commands?.[project_id] ?? [];
     },
     "project.start_settings": ({ project_id }) => startSettingsOf(project_id),
-    "project.set_start_settings": ({ project_id, skill, files }) => {
-      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files });
+    "project.set_start_settings": ({ project_id, skill, files, after_merge }) => {
+      const after = after_merge ?? startSettings.get(project_id)?.after_merge;
+      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files, ...(after ? { after_merge: after } : {}) });
       return startSettingsOf(project_id);
     },
     "project.untracked": ({ project_id, folder }) => seed.untracked?.[project_id]?.[folder] ?? [],
@@ -1071,6 +1094,7 @@ export function createFakeConnection(seed: {
         if (body.type === "issue_draft") return drafts.some((d) => d.id === body.draft_id && d.state === "draft" && !elsewhere(d));
         if (body.type === "approval") return body.state === "pending";
         if (body.type === "project_card") return proposals.some((p) => p.id === body.proposal_id && p.state === "open");
+        if (body.type === "after_merge_card") return afterMerges.some((a) => a.id === body.suggestion_id && a.state === "open");
         return body.type === "skill_card" && skills.some((s) => s.id === body.skill_id && s.state === "open");
       }),
     "thread.send": ({ thread_id }) => {
@@ -1473,6 +1497,50 @@ export function createFakeConnection(seed: {
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
     },
     "work_through.issues": () => pages.issue.filter((s) => s.state === "open"),
+    "landing.ask": ({ thread_id, cancel }) => {
+      const session = sessions.find((s) => s.id === threads.find((t) => t.id === thread_id)?.session_id);
+      if (session?.pull === undefined) throw new RpcFailure("conflict", "This session's branch has no pull request.");
+      const now: Landing | undefined = cancel ? undefined : { session_id: session.id, pull: session.pull.number, done: 0, total: 0 };
+      landings = [...landings.filter((l) => l.session_id !== session.id), ...(now ? [now] : [])];
+      changed("landing.changed", { session_id: session.id, ...(now ? { now } : {}) });
+      return { text: `Feresa ${cancel ? "does not merge" : "merges"} #${session.pull.number}.` };
+    },
+    "landing.list": () => landings,
+    "landing.cancel": ({ session_id }) => {
+      landings = landings.filter((l) => l.session_id !== session_id);
+      changed("landing.changed", { session_id });
+      return {};
+    },
+    "after_merge.propose": ({ thread_id, command, why }) => {
+      const project = projects.find(
+        (p) => p.id === sessions.find((s) => s.id === threads.find((t) => t.id === thread_id)?.session_id)?.project_id,
+      );
+      if (project === undefined) throw new RpcFailure("not_found", `no thread ${thread_id}`);
+      for (const { id } of afterMerges.filter((a) => a.project_id === project.id && a.state === "open")) closeAfterMerge(id, "replaced");
+      const before = startSettings.get(project.id)?.after_merge;
+      const made: AfterMerge = {
+        id: `fake-after-merge-${nextId++}`,
+        revision: 1,
+        thread_id,
+        project_id: project.id,
+        project: project.name,
+        command,
+        why,
+        ...(before ? { before } : {}),
+        state: "open",
+      };
+      afterMerges.push(made);
+      const body = { type: "after_merge_card" as const, suggestion_id: made.id, command, status: "done" as const };
+      happens(thread_id, { type: "upsert", item: { id: `fake-item-${nextId++}`, at_ms: Date.now(), body } });
+      return made;
+    },
+    "after_merge.get": ({ id }) => afterMergeNamed(id),
+    "after_merge.decide": ({ id, approve }) => {
+      const closed = closeAfterMerge(id, approve ? "approved" : "declined");
+      const { skill_ready: _, ...kept } = startSettingsOf(closed.project_id);
+      if (approve) startSettings.set(closed.project_id, { ...kept, after_merge: closed.command });
+      return closed;
+    },
     "work_through.list": () => works,
     "work_through.start": ({ project_id, issues, at_once }) => {
       const now: WorkThrough = {

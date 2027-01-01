@@ -10,7 +10,7 @@ import { listen } from "../ui/listen";
 import { Dialog } from "./Dialog";
 import "./StartSettings.css";
 
-/** How a project's sessions start: the skill for issues, and the files its new worktrees get. */
+/** How a project's sessions start: the skill for issues, and the files its new worktrees get; and what runs after a merge. */
 export function StartSettingsDialog(props: {
   project: string;
   /** Off for a folder without git, whose sessions get no worktrees. */
@@ -19,15 +19,22 @@ export function StartSettingsDialog(props: {
   commands: SlashCommand[];
   /** Named from the project's folder, a folder with a slash after it. */
   pickFiles(): Promise<string[]>;
-  onSave(skill: string | undefined, files: string[]): Promise<void>;
+  /** `afterMerge` is empty for nothing, and absent when it stays as it is. */
+  onSave(skill: string | undefined, files: string[], afterMerge: string | undefined): Promise<void>;
   onClose(): void;
 }) {
   const [skill, setSkill] = createSignal(props.settings.skill);
   const [files, setFiles] = createSignal(props.settings.files);
+  const [afterMerge, setAfterMerge] = createSignal(props.settings.after_merge ?? "");
   const { busy, problem, run } = createAsk({ done: () => props.onClose() });
   const skillId = createUniqueId();
   const filesId = createUniqueId();
+  const afterId = createUniqueId();
   const missing = () => skill() !== undefined && !props.commands.some((command) => command.name === skill());
+
+  // Sent only when it was changed here: a card in a chat may have set another one meanwhile.
+  const before = props.settings.after_merge ?? "";
+  const save = () => props.onSave(skill(), files(), afterMerge() === before ? undefined : afterMerge().trim());
 
   async function add() {
     const picked = await props.pickFiles();
@@ -43,7 +50,7 @@ export function StartSettingsDialog(props: {
       onClose={props.onClose}
       cancel="Cancel"
       actions={
-        <Button kind="primary" disabled={busy()} onClick={() => void run(() => props.onSave(skill(), files()))}>
+        <Button kind="primary" disabled={busy()} onClick={() => void run(save)}>
           Save
         </Button>
       }
@@ -91,6 +98,23 @@ export function StartSettingsDialog(props: {
         </ul>
         <p class="start-settings-help">
           Only what git does not track is copied, and a file the branch already has is never replaced.
+        </p>
+        <label for={afterId} class="start-settings-label start-settings-after">
+          Run after a merge
+        </label>
+        <textarea
+          id={afterId}
+          class="start-settings-command"
+          rows={2}
+          spellcheck={false}
+          autocomplete="off"
+          aria-describedby={`${afterId}-help`}
+          disabled={busy()}
+          value={afterMerge()}
+          onInput={(event) => setAfterMerge(event.currentTarget.value)}
+        />
+        <p id={`${afterId}-help`} class="start-settings-help">
+          In Git Bash in the project's folder, once Feresa has merged a pull request. Leave empty for nothing.
         </p>
       </Show>
     </Dialog>

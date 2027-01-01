@@ -1,0 +1,10 @@
+query Landing($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state
+      headRefOid
+      isCrossRepository
+      ...LastChecks
+    }
+  }
+}
