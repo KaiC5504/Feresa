@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use feresa_protocol::SessionId;
+use tokio::sync::OnceCell;
 
 use super::remove::{Belongings, holds, inside, is_link, is_locked, leave, read};
 use super::{Kind, LONG_SIZE_TIMEOUT, Listed, MARK, is_marked, list, size};
@@ -27,6 +28,14 @@ fn is_agents(name: &str) -> bool {
 pub(crate) fn is_for_agent(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     is_agents(&name) && path.parent().is_some_and(|it| it.ends_with(FOLDER))
+}
+
+/// The Claude Code that locked a subagent's worktree, by git's note of why it is locked. One that
+/// was ended leaves its lock behind.
+pub(super) fn locked_by(why: &str) -> Option<u32> {
+    let why = why.trim().strip_prefix("claude agent agent-")?;
+    let (_, id) = why.split_once("(pid ")?;
+    id.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 /// Records the worktree of a subagent of the session, if it has one.
@@ -63,12 +72,13 @@ pub(crate) async fn clear_unused(
     let listed = list(project)
         .await
         .context("git's worktrees are unreadable")?;
+    let conversations = OnceCell::new();
     for one in &listed {
         if !one.key.strip_prefix(&root).is_some_and(is_agents) || !one.path.exists() {
             continue;
         }
         let path = one.path.display();
-        match remove(core, project, one, &main, since).await {
+        match remove(core, project, one, &main, since, &conversations).await {
             Ok(Ok(bytes)) => tracing::info!(%path, bytes, "removed a worktree a subagent left"),
             Ok(Err(why)) => tracing::debug!(%path, why, "a subagent's worktree stays"),
             Err(err) => tracing::warn!("{path} stays, as it cannot be checked: {err:#}"),
@@ -116,29 +126,27 @@ async fn is_in(folder: &Path, commit: &str, branches: &[String]) -> anyhow::Resu
     Ok(false)
 }
 
-/// How many bytes went, or why it stays.
+/// How many bytes went, or why it stays. What tells quickly comes first, as one that stays is
+/// looked at again each time.
 async fn remove(
     core: &Core,
     project: &Path,
     one: &Listed,
     main: &[String],
     since: SystemTime,
+    conversations: &OnceCell<PathBuf>,
 ) -> anyhow::Result<Result<Option<u64>, &'static str>> {
     let path = &one.path;
     if let Some(why) = kept(core, one).await? {
         return Ok(Err(why));
     }
+    if let Some(why) = would_lose(project, path, main).await? {
+        return Ok(Err(why));
+    }
     if was_used(one, since).await? {
         return Ok(Err("it was used lately"));
     }
-    let (from, folder) = (project.to_path_buf(), path.clone());
-    let ignored = worktrees::ignored_in(path).await?;
-    let only_here = move || only_in(&from, &folder, ignored);
-    if let Some(file) = unused::apart("find-ignored", only_here).await? {
-        tracing::debug!(file = %file.display(), "git ignores it, and it is nowhere else");
-        return Ok(Err("it has a file that git ignores"));
-    }
-    if is_of_unrecorded(core, one).await? {
+    if is_of_unrecorded(core, one, conversations).await? {
         return Ok(Err("a session made it"));
     }
     let bytes = size(path, LONG_SIZE_TIMEOUT).await;
@@ -148,17 +156,8 @@ async fn remove(
     if let Some(why) = kept(core, one).await? {
         return Ok(Err(why));
     }
-    let listed = list(path).await.context("git's worktrees are unreadable")?;
-    if inside(path, &listed).next().is_some() {
-        return Ok(Err("another worktree is in it"));
-    }
-    match read(path, worktrees::survey_folder(path).await) {
-        Ok(survey) if survey.losses.is_empty() => {}
-        Ok(_) => return Ok(Err("it has work that is not saved")),
-        Err(_) => return Ok(Err("git cannot tell what it holds")),
-    }
-    if !is_in(path, "HEAD", main).await? {
-        return Ok(Err("its commits are not in the main branch"));
+    if let Some(why) = would_lose(project, path, main).await? {
+        return Ok(Err(why));
     }
     let folder = path.clone();
     let runs = move || build_files::programs::any_of(&folder, &folder);
@@ -175,6 +174,34 @@ async fn remove(
     }
     worktrees::forget_worktree(project, path).await;
     Ok(Ok(bytes))
+}
+
+/// What in the worktree is nowhere else, if anything.
+async fn would_lose(
+    project: &Path,
+    path: &Path,
+    main: &[String],
+) -> anyhow::Result<Option<&'static str>> {
+    if !is_in(path, "HEAD", main).await? {
+        return Ok(Some("its commits are not in the main branch"));
+    }
+    let listed = list(path).await.context("git's worktrees are unreadable")?;
+    if inside(path, &listed).next().is_some() {
+        return Ok(Some("another worktree is in it"));
+    }
+    match read(path, worktrees::survey_folder(path).await) {
+        Ok(survey) if survey.losses.is_empty() => {}
+        Ok(_) => return Ok(Some("it has work that is not saved")),
+        Err(_) => return Ok(Some("git cannot tell what it holds")),
+    }
+    let (project, folder) = (project.to_path_buf(), path.to_path_buf());
+    let ignored = worktrees::ignored_in(path).await?;
+    let only_here = move || only_in(&project, &folder, ignored);
+    let file = unused::apart("find-ignored", only_here).await?;
+    Ok(file.map(|file| {
+        tracing::debug!(file = %file.display(), "git ignores it, and it is nowhere else");
+        "it has a file that git ignores"
+    }))
 }
 
 /// Why it stays whatever it holds.
@@ -216,20 +243,28 @@ async fn was_used(one: &Listed, since: SystemTime) -> anyhow::Result<bool> {
 
 /// Whether a session that is still there made the worktree before Feresa recorded such ones.
 /// Claude Code keeps what a subagent wrote beside the conversation that started it.
-async fn is_of_unrecorded(core: &Core, one: &Listed) -> anyhow::Result<bool> {
+async fn is_of_unrecorded(
+    core: &Core,
+    one: &Listed,
+    conversations: &OnceCell<PathBuf>,
+) -> anyhow::Result<bool> {
     if one.entry.join(MARK).exists() {
         return Ok(false);
     }
-    let home = core.config.claude_home.status().await?;
-    anyhow::ensure!(
-        home.projects_dir.is_dir(),
-        "Claude Code's conversations are not to be found"
-    );
+    let ask = async || {
+        let home = core.config.claude_home.status().await?;
+        anyhow::ensure!(
+            home.projects_dir.is_dir(),
+            "Claude Code's conversations are not to be found"
+        );
+        Ok(home.projects_dir)
+    };
+    let all = conversations.get_or_try_init(ask).await?.clone();
     let name = one.path.file_name().unwrap_or_default().to_string_lossy();
     let wrote = Path::new("subagents").join(format!("{name}.jsonl"));
     let conversations = move || {
         let mut found = Vec::new();
-        for project in fs::read_dir(&home.projects_dir)? {
+        for project in fs::read_dir(&all)? {
             let project = project?;
             if !project.file_type()?.is_dir() {
                 continue;
@@ -270,8 +305,21 @@ fn only_in(project: &Path, worktree: &Path, ignored: Vec<String>) -> io::Result<
             if !is_generated(&path)? && !is_same(&project.join(&name), &path)? {
                 return Ok(Some(path));
             }
+        } else if build_files::is_cargos(&path) {
+            for entry in fs::read_dir(&path)? {
+                let inner = entry?.path();
+                let within = name.join(inner.file_name().unwrap_or_default());
+                if !build_files::is_cargos_own(&inner) {
+                    left.push(within);
+                } else if inner.is_dir()
+                    && let Some(repo) =
+                        build_files::repository_in(&inner, &build_files::profiles(&path))?
+                {
+                    return Ok(Some(repo));
+                }
+            }
         } else if is_built(&path) {
-            if let Some(repo) = build_files::repository_in(&path, &build_files::profiles(&path))? {
+            if let Some(repo) = build_files::repository_in(&path, &[])? {
                 return Ok(Some(repo));
             }
         } else {
@@ -304,7 +352,7 @@ fn is_built(folder: &Path) -> bool {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|parent| parent.eq_ignore_ascii_case("flutter")),
-        _ => build_files::is_cargos(folder),
+        _ => false,
     }
 }
 

@@ -8,7 +8,8 @@ use feresa_protocol::{SessionId, WorktreeCheck};
 use rusqlite::Connection;
 use tokio::sync::MutexGuard;
 
-use super::{CLAUDES_OWN, Kind, Listed, git_dir, is_marked, list, present, size, temp_dir};
+use super::{CLAUDES_OWN, Kind, Listed, agents, git_dir, is_marked, list, present, size, temp_dir};
+use crate::build_files::programs;
 use crate::store::{made as store, projects, sessions};
 pub use crate::worktrees::Agreed;
 use crate::worktrees::{self, Survey, path_key};
@@ -307,7 +308,13 @@ pub(super) fn is_link(path: &Path) -> bool {
 }
 
 pub(super) fn is_locked(worktree: &Path) -> bool {
-    git_dir(worktree).is_none_or(|dir| dir.join("locked").exists())
+    let Some(git) = git_dir(worktree) else {
+        return true;
+    };
+    match std::fs::read_to_string(git.join("locked")) {
+        Ok(why) => agents::locked_by(&why).is_none_or(programs::is_running),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// What the folder holds, or why it stays whatever the owner agrees to.

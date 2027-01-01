@@ -404,10 +404,16 @@ async fn a_projects_old_builds_go_and_what_is_used_or_kept_stays() {
     let all = ["debug", "next/release", "side/x86_64-pc-windows-msvc/debug"];
     let (running, target) = with_builds(dir.path(), &all).await;
     write(target.join("notes").join("mine.txt"), "no build");
+    let tried = target.join("scratch").join("tried");
+    write(tried.join("src").join("main.rs"), "fn main() {}");
+    write(tried.join("target").join("debug").join(LOCKS[0]), "");
     let made = std::time::SystemTime::now();
     let clear = async |since| crate::unused::clear(&running.core, since).await.unwrap();
     clear(made - Duration::from_secs(3600)).await;
-    assert_eq!(names(&target), ["debug", "next", "notes", "side"]);
+    assert_eq!(
+        names(&target),
+        ["debug", "next", "notes", "scratch", "side"]
+    );
 
     // Deep in the folder, whose own time stays as it was.
     let used = target.join("debug").join("deps").join("app.rlib");
@@ -416,9 +422,9 @@ async fn a_projects_old_builds_go_and_what_is_used_or_kept_stays() {
     drop(file);
     let since = made + Duration::from_secs(30);
     clear(since).await;
-    assert_eq!(names(&target), ["debug", "next", "notes"]);
+    assert_eq!(names(&target), ["debug", "next", "notes", "scratch"]);
     clear(made + Duration::from_secs(90)).await;
-    assert_eq!(names(&target), ["next", "notes"]);
+    assert_eq!(names(&target), ["next", "notes", "scratch"]);
     until_blocking("the files are deleted", || {
         worktrees::set_aside_in(&target).is_empty()
     });
@@ -444,10 +450,8 @@ async fn a_projects_old_build_stays_while_something_uses_it_or_others_work_is_in
     );
 
     let building = lock(std::slice::from_ref(&debug)).unwrap().unwrap();
-    write(
-        target.join("side").join("compare").join(".git"),
-        "gitdir: x",
-    );
+    let compared = target.join("side").join("debug").join("compare");
+    write(compared.join(".git"), "gitdir: x");
     clear().await;
     assert_eq!(names(&target), ["debug", "side"]);
     drop(building);
@@ -455,7 +459,7 @@ async fn a_projects_old_build_stays_while_something_uses_it_or_others_work_is_in
     assert_eq!(names(&target), ["side"]);
 
     // What to keep cannot be told.
-    fs::remove_dir_all(target.join("side").join("compare")).unwrap();
+    fs::remove_dir_all(compared).unwrap();
     let manifest = repo.join("Cargo.toml");
     let text = fs::read_to_string(&manifest).unwrap();
     write(manifest.clone(), &format!("{text}keep-builds = 1\n"));
@@ -472,8 +476,10 @@ async fn a_build_that_was_set_aside_when_the_core_ended_is_deleted_later() {
     let dir = tempfile::tempdir().unwrap();
     let (running, target) = with_builds(dir.path(), &["debug"]).await;
     fs::rename(target.join("debug"), target.join(".deleting-debug")).unwrap();
-    let long_ago = std::time::SystemTime::UNIX_EPOCH;
-    crate::unused::clear(&running.core, long_ago).await.unwrap();
+    write(target.join("debug").join("keep"), "no build");
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    crate::unused::clear(&running.core, later).await.unwrap();
+    assert_eq!(names(&target), ["debug"]);
     until_blocking("the files are deleted", || {
         worktrees::set_aside_in(&target).is_empty()
     });

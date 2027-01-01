@@ -1066,6 +1066,16 @@ impl ThreadTask {
         let answer = match ask.point {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
+                // One that failed at once can be over before its call is answered.
+                if let Some(call) = &ask.call
+                    && self.state.meta.background_tasks.iter().any(|task| {
+                        task.ended.is_some()
+                            && task.item_id.as_ref().is_some_and(|it| it.0 == *call)
+                    })
+                {
+                    let session = &self.session_id;
+                    core.commands.ended(&core, session, &self.id, call).await;
+                }
                 if let ("Agent" | "Task", Some(agent)) =
                     (ask.tool.as_str(), ask.output["agentId"].as_str())
                 {

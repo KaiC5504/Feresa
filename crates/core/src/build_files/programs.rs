@@ -43,6 +43,11 @@ pub fn any_of(worktree: &Path, target: &Path) -> io::Result<bool> {
     }))
 }
 
+/// `true` too when Windows does not tell.
+pub fn is_running(id: u32) -> bool {
+    ids().map_or(true, |ids| ids.contains(&id))
+}
+
 fn as_key(text: &str) -> String {
     text.replace('\\', "/").to_lowercase()
 }

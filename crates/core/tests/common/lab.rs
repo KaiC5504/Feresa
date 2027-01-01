@@ -259,6 +259,13 @@ impl Agent {
         self.ask(HookPoint::AfterTool, call, input, output).await;
     }
 
+    /// The same for one that began in the foreground.
+    pub async fn moved_to_background(&mut self, call: &str, command: &str) {
+        let input = json!({ "command": command });
+        let output = json!({ "stdout": "", "stderr": "", "backgroundTaskId": "b2" });
+        self.ask(HookPoint::AfterTool, call, input, output).await;
+    }
+
     pub async fn failed(&mut self, call: &str, command: &str, error: &str) {
         let input = json!({ "command": command });
         self.ask(HookPoint::AfterFailure, call, input, json!(error))

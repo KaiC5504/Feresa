@@ -709,19 +709,27 @@ async fn patiently<T, F: Future<Output = anyhow::Result<T>>>(
     folders: &[PathBuf],
     look: impl Fn(PathBuf) -> F,
 ) -> Vec<anyhow::Result<T>> {
-    let began = Instant::now();
     let mut looked = Vec::new();
+    let mut too_slow = Vec::new();
     for folder in folders {
+        let began = Instant::now();
         looked.push(look(folder.clone()).await);
+        too_slow.push(began.elapsed() >= LOOK_AGAIN_WITHIN);
     }
+    // From here, as the first looks at many folders take long by themselves.
+    let began = Instant::now();
     for pause in LOOK_AGAIN {
-        if looked.iter().all(Result::is_ok) || began.elapsed() >= LOOK_AGAIN_WITHIN {
+        let mut all = looked.iter().zip(&too_slow);
+        if all.all(|(looked, too_slow)| looked.is_ok() || *too_slow)
+            || began.elapsed() >= LOOK_AGAIN_WITHIN
+        {
             break;
         }
         tokio::time::sleep(pause).await;
         reached(Moment::Retry).await;
-        for (folder, looked) in folders.iter().zip(&mut looked) {
+        for ((folder, looked), too_slow) in folders.iter().zip(&mut looked).zip(&too_slow) {
             if let Err(err) = looked
+                && !too_slow
                 && began.elapsed() < LOOK_AGAIN_WITHIN
             {
                 tracing::warn!("checking {} again: {err:#}", folder.display());
@@ -2127,7 +2135,7 @@ mod tests {
         }
         for at in [1, 3] {
             let err = format!("{:#}", found[at].as_ref().unwrap_err());
-            assert!(err.contains("fatal: "), "{err}");
+            assert!(err.contains("not a git repository"), "{err}");
         }
     }
 

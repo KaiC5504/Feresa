@@ -21,6 +21,7 @@ use crate::store::{projects, sessions};
 use crate::worktrees::{self, path_key};
 use crate::{Core, git, leftovers, made};
 pub use unused::clear_unused;
+pub(crate) use unused::is_cargos_own;
 
 const COUNT_EVERY: Duration = Duration::from_secs(10 * 60);
 const RETRY_EVERY: Duration = Duration::from_secs(60);

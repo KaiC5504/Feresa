@@ -439,7 +439,7 @@ async fn a_worktree_with_unsaved_work_stays() {
         let Why::Unreadable(err) = kept("broken") else {
             panic!("{outcomes:?}");
         };
-        assert!(err.contains("fatal: "), "{err}");
+        assert!(err.contains("index file smaller than expected"), "{err}");
         assert!(dirty.join("new.txt").is_file() && loose.is_dir() && broken.is_dir());
     }
     lab.stop().await;
@@ -1163,6 +1163,16 @@ fn branches(lab: &Lab) -> Vec<String> {
     said.lines().map(str::to_owned).collect()
 }
 
+/// What Cargo leaves in a worktree; returns its `debug`.
+fn build_in(worktree: &Path) -> PathBuf {
+    let debug = worktree.join("target").join("debug");
+    std::fs::create_dir_all(&debug).unwrap();
+    std::fs::write(debug.join(".cargo-lock"), "").unwrap();
+    let tag = "# This file is a cache directory tag created by cargo.";
+    std::fs::write(worktree.join("target").join("CACHEDIR.TAG"), tag).unwrap();
+    debug
+}
+
 /// Everything there counts as unused.
 async fn clear_unused(lab: &Lab) {
     let later = SystemTime::now() + Duration::from_secs(60);
@@ -1189,6 +1199,15 @@ async fn a_subagents_worktree_is_its_sessions_and_goes_as_it_finishes() {
     let sessions = lab.core().store.call(|db| sessions::list(db, None)).await;
     assert_eq!(sessions.unwrap()[0].works_in, None);
 
+    let in_worktree = client.session(&project, true).await;
+    let (_, mut other) = lab.chat(&mut client, &in_worktree).await;
+    worktree_for(&lab, "a6666666666666666");
+    other.starts_agent("a6666666666666666").await;
+    assert_eq!(
+        worktrees(&lab, &in_worktree).await,
+        ["agent-a6666666666666666"]
+    );
+
     clear_unused(&lab).await;
     assert!(waited_for.exists() && left_running.exists());
     finish(&lab, &session).await;
@@ -1213,11 +1232,23 @@ async fn a_worktree_a_subagent_left_goes_with_its_branch() {
         "worktree-agent-a1111111111111111",
     ]);
     std::fs::write(left.join("same.local"), "the project's").unwrap();
-    for (built, file) in [("target", "CACHEDIR.TAG"), ("node_modules", "x.js")] {
-        std::fs::create_dir(left.join(built)).unwrap();
-        let text = "# This file is a cache directory tag created by cargo.";
-        std::fs::write(left.join(built).join(file), text).unwrap();
-    }
+    std::fs::write(build_in(&left).join("app.exe"), "built").unwrap();
+    std::fs::create_dir(left.join("node_modules")).unwrap();
+    std::fs::write(left.join("node_modules").join("x.js"), "").unwrap();
+    // The Claude Code that locked it is gone: no process has an odd id.
+    let why = "claude agent agent-a1111111111111111 (pid 4294967295)";
+    lab.git(&["worktree", "lock", "--reason", why, left.to_str().unwrap()]);
+
+    // Merged on GitHub, and not pulled here yet.
+    let fetched = worktree_for(&lab, "a5555555555555555");
+    git(
+        &fetched,
+        &["commit", "-q", "--allow-empty", "-m", "on origin"],
+    );
+    let branch = "worktree-agent-a5555555555555555";
+    lab.git(&["update-ref", "refs/remotes/origin/main", branch]);
+    let (head, main) = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    lab.git(&["symbolic-ref", head, main]);
     lab.git(&["branch", "worktree-agent-a2222222222222222"]);
     lab.git(&["branch", "worktree-agent-mine"]);
 
@@ -1226,7 +1257,7 @@ async fn a_worktree_a_subagent_left_goes_with_its_branch() {
         .unwrap();
     assert!(left.exists(), "it was used within the hour");
     clear_unused(&lab).await;
-    assert!(!left.exists());
+    assert!(!left.exists() && !fetched.exists());
     assert_eq!(branches(&lab), ["main", "worktree-agent-mine"]);
     assert!(!lab.git_says(&["worktree", "list"]).contains("agent-a1"));
     gone(&left).await;
@@ -1259,6 +1290,15 @@ async fn a_subagents_worktree_stays_for_each_reason_to_keep_it() {
     std::fs::write(no_build.join("target").join("notes.txt"), "mine").unwrap();
     let locked = left("a lock");
     lab.git(&["worktree", "lock", locked.to_str().unwrap()]);
+    let at_work = left("a lock of a Claude Code that runs");
+    let why = format!("claude agent agent-a1 (pid {})", std::process::id());
+    lab.git(&[
+        "worktree",
+        "lock",
+        "--reason",
+        &why,
+        at_work.to_str().unwrap(),
+    ]);
     let unreadable = left("git failing");
     let entry = lab.repo().join(".git").join("worktrees");
     let entry = entry.join(unreadable.file_name().unwrap());
@@ -1266,10 +1306,11 @@ async fn a_subagents_worktree_stays_for_each_reason_to_keep_it() {
 
     let works = left("a program that works in it");
     let runs = left("a program of it that runs");
-    let built = runs.join("target");
-    std::fs::create_dir(&built).unwrap();
-    let tag = "# This file is a cache directory tag created by cargo.";
-    std::fs::write(built.join("CACHEDIR.TAG"), tag).unwrap();
+    let built = build_in(&runs);
+    let beside_a_build = left("a script beside a build");
+    let scratch = build_in(&beside_a_build).with_file_name("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    std::fs::write(scratch.join("x.py"), "mine").unwrap();
     let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
     let findstr = windows.join("System32").join("findstr.exe");
     std::fs::copy(&findstr, built.join("run.exe")).unwrap();
@@ -1387,6 +1428,24 @@ async fn a_worktree_a_command_in_the_background_adds_is_its_sessions_until_the_c
     add("quick");
     first.emit(task(&call, ended)).await;
 
+    // Claude Code moved this one to the background when it took long.
+    let command = "git worktree add --detach ../moved";
+    let call = first.begin(command).await.0;
+    first.moved_to_background(&call, command).await;
+    first.emit(task(&call, None)).await;
+    add("moved");
+    assert_eq!(worktrees(&lab, &a).await, ["moved", "quick", "slow"]);
+    first.emit(task(&call, ended)).await;
+
+    // This one was over before its call was answered.
+    let command = "git worktree add --detach ../early nothing";
+    let call = first.begin(command).await.0;
+    first.emit(task(&call, None)).await;
+    first.emit(task(&call, ended)).await;
+    first.left_running(&call, command).await;
+    first.begin("true").await;
+    add("early");
+
     // This one failed, and the owner makes the worktree later.
     let command = "git worktree add --detach ../late nothing";
     let call = first.begin(command).await.0;
@@ -1397,6 +1456,6 @@ async fn a_worktree_a_command_in_the_background_adds_is_its_sessions_until_the_c
     add("late");
     let (_, answer) = first.begin("git worktree remove --force ../late").await;
     assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
-    assert_eq!(worktrees(&lab, &a).await, ["quick", "slow"]);
+    assert_eq!(worktrees(&lab, &a).await, ["moved", "quick", "slow"]);
     lab.stop().await;
 }

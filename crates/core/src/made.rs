@@ -158,7 +158,11 @@ pub(crate) async fn size(folder: &Path, limit: Duration) -> Option<u64> {
 
 /// The commands and calls of `ENTER_WORKTREE` running now that add a worktree.
 #[derive(Default)]
-pub(crate) struct Commands(Mutex<Vec<Running>>);
+pub(crate) struct Commands {
+    running: Mutex<Vec<Running>>,
+    /// One look at a time: until it has recorded what it found, another would find nothing.
+    looking: tokio::sync::Mutex<()>,
+}
 
 struct Running {
     session: SessionId,
@@ -242,8 +246,9 @@ impl Commands {
             return;
         }
         // The owner, or the time it took, can have put it there too.
-        let goes_on =
-            ask.input["run_in_background"] == true || ask.output["backgroundTaskId"].is_string();
+        let goes_on = ask.point == HookPoint::AfterTool
+            && (ask.input["run_in_background"] == true
+                || ask.output["backgroundTaskId"].is_string());
         let listed = list(Path::new(workdir)).await;
         let (session, added) = {
             let mut running = self.running();
@@ -292,6 +297,10 @@ impl Commands {
     /// Records the worktrees that the session's commands in the background have added by now.
     pub async fn look_again(&self, core: &Core, session: &SessionId) {
         let is_it = |one: &Running| one.in_background && one.session == *session;
+        if !self.running().iter().any(is_it) {
+            return;
+        }
+        let _looking = self.looking.lock().await;
         let mut folders: Vec<PathBuf> = Vec::new();
         for one in self.running().iter().filter(|one| is_it(one)) {
             if !folders.contains(&one.workdir) {
@@ -333,7 +342,7 @@ impl Commands {
     }
 
     fn running(&self) -> MutexGuard<'_, Vec<Running>> {
-        lock(&self.0)
+        lock(&self.running)
     }
 }
 

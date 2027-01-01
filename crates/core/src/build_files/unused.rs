@@ -15,7 +15,7 @@ use anyhow::Context;
 use serde::Deserialize;
 
 use super::{
-    LOCKS, Outcome, apart, clear_folder, delete, folders, is_only_output, profiles, targets,
+    LOCKS, Outcome, TAG, apart, clear_folder, delete, folders, is_only_output, profiles, targets,
 };
 use crate::{Core, made, unused, worktrees};
 
@@ -36,7 +36,7 @@ struct Metadata {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Ours {
     #[serde(default)]
     keep_builds: Vec<String>,
@@ -62,7 +62,8 @@ pub async fn clear_unused(core: &Core, project: &Path, since: SystemTime) -> any
         for folder in folders(&target) {
             let name = folder.file_name().unwrap_or_default().to_string_lossy();
             if keep.iter().any(|kept| kept.eq_ignore_ascii_case(&name))
-                || own_profiles(&folder).is_empty()
+                || worktrees::is_set_aside(&folder)
+                || !is_build(&folder)
             {
                 continue;
             }
@@ -97,7 +98,35 @@ fn set_aside(project: &Path, folder: &Path) -> io::Result<Outcome> {
     clear_folder(project, folder, &own_profiles(folder), aside)
 }
 
-/// The folders Cargo locks in this one, which can be one itself; none in what is no build.
+/// Whether the folder is a profile, or has profiles and nothing that is not Cargo's: people put
+/// files of their own under `target` too.
+pub(crate) fn is_build(folder: &Path) -> bool {
+    if folder.join(LOCKS[0]).exists() {
+        return true;
+    }
+    !profiles(folder).is_empty()
+        && fs::read_dir(folder).is_ok_and(|mut entries| {
+            entries.all(|entry| entry.is_ok_and(|entry| is_cargos_own(&entry.path())))
+        })
+}
+
+/// Whether Cargo put this into one of its folders.
+pub(crate) fn is_cargos_own(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match fs::symlink_metadata(path) {
+        Ok(about) if about.is_dir() => name == "doc" || is_build(path),
+        Ok(about) if about.is_file() => [
+            TAG,
+            ".rustc_info.json",
+            ".rustdoc_fingerprint.json",
+            ".future-incompat-report.json",
+        ]
+        .contains(&&*name),
+        _ => false,
+    }
+}
+
+/// The folders Cargo locks in this one, which can be one itself.
 fn own_profiles(folder: &Path) -> Vec<PathBuf> {
     if folder.join(LOCKS[0]).exists() {
         vec![folder.to_path_buf()]
