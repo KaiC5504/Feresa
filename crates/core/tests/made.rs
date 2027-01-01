@@ -1401,6 +1401,7 @@ async fn a_worktree_a_command_in_the_background_adds_is_its_sessions_until_the_c
                 item_id: Some(ItemId(call.into())),
                 started_ms: 1,
                 ended,
+                for_good: false,
             }],
             ..ThreadMeta::default()
         },
