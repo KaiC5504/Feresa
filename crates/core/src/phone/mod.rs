@@ -40,10 +40,10 @@ use std::time::Duration;
 use anyhow::Context;
 use feresa_phone_protocol::{AppInfo, CLOSE_NOT_PAIRED, PushSetup};
 use feresa_protocol::{
-    EventKind, IssueDraft, Method, OnDraftChanged, OnPhoneChanged, OnProjectChanged,
-    OnProjectRemoved, OnSessionChanged, OnSessionRemoved, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, PairedPhone, PhoneLink, PhoneStatus, Project, ProjectRemoved, PushKey, RpcError,
-    ServerFrame, Session, SessionRemoved, Thread, ThreadAlert, ThreadEventData,
+    AfterMerge, EventKind, IssueDraft, Method, OnAfterMergeChanged, OnDraftChanged, OnPhoneChanged,
+    OnProjectChanged, OnProjectRemoved, OnSessionChanged, OnSessionRemoved, OnThreadAlert,
+    OnThreadChanged, OnThreadEvent, PairedPhone, PhoneLink, PhoneStatus, Project, ProjectRemoved,
+    PushKey, RpcError, ServerFrame, Session, SessionRemoved, Thread, ThreadAlert, ThreadEventData,
 };
 use futures_util::future::BoxFuture;
 use iroh::Endpoint;
@@ -788,6 +788,7 @@ enum Heard {
     Session(Session),
     Project(Project),
     Draft(IssueDraft),
+    Suggestion(AfterMerge),
     SessionGone(SessionRemoved),
     ProjectGone(ProjectRemoved),
     Alert(ThreadAlert),
@@ -806,6 +807,7 @@ impl Heard {
             OnThreadChanged::NAME => serde_json::from_value(data).map(Heard::Thread),
             OnSessionChanged::NAME => serde_json::from_value(data).map(Heard::Session),
             OnDraftChanged::NAME => serde_json::from_value(data).map(Heard::Draft),
+            OnAfterMergeChanged::NAME => serde_json::from_value(data).map(Heard::Suggestion),
             OnProjectChanged::NAME => serde_json::from_value(data).map(Heard::Project),
             OnSessionRemoved::NAME => serde_json::from_value(data).map(Heard::SessionGone),
             OnProjectRemoved::NAME => serde_json::from_value(data).map(Heard::ProjectGone),

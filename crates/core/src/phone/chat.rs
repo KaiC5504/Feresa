@@ -1,11 +1,13 @@
 //! A chat a phone has open: its items as they stand, and the rows the phone was last sent.
 
+use std::collections::HashSet;
+
 use feresa_phone_protocol::{
     About, ChatPage, Event, MAX_FRAME, Mark, ReadMark, Row, RowBody, Worked,
 };
 use feresa_protocol::{
-    IssueDraft, Item, Project, ProjectId, Session, Thread, ThreadEvent, ThreadEventData,
-    ThreadSnapshot, ThreadState, TodoEntry,
+    AfterMerge, IssueDraft, Item, Project, ProjectId, Session, Thread, ThreadEvent,
+    ThreadEventData, ThreadSnapshot, ThreadState, TodoEntry,
 };
 
 use super::about;
@@ -35,6 +37,8 @@ pub(super) struct Chat {
     /// The latest list of steps, which may be older than the items here.
     plan: Vec<TodoEntry>,
     told_about: About,
+    /// Suggestions that were looked up since the chat was opened.
+    looked_up: HashSet<String>,
 }
 
 /// An event was missed, so what the phone sees can no longer be kept right.
@@ -125,6 +129,7 @@ impl Chat {
             chats,
             plan,
             told_about: About::default(),
+            looked_up: HashSet::new(),
         };
         chat.told_about = chat.about();
         page.about = Some(chat.told_about.clone());
@@ -179,6 +184,30 @@ impl Chat {
             None => return false,
         }
         true
+    }
+
+    /// As `hear_of_draft`. An older word on one than what is known here counts for nothing.
+    pub fn hear_of_suggestion(&mut self, it: AfterMerge) -> bool {
+        let suggestions = &mut self.place.suggestions;
+        match suggestions.iter_mut().find(|known| known.id == it.id) {
+            Some(known) if it.revision < known.revision => return false,
+            Some(known) => *known = it,
+            None if it.thread_id == self.thread.id || self.looked_up.contains(&it.id) => {
+                suggestions.push(it);
+            }
+            None => return false,
+        }
+        true
+    }
+
+    /// The suggestions shown here that have yet to be looked up: nobody tells of a new one.
+    pub fn unknown_suggestions(&mut self) -> Vec<String> {
+        let known = &self.place.suggestions;
+        let unknown = |id: &&String| known.iter().all(|it| it.id != **id);
+        let ids = rows::suggested(&self.state.items).filter(unknown).cloned();
+        let ids: Vec<String> = ids.collect();
+        let fresh = |id: &String| self.looked_up.insert(id.clone());
+        ids.into_iter().filter(fresh).collect()
     }
 
     fn about(&self) -> About {

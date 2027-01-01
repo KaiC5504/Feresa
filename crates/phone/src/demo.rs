@@ -3,13 +3,14 @@
 use std::time::SystemTime;
 
 use feresa_phone_protocol::{
-    About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, Command, Compacted,
-    Compacting, ContextUse, Cursor, Diff, DiffLine, FileChange, Group, HomeSession, Hunk, Limit,
-    LineKind, Mark, ModelChoice, NoticeKind, NotifyTrouble, OpenIssue, Outcome, PagePoint, PageTab,
-    PcCard, PcCardKind, PcFolders, PcPlace, PlanProgress, PlanState, PlanStep, Prompt,
-    PromptOption, PullMark, PullState, ReadMark, RewindCheck, RewindFile, Rewound, Row, RowBody,
-    RunningTask, StartOptions, StartProject, Step, StepKind, StepState, TaskKind, TermLine,
-    TermRun, TerminalPage, TerminalScreen, TerminalTab, WebPages, Worked, card,
+    About, Ask, AskKind, AskState, CardCommand, ChangedFile, ChatLink, ChatPage, Choice, Command,
+    Compacted, Compacting, ContextUse, Cursor, Diff, DiffLine, FileChange, Group, HomeSession,
+    Hunk, Limit, LineKind, Mark, ModelChoice, NoticeKind, NotifyTrouble, OpenIssue, Outcome,
+    PagePoint, PageTab, PcCard, PcCardKind, PcCardState, PcFolders, PcPlace, PlanProgress,
+    PlanState, PlanStep, Prompt, PromptOption, Proposal, PullMark, PullState, ReadMark,
+    RewindCheck, RewindFile, Rewound, Row, RowBody, RunningTask, StartOptions, StartProject, Step,
+    StepKind, StepState, TaskKind, TermLine, TermRun, TerminalPage, TerminalScreen, TerminalTab,
+    WebPages, Worked, card,
 };
 
 use crate::{
@@ -43,21 +44,21 @@ pub struct Demo {
 }
 
 /// `needs_you`, `calm` (some work, nothing else is new), `working`, `quiet`, `away`, `laptop_off`, `chat`, `question`, `plan`, `unsent`,
-/// `held` (a long command Feresa held), `cards`, `turns`, `thinking`, `compacting`, `rewound`, `no_notify`, `full_screen` (a program that fills the
+/// `held` (a long command Feresa held), `cards`, `proposals`, `turns`, `thinking`, `compacting`, `rewound`, `no_notify`, `full_screen` (a program that fills the
 /// terminal) or `taken` (the owner has the web page); anything else is as `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
     let now = state::ms(SystemTime::now());
     let waiting = match scene.as_str() {
-        "calm" | "working" | "quiet" | "unsent" | "cards" | "turns" | "thinking" | "compacting"
-        | "rewound" | "full_screen" | "taken" => None,
+        "calm" | "working" | "quiet" | "unsent" | "cards" | "proposals" | "turns" | "thinking"
+        | "compacting" | "rewound" | "full_screen" | "taken" => None,
         "question" => Some(question(now)),
         "plan" => Some(plan(now)),
         "held" => Some(held(now)),
         _ => Some(permission(now)),
     };
     let mut sessions = match scene.as_str() {
-        "quiet" | "cards" | "turns" | "rewound" => at_rest(now),
+        "quiet" | "cards" | "proposals" | "turns" | "rewound" => at_rest(now),
         "working" | "unsent" | "thinking" | "compacting" | "full_screen" | "taken" => {
             [at_work(now), at_rest(now)].concat()
         }
@@ -125,6 +126,7 @@ pub fn demo(scene: String) -> Demo {
     let mut chat = match (&waiting, scene.as_str()) {
         (None, "quiet") => page(Mark::Finished, finished(now)),
         (None, "cards") => page(Mark::Finished, cards(now)),
+        (None, "proposals") => page(Mark::Finished, proposals(now)),
         (None, "turns") => page(Mark::Finished, turns(now)),
         (None, "rewound") => page(Mark::Idle, turns(now)[..5].to_vec()),
         (None, "thinking" | "compacting") => page(Mark::Running, thinking(now)),
@@ -563,27 +565,16 @@ fn cards(now: i64) -> Vec<Row> {
             text: text.into(),
             lines: lines(of),
             note: note.into(),
+            state: match id {
+                "posted" => PcCardState::Done,
+                "discarded" => PcCardState::Closed,
+                _ => PcCardState::Open,
+            },
+            proposal: None,
         };
         row(id, now - MINUTE, label, RowBody::Card { card })
     };
     vec![
-        reply(
-            "two",
-            now - 2 * MINUTE,
-            "Fixed. I found one more thing on the way:",
-            false,
-        ),
-        card(
-            "draft",
-            PcCardKind::DraftIssue,
-            "Draft issue",
-            "Rows jump when a file is held",
-            "Holding a row while an upload finishes moves the list under the finger.\n\n\
-             ## Steps\n\n1. Start two uploads\n2. Press and hold the second one\n\n\
-             The first one finishes, and the held row moves up.",
-            &["bug"],
-            "Edit and post it on Studio",
-        ),
         card(
             "batch",
             PcCardKind::IssueBatch,
@@ -618,6 +609,97 @@ fn cards(now: i64) -> Vec<Row> {
             &["D:\\Builds\\old-target", "D:\\Builds\\tmp-116"],
             "Only Studio deletes them",
         ),
+        reply(
+            "two",
+            now - 2 * MINUTE,
+            "Fixed. I found more on the way:",
+            false,
+        ),
+        card(
+            "draft",
+            PcCardKind::DraftIssue,
+            "Draft issue",
+            "Rows jump when a file is held",
+            "Holding a row while an upload finishes moves the list under the finger.\n\n\
+             ## Steps\n\n1. Start two uploads\n2. Press and hold the second one\n\n\
+             The first one finishes, and the held row moves up.",
+            &["bug"],
+            "Edit and post it on Studio",
+        ),
+        card(
+            "posted",
+            PcCardKind::DraftIssue,
+            "#141 Posted",
+            "Names of pinned files are cut off",
+            "A pinned file with a long name shows only its first letters.",
+            &["bug", "looks"],
+            "",
+        ),
+        card(
+            "discarded",
+            PcCardKind::DraftIssue,
+            "Discarded",
+            "Sort the list by size",
+            "",
+            &[],
+            "",
+        ),
+    ]
+}
+
+fn proposals(now: i64) -> Vec<Row> {
+    let card = |id: &str, command: &str, before: Option<&str>, state, note: &str| {
+        let now_runs = before.map(|before| CardCommand {
+            label: "Runs now, until you approve".into(),
+            command: before.into(),
+        });
+        let label = now_runs.as_ref().map(|_| "Runs instead once you approve");
+        let card = PcCard {
+            kind: PcCardKind::Other,
+            label: "After a merge".into(),
+            title: "Run this after a merge in Lighthouse?".into(),
+            text: command.into(),
+            lines: Vec::new(),
+            note: note.into(),
+            state,
+            proposal: Some(Proposal {
+                id: (state == PcCardState::Open).then(|| id.to_owned()),
+                why: "Builds the release and puts it where the app updates from.".into(),
+                now: now_runs,
+                new: CardCommand {
+                    label: label.unwrap_or_default().into(),
+                    command: command.into(),
+                },
+            }),
+        };
+        row(id, now - MINUTE, "After a merge", RowBody::Card { card })
+    };
+    let (old, new) = (
+        "pwsh tools/build.ps1",
+        "pwsh tools/release.ps1 -AfterCI -Keep 3",
+    );
+    vec![
+        card(
+            "approved",
+            old,
+            None,
+            PcCardState::Done,
+            "Runs after every merge",
+        ),
+        card(
+            "declined",
+            "npm run deploy",
+            None,
+            PcCardState::Closed,
+            "Declined",
+        ),
+        reply(
+            "script",
+            now - 2 * MINUTE,
+            "The build script has a new name, so what runs after a merge has to change too.",
+            false,
+        ),
+        card("open", new, Some(old), PcCardState::Open, ""),
     ]
 }
 

@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use feresa_phone_protocol::ChatPage;
 use feresa_protocol::{
-    IssueDraft, Item, ItemBody, Project, ProjectId, RpcError, Session, SessionId, Thread, ThreadId,
-    ThreadItems, ThreadItemsParams, ThreadOpen, ThreadOpenParams, ThreadSnapshot, TodoEntry,
+    AfterMerge, IssueDraft, Item, ItemBody, Project, ProjectId, RpcError, Session, SessionId,
+    Thread, ThreadId, ThreadItems, ThreadItemsParams, ThreadOpen, ThreadOpenParams, ThreadSnapshot,
+    TodoEntry,
 };
 
 use super::about::plan_in;
@@ -15,6 +16,7 @@ use super::rows::{self, Place};
 use crate::Core;
 use crate::events::Conn;
 use crate::github;
+use crate::landing::after;
 use crate::router::no_such_chat;
 use crate::store::{drafts, items, projects, sessions, threads};
 
@@ -62,6 +64,7 @@ pub(super) fn open(
         let project_id = session.project_id.clone();
         let known = plan_in(&snapshot.items).map(<[TodoEntry]>::to_vec);
         let drafts = draft_ids(&snapshot.items);
+        let suggested = rows::suggested(&snapshot.items).cloned().collect();
         let more = core.db(move |db| {
             let plan = match known {
                 Some(plan) => plan,
@@ -78,6 +81,7 @@ pub(super) fn open(
         let (chats, plan, drafts) = more.await?;
         let place = Place {
             drafts,
+            suggestions: suggestions(&core, suggested).await,
             issue_titles: github::known_titles(&core, &project_id).await,
             device: core.phones.own_name(&core),
             ..chat::place_of(&snapshot.thread, &session, project.as_ref())
@@ -121,8 +125,10 @@ pub(super) fn older(
         let thread = core.chat(&thread_id).await?;
         let (session, project) = placed(&core, thread.session_id.clone()).await?;
         let ids = draft_ids(&items);
+        let suggested = rows::suggested(&items).cloned().collect();
         let place = Place {
             drafts: core.db(move |db| read_drafts(db, &ids)).await?,
+            suggestions: suggestions(&core, suggested).await,
             issue_titles: github::known_titles(&core, &session.project_id).await,
             device: core.phones.own_name(&core),
             ..chat::place_of(&thread, &session, project.as_ref())
@@ -157,6 +163,18 @@ fn read_drafts(db: &rusqlite::Connection, ids: &[String]) -> anyhow::Result<Vec<
     ids.iter()
         .filter_map(|id| drafts::get(db, id).transpose())
         .collect()
+}
+
+/// Those that are still kept.
+pub(super) async fn suggestions(core: &Core, ids: Vec<String>) -> Vec<AfterMerge> {
+    let mut found = Vec::new();
+    for id in ids {
+        match after::get(core, id).await {
+            Ok(it) => found.push(it),
+            Err(err) => tracing::debug!("a suggested command was not read: {}", err.message),
+        }
+    }
+    found
 }
 
 /// Whether so few of `items` have rows that a page of them would look empty.

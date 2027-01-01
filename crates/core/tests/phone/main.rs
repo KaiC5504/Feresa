@@ -1,6 +1,7 @@
 //! Phones over a real core and real connections, kept on this PC.
 
 mod acts;
+mod cards;
 mod chats;
 #[path = "../common/mod.rs"]
 mod common;
