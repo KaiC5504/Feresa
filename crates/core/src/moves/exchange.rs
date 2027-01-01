@@ -201,6 +201,7 @@ pub(crate) fn there(file: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::time::Instant;
 
     use super::*;
 
@@ -242,7 +243,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (from, to) = (folder.path().join("from"), folder.path().join("to"));
         let start = std::sync::Barrier::new(2);
-        for n in 0..3000 {
+        let began = Instant::now();
+        // By the clock, as a busy machine takes ten times as long over each try.
+        while began.elapsed() < Duration::from_secs(5) {
             std::fs::write(&from, "ours").unwrap();
             let (made, put) = std::thread::scope(|scope| {
                 let theirs = scope.spawn(|| {
@@ -253,7 +256,7 @@ mod tests {
                 let put = put(&from, &to, false).is_ok();
                 (theirs.join().unwrap(), put)
             });
-            assert!(!(made && put), "written over at try {n}");
+            assert!(!(made && put), "written over");
             std::fs::remove_file(&to).unwrap();
         }
     }

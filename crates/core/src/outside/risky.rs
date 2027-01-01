@@ -1507,7 +1507,8 @@ impl Study {
 
     /// Whether there is no end to how texts lead to each other, which no honest command does.
     fn is_endless(&mut self, text: &str) -> bool {
-        const MOST_READ: usize = 8 << 20;
+        // A debug build is many times slower over it.
+        const MOST_READ: usize = if cfg!(test) { 1 } else { 8 } << 20;
         self.read += text.len() + 64;
         self.found.hides |= self.read > MOST_READ;
         self.read > MOST_READ

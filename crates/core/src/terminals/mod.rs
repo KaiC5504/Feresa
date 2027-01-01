@@ -838,7 +838,9 @@ impl Term {
             Some(host) => core.ssh.sign_in(host).await?,
             None => {
                 let nonce = hook::nonce(&self.stored.id);
-                let hook = hook::script(&self.stored.shell, &nonce, file);
+                // Only tests and trials type into the shells of a dev core.
+                let keeps_history = !core.config.dev;
+                let hook = hook::script(&self.stored.shell, &nonce, file, keeps_history);
                 let run = file.map(|file| run_line(file, &workdir));
                 let lines: Vec<String> = hook.into_iter().chain(run).collect();
                 let mut args = vec![OsString::from("-NoLogo")];

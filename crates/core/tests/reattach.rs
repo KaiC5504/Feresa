@@ -1397,7 +1397,7 @@ impl Client {
 
 #[tokio::test]
 async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
-    let (lab, first, mut a) = Lab::new().await;
+    let (lab, core, mut a) = Lab::new().await;
     let mut chat = a.open(&lab.thread).await;
     let other = ThreadCreateParams {
         session_id: a.session_of_its_own().await,
@@ -1416,7 +1416,8 @@ async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
     let now = now.await;
     assert_eq!(now.unsure, [] as [&str; 0]);
     let whole = running(&now, "start it").unwrap();
-    assert_eq!(whole.item_id, chat.meta.background_tasks[0].item_id);
+    let first = chat.meta.background_tasks[0].item_id.clone();
+    assert_eq!(whole.item_id, first);
 
     // Its shell alone, so that what it started is left without it.
     let shell = whole.pid.unwrap().to_string();
@@ -1434,17 +1435,22 @@ async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
         running(now, "start it").is_some_and(|it| it.inside.len() == 2)
     })
     .await;
-    a.until(&mut chat, |s| idle(s) && s.meta.background_tasks.len() == 2)
-        .await;
-    lab.hand_over(first).await;
+    // One that has ended leaves the list after a while, which can be before this one comes.
+    let second = |s: &ThreadState| {
+        let mut calls = s.meta.background_tasks.iter().map(|it| &it.item_id);
+        calls.find(|it| **it != first).cloned()
+    };
+    a.until(&mut chat, |s| idle(s) && second(s).is_some()).await;
+    let second = second(&chat).unwrap();
+    lab.hand_over(core).await;
 
-    let second = lab.start().await;
-    let mut b = Client::connect(&second).await;
+    let next = lab.start().await;
+    let mut b = Client::connect(&next).await;
     let done = |now: &Programs| now.unsure.is_empty() && running(now, "cmd").is_some();
     let now = b.programs(&lab.thread, done).await;
     let whole = running(&now, "start it").unwrap();
     assert_eq!(whole.kind, ProgramKind::Command);
-    assert_eq!(whole.item_id, chat.meta.background_tasks[1].item_id);
+    assert_eq!(whole.item_id, second);
     let stopped = b.stop_program(&lab.thread, &whole.id).await.unwrap();
     assert!(stopped.ended >= 2, "{stopped:?}");
     let (ping, nested) = (
@@ -1473,7 +1479,7 @@ async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
     assert_eq!((stopped.ended, stopped.left), (1, vec![]));
     let now = b.programs(&lab.thread, |_| true).await;
     assert!(now.programs.iter().all(|it| it.ended.is_some()), "{now:?}");
-    lab.finish(second).await;
+    lab.finish(next).await;
 }
 
 impl Client {
