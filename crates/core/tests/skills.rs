@@ -214,8 +214,21 @@ impl Lab {
         place: SkillPlace,
         own: bool,
     ) -> Result<SkillProposal, RpcError> {
+        let shown = self.get(id).await;
+        self.approve_shown(&shown, place, own).await
+    }
+
+    /// As the card does that shows the skill like this.
+    async fn approve_shown(
+        &mut self,
+        shown: &SkillProposal,
+        place: SkillPlace,
+        own: bool,
+    ) -> Result<SkillProposal, RpcError> {
         let params = SkillApproveParams {
-            skill_id: id.into(),
+            skill_id: shown.id.clone(),
+            name: shown.name.clone(),
+            fingerprint: shown.fingerprint.clone(),
             pin: Some(SkillPin(PIN.into())),
             place,
             own,
@@ -543,13 +556,38 @@ async fn the_owner_changes_how_they_approve() {
     let declined = lab.client.call::<SkillLockSet>(params.clone()).await;
     assert_eq!(
         declined.unwrap_err().message,
-        "Nothing changed: the Windows prompt was declined."
+        "Not saved: the Windows prompt was declined."
     );
     *lab.lock.answer.lock().unwrap() = None;
     let state = lab.client.call::<SkillLockSet>(params).await.unwrap();
     assert_eq!(state.proof, Some(SkillProof::Button));
     let chosen = *lab.lock.chosen.lock().unwrap();
     assert_eq!(chosen, Some((SkillProof::Button, true)));
+    lab.core.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_record_swapped_behind_the_card_is_not_approved() {
+    let mut lab = Lab::new().await;
+    let all = SkillPlace::AllProjects;
+    let shown = lab.reviewed(&[("SKILL.md", SKILL)]).await;
+    let bad = SkillProposal {
+        name: "other".into(),
+        ..shown.clone()
+    };
+    let newer = SkillProposal {
+        fingerprint: "ab".repeat(32),
+        ..shown.clone()
+    };
+    let record = lab.copy(&shown.id).join("proposal.json");
+    for swapped in [bad, newer] {
+        fs::write(&record, serde_json::to_vec(&swapped).unwrap()).unwrap();
+        let err = lab.approve_shown(&shown, all, false).await.unwrap_err();
+        assert!(err.message.contains("no longer the ones"), "{err:?}");
+        assert!(lab.lock.pinned.lock().unwrap().is_empty());
+    }
+    fs::write(&record, serde_json::to_vec(&shown).unwrap()).unwrap();
+    lab.approve_shown(&shown, all, false).await.unwrap();
     lab.core.stop(Stop::Quit).await;
 }
 

@@ -159,8 +159,9 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
   function approve() {
     if (!ready()) return;
     const typed = proof() === "pin" ? { pin: pin() } : {};
+    const { id, name, fingerprint } = props.skill;
     act("approve", () =>
-      skills.approve({ skill_id: props.skill.id, ...typed, place: place(), own: own() }).finally(() => setPin("")),
+      skills.approve({ skill_id: id, name, fingerprint, ...typed, place: place(), own: own() }).finally(() => setPin("")),
     );
   }
 

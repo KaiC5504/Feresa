@@ -213,19 +213,19 @@ impl Service {
     }
 }
 
-/// Runs this very program with `arguments` as an administrator, which Windows asks for at the screen, and waits
+/// Runs `program` with `arguments` as an administrator, which Windows asks for at the screen, and waits
 /// until it ended. Answers whether it said that all went well, and `PermissionDenied` when the prompt is declined.
 ///
 /// With `bring_back` it is for a press the owner just made in the window in front, and is called with that window when
 /// another has its place after the prompt. The prompt belongs to it then: the core has no window, and Windows can
 /// leave the prompt of a program without one blinking in the taskbar.
 pub fn ask_admin(
+    program: &Path,
     arguments: &str,
     bring_back: Option<fn(HWND)>,
     within: Duration,
 ) -> io::Result<bool> {
-    let own = std::env::current_exe()?;
-    let (own, with) = (HSTRING::from(own.as_path()), HSTRING::from(arguments));
+    let (program, with) = (HSTRING::from(program), HSTRING::from(arguments));
     // SAFETY: takes nothing.
     let front = || unsafe { GetForegroundWindow() };
     let asked_in = bring_back.map_or(HWND::default(), |_| front());
@@ -238,7 +238,7 @@ pub fn ask_admin(
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
         hwnd: asked_in,
         lpVerb: w!("runas"),
-        lpFile: PCWSTR(own.as_ptr()),
+        lpFile: PCWSTR(program.as_ptr()),
         lpParameters: PCWSTR(with.as_ptr()),
         nShow: SW_HIDE.0,
         ..Default::default()

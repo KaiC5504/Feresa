@@ -319,6 +319,9 @@ pub(crate) async fn approve(
     let id = params.skill_id;
     let changing = core.skills.changing.lock().await;
     let mut proposal = open(core, &id).await?;
+    if (&params.name, &params.fingerprint) != (&proposal.name, &proposal.fingerprint) {
+        return Err(conflict(FILES_CHANGED));
+    }
     if matches!(proposal.review, SkillReview::Running { .. }) {
         return Err(conflict("The review is still running."));
     }
@@ -385,7 +388,7 @@ pub(crate) async fn set_lock(
         return Err(conflict(NO_LOCK));
     }
     let set = skill_lock.set(params).await;
-    set.map_err(|why| denied("Nothing changed", why))?;
+    set.map_err(|why| denied("Not saved", why))?;
     lock_state(core).await
 }
 

@@ -67,7 +67,7 @@ type SidebarProps = {
   github?: { selected: boolean; onOpen(): void };
   /** The devices' icon button at the foot; `selected` while the Devices page shows, or the Phone page behind it. */
   devices?: { selected: boolean; onOpen(): void };
-  /** The button beside it, for the fonts, text sizes and zoom. */
+  /** The button beside it. */
   onSettings?(): void;
   /** What a paired device looks like. */
   deviceKind?(deviceId: string): DeviceKind;

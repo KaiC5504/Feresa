@@ -15,6 +15,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** What the card shows of the skill, which goes with the approval. */
+const SHOWN = { name: "pdf-tables", fingerprint: "ab" };
 const FILES: Record<string, SkillFileShown> = {
   "SKILL.md": { text: "---\nname: pdf-tables\n---\n", truncated: false },
   "scripts/setup.py": { text: "import subprocess\n\nsubprocess.run(['pip'])\n", truncated: false },
@@ -80,7 +82,7 @@ describe("a skill's card", () => {
     type(FAKE_PIN);
     fireEvent.keyDown(pin(), { key: "Enter" });
     await settle();
-    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", pin: FAKE_PIN, place: "this_project", own: false }]);
+    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", ...SHOWN, pin: FAKE_PIN, place: "this_project", own: false }]);
     card.getByText("Approved for this project. New sessions can use it.");
     expect(card.queryByRole("button")).toBeNull();
   });
@@ -90,7 +92,7 @@ describe("a skill's card", () => {
     expect(card.queryByPlaceholderText("PIN")).toBeNull();
     fireEvent.click(button("Approve"));
     await settle();
-    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", place: "all_projects", own: false }]);
+    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", ...SHOWN, place: "all_projects", own: false }]);
     card.getByText("Approved for all projects. New sessions can use it.");
   });
 
@@ -163,7 +165,7 @@ describe("a skill's card", () => {
     type(FAKE_PIN);
     fireEvent.click(button("Approve"));
     await settle();
-    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", pin: FAKE_PIN, place: "all_projects", own: true }]);
+    expect(sent("skill.approve")).toEqual([{ skill_id: "s-1", ...SHOWN, pin: FAKE_PIN, place: "all_projects", own: true }]);
   });
 
   it("cannot be approved while it is reviewed, and takes the verdict when it comes", async () => {

@@ -21,7 +21,7 @@ export interface ToastAction {
   action: "open" | "allow" | "deny";
 }
 
-/** The parts of the shell that outlive the window, notifications and Quit from the tray. */
+/** The parts of the shell that outlive the window: notifications and Quit from the tray. */
 export interface AppShell {
   notify(n: Notification): Promise<void>;
   exit(): Promise<void>;

@@ -4,6 +4,11 @@ import type { SkillPlace } from "./SkillPlace";
 
 export type SkillApproveParams = { skill_id: string, 
 /**
+ * The name and the files as the card shows them. What the core has on disk is anybody's to
+ * change, and nothing else than what the owner saw may be approved.
+ */
+name: string, fingerprint: string, 
+/**
  * Needed where the owner approves with one.
  */
 pin?: SkillPin, place: SkillPlace, 

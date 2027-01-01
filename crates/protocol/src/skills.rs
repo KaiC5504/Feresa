@@ -169,6 +169,10 @@ pub struct SkillFileShown {
 #[ts(optional_fields)]
 pub struct SkillApproveParams {
     pub skill_id: String,
+    /// The name and the files as the card shows them. What the core has on disk is anybody's to
+    /// change, and nothing else than what the owner saw may be approved.
+    pub name: String,
+    pub fingerprint: String,
     /// Needed where the owner approves with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<SkillPin>,

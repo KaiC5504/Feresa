@@ -368,7 +368,8 @@ pub fn remove() -> ExitCode {
 /// Asks at this device's screen to put it in, for the devices with these keys. Blocks until that is done.
 pub fn set_up(ids: &[String]) -> Result<(), String> {
     let with = format!("screen-install {}", ids.join(" "));
-    match ask_admin(&with, None, ACCEPTED_WITHIN) {
+    let own = std::env::current_exe().map_err(|err| err.to_string())?;
+    match ask_admin(&own, &with, None, ACCEPTED_WITHIN) {
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {

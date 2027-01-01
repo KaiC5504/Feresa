@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use feresa_protocol::{SkillApproval, SkillLockSetParams, SkillLockState, SkillPin, SkillProof};
 use futures_util::future::BoxFuture;
@@ -18,6 +19,8 @@ use crate::store::now_ms;
 
 pub(super) const SCRIPT: &str = "pin.ps1";
 const APPROVED: &str = "approved.json";
+/// The script reads a few hundred small files.
+pub(super) const APPROVES_WITHIN: Duration = Duration::from_secs(60);
 /// Beside Claude Code's managed settings, which it reads there whatever the environment says.
 pub(super) const LOCK: &str = r"C:\Program Files\ClaudeCode\skill-lock";
 
@@ -108,13 +111,14 @@ impl Kept {
         }
     }
 
-    /// Sets it up, or sets it up anew, and answers with the key for the first choice.
-    async fn set_up(self) -> Result<String, Denied> {
+    /// Sets it up, or with `again` has the one there forget the PIN, and answers with the key for the
+    /// first choice.
+    async fn set_up(self, again: bool) -> Result<String, Denied> {
         let key = new_token().map_err(io::Error::other)?;
         let hash = hash_of(&key);
         blocking(move || match self {
             #[cfg(windows)]
-            Self::Service => super::service::set_up(&hash),
+            Self::Service => super::service::set_up(&hash, again),
             Self::Here { private, .. } => {
                 fs::create_dir_all(&private)?;
                 Ok(Keeper::begin(&private, &hash)?)
@@ -205,14 +209,15 @@ impl SkillLock for SystemSkillLock {
             if to.proof == SkillProof::Pin && !to.pin.as_ref().is_some_and(is_fit) {
                 return Err(Denied::PinUnfit);
             }
-            let is_new = match state.await {
-                Ok(state) => state.proof.is_none(),
-                // One that does not answer is set up anew, unless the owner thinks that it does.
-                Err(why) if to.current_pin.is_some() => return Err(why),
-                Err(_) => true,
-            };
+            // One that does not answer is set up anew, unless the owner thinks that it does.
+            let is_new = !to.reset
+                && match state.await {
+                    Ok(state) => state.proof.is_none(),
+                    Err(why) if to.current_pin.is_some() => return Err(why),
+                    Err(_) => true,
+                };
             let key = if to.reset || is_new {
-                Some(kept.clone().set_up().await?)
+                Some(kept.clone().set_up(to.reset).await?)
             } else {
                 None
             };
@@ -286,7 +291,8 @@ pub(super) fn run_script(script: &Path, skill: &Skill) -> Result<(), Denied> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let ended = feresa_agents::spawn_alone_std(&mut powershell)?.wait()?;
+    let started = feresa_agents::spawn_alone_std(&mut powershell)?;
+    let ended = wait_for(started)?;
     match ended.code() {
         Some(0) => Ok(()),
         // What `pin.ps1` ends with when the files are not the ones with this fingerprint.
@@ -294,6 +300,23 @@ pub(super) fn run_script(script: &Path, skill: &Skill) -> Result<(), Denied> {
         code => Err(Denied::Failed {
             message: format!("the skill lock failed ({})", code.unwrap_or(-1)),
         }),
+    }
+}
+
+/// Nobody else is answered meanwhile, so a script that hangs is ended.
+#[cfg(windows)]
+fn wait_for(mut script: std::process::Child) -> io::Result<std::process::ExitStatus> {
+    let since = std::time::Instant::now();
+    loop {
+        if let Some(ended) = script.try_wait()? {
+            return Ok(ended);
+        }
+        if since.elapsed() > APPROVES_WITHIN {
+            script.kill()?;
+            script.wait()?;
+            return Err(io::Error::other("the skill lock took too long"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

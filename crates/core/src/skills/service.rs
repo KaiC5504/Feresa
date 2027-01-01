@@ -16,7 +16,7 @@ use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::{sleep, timeout};
 
 use super::keeper::{Ask, Denied, Keeper, Said};
-use super::lock::{LOCK, SCRIPT, run_script};
+use super::lock::{APPROVES_WITHIN, LOCK, SCRIPT, run_script};
 use crate::lock;
 use crate::store::now_ms;
 
@@ -33,8 +33,6 @@ const LOG: &str = "service.log";
 const MAX_FRAME: u32 = 64 << 10;
 /// How long a client may take to ask, and to read its answer.
 const PATIENCE: Duration = Duration::from_secs(10);
-/// The script reads a few hundred small files.
-const APPROVED_WITHIN: Duration = Duration::from_secs(60);
 /// How long the owner may take to say yes, and the work after it.
 const ACCEPTED_WITHIN: Duration = Duration::from_secs(180);
 /// How long a service that was just started may take to listen.
@@ -57,7 +55,7 @@ fn log(line: &str) {
 pub fn service() -> ExitCode {
     feresa_service::run(Runs {
         service: &SERVICE,
-        tidy: APPROVED_WITHIN,
+        tidy: APPROVES_WITHIN,
         log,
         work: || Box::pin(listen()),
     })
@@ -78,7 +76,7 @@ async fn listen() -> io::Result<()> {
         while talks.try_join_next().is_some() {}
         talks.spawn(talk(pipe, keeper.clone()));
     }
-    let _ = timeout(APPROVED_WITHIN, talks.join_all()).await;
+    let _ = timeout(APPROVES_WITHIN, talks.join_all()).await;
     Ok(())
 }
 
@@ -136,19 +134,28 @@ pub(super) async fn ask(ask: Ask) -> io::Result<Said> {
     });
     let gone = |_| io::Error::other("its Windows service “Feresa skill approval” does not answer");
     let pipe = pipe.await.map_err(gone)??;
-    timeout(APPROVED_WITHIN + PATIENCE, exchange(pipe, &ask))
+    timeout(APPROVES_WITHIN + PATIENCE, exchange(pipe, &ask))
         .await
         .map_err(gone)?
 }
 
 /// Has the owner allow at the Windows prompt that the service is put in, or put in anew. The first choice after that
 /// has to come with the key that has this hash. Blocks until that is done.
-pub(super) fn set_up(key_hash: &str) -> Result<(), Denied> {
+///
+/// With `again` the program that is in already does it: nobody but an administrator can have changed that one, which
+/// does not hold for the folder this one runs from.
+pub(super) fn set_up(key_hash: &str, again: bool) -> Result<(), Denied> {
+    let installed = home().join(PROGRAM);
+    let program = if again && installed.exists() {
+        installed
+    } else {
+        std::env::current_exe()?
+    };
     let bring_back = |window: windows::Win32::Foundation::HWND| {
         crate::programs::behind::bring_to_front(window.0);
     };
     let with = format!("skills-install {key_hash}");
-    match ask_admin(&with, Some(bring_back), ACCEPTED_WITHIN) {
+    match ask_admin(&program, &with, Some(bring_back), ACCEPTED_WITHIN) {
         Ok(true) => Ok(()),
         Ok(false) => {
             let why = fs::read_to_string(home().join(SAID)).unwrap_or_default();
@@ -179,7 +186,9 @@ fn put_in(key_hash: &str) -> Result<(), String> {
         .map_err(|err| why("the one from before does not stop")(err.into()))?;
     let own = std::env::current_exe().map_err(why("the program was not found"))?;
     let program = home.join(PROGRAM);
-    once_free(|| fs::copy(&own, &program)).map_err(why("the program could not be copied"))?;
+    if own != program {
+        once_free(|| fs::copy(&own, &program)).map_err(why("the program could not be copied"))?;
+    }
     Keeper::begin(&private, key_hash).map_err(why("the choice could not be kept"))?;
     SERVICE
         .start(&program)
@@ -191,7 +200,7 @@ pub fn install(key_hash: &str) -> ExitCode {
     let done = put_in(key_hash);
     let program = home().join(PROGRAM);
     if done.is_err() && SERVICE.is_set_up() && program.exists() {
-        // The one from before works on.
+        // The one from before stays, though it may have forgotten the PIN.
         let _ = SERVICE.start(&program);
     }
     let why = done.as_ref().err().map_or("", String::as_str);

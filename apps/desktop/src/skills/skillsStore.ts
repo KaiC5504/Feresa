@@ -15,7 +15,7 @@ function createSkillsStore(conn: Connection) {
   const { keep, entry, reload, act } = createEntries<SkillProposal>(conn, (id) => conn.request("skill.get", { skill_id: id }));
   conn.on("skill.changed", keep);
 
-  /** The skill lock as it was last told, or why it cannot be read; neither while that is under way. */
+  /** The skill lock as it was last told, or why it cannot be read; neither until the first answer. */
   const [lock, setLock] = createSignal<{ value?: SkillLockState; problem?: string }>({});
   let asks = 0;
   async function readLock() {
