@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use feresa_phone_protocol::{HomeSession, OtherDevice, PushSetup};
 
-use crate::device::{Device, Knows, Own};
+use crate::device::{Device, Own};
 use crate::saved::{self, Pairing};
 use crate::state::News;
 use crate::{HomeView, LinkPath, LinkState, PairedDevice, PhoneError, Transfer, home, lock};
@@ -27,8 +27,8 @@ pub struct All {
 struct Held {
     /// The first is always there, paired or not.
     devices: Vec<Arc<Device>>,
-    /// The device each chat is on, as notifications said.
-    said: HashMap<String, String>,
+    /// The device each chat is on, as notifications said, and when they did.
+    said: HashMap<String, (String, i64)>,
     /// There is one more device, or one less.
     changed: bool,
     /// Open chats of devices that went.
@@ -121,15 +121,32 @@ impl All {
             return devices.remove(0);
         }
         let said = self.held().said.get(thread_id).cloned();
-        let is_said = |device: &Device| said.as_ref().is_some_and(|id| device.is(id));
+        let is_said = |device: &Device| said.as_ref().is_some_and(|(id, _)| device.is(id));
+        let counts = counts_on(&devices, thread_id);
+        if let Some((device, session, told)) = &counts
+            && session.moved_to.is_none()
+        {
+            // A notification can tell of a move before Home here has heard of it.
+            let later = said
+                .as_ref()
+                .is_some_and(|(_, at)| Some(*at) > told.seen_ms);
+            let sayer = devices.iter().find(|it| later && is_said(it));
+            return sayer.unwrap_or(device).clone();
+        }
+        let has_newest =
+            |device: &Arc<Device>| counts.as_ref().is_some_and(|it| Arc::ptr_eq(&it.0, device));
         let connected = |device: &Device| {
             let link = device.shared.lock().link_state;
             matches!(link, LinkState::Connected { .. })
         };
         let sure = |device: &Arc<Device>| {
             let knows = device.knows(thread_id);
-            let first = knows == Knows::Lists;
-            (first, is_said(device), knows, connected(device))
+            (
+                is_said(device),
+                knows,
+                has_newest(device),
+                connected(device),
+            )
         };
         let mut best = devices.remove(0);
         for device in devices {
@@ -147,8 +164,18 @@ impl All {
         open.next().unwrap_or_else(|| self.with_chat(thread_id))
     }
 
-    pub fn said(&self, thread_id: String, device: String) {
-        self.held().said.insert(thread_id, device);
+    /// Closes the chat on every device but this one: its session moved while it was open.
+    pub fn leave_elsewhere(&self, device: &Arc<Device>, thread_id: &str) {
+        let others = self.every().into_iter();
+        for other in others.filter(|it| !Arc::ptr_eq(it, device)) {
+            other.shared.with(|state| state.close_chat(thread_id));
+        }
+    }
+
+    /// `at_ms` is when that was so, without one now.
+    pub fn said(&self, thread_id: String, device: String, at_ms: Option<i64>) {
+        let at_ms = at_ms.unwrap_or_else(|| self.first().shared.lock().now_ms());
+        self.held().said.insert(thread_id, (device, at_ms));
     }
 
     /// Changes them all with the list locked: a device that is met meanwhile takes after the first.
@@ -197,12 +224,17 @@ impl All {
         let mut all = views.remove(0);
         if !views.is_empty() {
             all.link = self.link();
-            let mut homes = vec![std::mem::take(&mut all.sessions)];
+            let told = |view: &HomeView| Told {
+                current: view.current,
+                seen_ms: view.seen_ms,
+            };
+            let mut homes = vec![(told(&all), std::mem::take(&mut all.sessions))];
             for view in views {
+                let told = told(&view);
                 all.current |= view.current;
                 all.seen_ms = all.seen_ms.max(view.seen_ms);
                 all.waiting.extend(view.waiting);
-                homes.push(view.sessions);
+                homes.push((told, view.sessions));
             }
             all.waiting.sort_by_key(|message| message.at_ms);
             let ids = devices.iter().map(|device| device.id.as_str());
@@ -376,51 +408,131 @@ fn nearness(link: LinkState) -> u8 {
     }
 }
 
+/// How fresh what a device told of its Home is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Told {
+    /// It tells of every change there.
+    pub current: bool,
+    pub seen_ms: Option<i64>,
+}
+
+/// Whether `new` knows better than `old` where their session is now.
+fn is_newer(new: (&HomeSession, Told), old: (&HomeSession, Told)) -> bool {
+    // Handing it over raises the number on the device it leaves, which then counts as it did
+    // before: the one it went to may not have said yet that it runs there.
+    let epoch = |session: &HomeSession| {
+        let left = u64::from(session.moved_to.is_some());
+        session.epoch.map(|epoch| epoch.saturating_sub(left))
+    };
+    let ((new, told), (old, was)) = (new, old);
+    if let (Some(new), Some(old)) = (epoch(new), epoch(old))
+        && new != old
+    {
+        return new > old;
+    }
+    if new.moved_to.is_some() != old.moved_to.is_some() {
+        return old.moved_to.is_some();
+    }
+    if told.current && was.current {
+        // On its way, it works on the device it leaves and is quiet on the other.
+        return new.group < old.group;
+    }
+    told > was
+}
+
 /// The sessions of every device in one list, and the device of each. One that moved is on both
 /// its devices, and counts where it is now.
 fn as_one<'a>(
-    homes: impl Iterator<Item = (&'a str, Vec<HomeSession>)>,
+    homes: impl Iterator<Item = (&'a str, (Told, Vec<HomeSession>))>,
 ) -> (Vec<HomeSession>, HashMap<String, String>) {
-    let mut sessions: Vec<HomeSession> = Vec::new();
-    let mut on: HashMap<String, String> = HashMap::new();
-    for (device, home) in homes {
+    let mut newest: HashMap<String, (&str, Told, HomeSession)> = HashMap::new();
+    for (device, (told, home)) in homes {
         for session in home {
-            let there = sessions
-                .iter_mut()
-                .find(|it| it.session_id == session.session_id);
-            let id = session.session_id.clone();
-            match there {
-                Some(there) if there.moved_to.is_some() => *there = session,
-                Some(_) => continue,
-                None => sessions.push(session),
+            let known = newest.get(&session.session_id);
+            if known.is_none_or(|(_, was, old)| is_newer((&session, told), (old, *was))) {
+                newest.insert(session.session_id.clone(), (device, told, session));
             }
-            on.insert(id, device.to_owned());
         }
     }
+    let on = newest.iter();
+    let on = on.map(|(id, (device, ..))| (id.clone(), (*device).to_owned()));
+    let on = on.collect();
+    let mut sessions: Vec<HomeSession> = newest.into_values().map(|(.., it)| it).collect();
     home::sort(&mut sessions);
     (sessions, on)
 }
 
+/// The newest copy of the session a chat is in, and its device.
+fn counts_on(devices: &[Arc<Device>], thread_id: &str) -> Option<(Arc<Device>, HomeSession, Told)> {
+    let mut ids = devices.iter();
+    let id = ids.find_map(|device| device.shared.lock().session_of(thread_id))?;
+    let copies = devices.iter().filter_map(|device| {
+        let state = device.shared.lock();
+        let session = state.home().iter().find(|it| it.session_id == id)?;
+        Some((device.clone(), session.clone(), state.told()))
+    });
+    copies.reduce(
+        |old, new| match is_newer((&new.1, new.2), (&old.1, old.2)) {
+            true => new,
+            false => old,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use feresa_phone_protocol::Group;
+
     use super::*;
+
+    const NOW: Told = Told {
+        current: true,
+        seen_ms: Some(9),
+    };
+
+    fn off(seen_ms: i64) -> Told {
+        Told {
+            current: false,
+            seen_ms: Some(seen_ms),
+        }
+    }
+
+    fn session(id: &str, moved_to: Option<&str>, epoch: impl Into<Option<u64>>) -> HomeSession {
+        HomeSession {
+            session_id: id.into(),
+            moved_to: moved_to.map(Into::into),
+            epoch: epoch.into(),
+            ..HomeSession::default()
+        }
+    }
+
+    /// The device that counts, whichever of the two is first in the list.
+    fn counts(pc: (Told, HomeSession), laptop: (Told, HomeSession)) -> String {
+        let mut homes = vec![
+            ("pc", (pc.0, vec![pc.1])),
+            ("laptop", (laptop.0, vec![laptop.1])),
+        ];
+        let (_, on) = as_one(homes.clone().into_iter());
+        homes.reverse();
+        let (sessions, turned) = as_one(homes.into_iter());
+        assert_eq!((sessions.len(), &on), (1, &turned));
+        on["it"].clone()
+    }
 
     #[test]
     fn a_session_that_moved_counts_where_it_is_now() {
-        let session = |id: &str, moved_to: Option<&str>, at_ms| HomeSession {
-            session_id: id.into(),
-            moved_to: moved_to.map(Into::into),
-            at_ms,
-            ..HomeSession::default()
-        };
+        let at = |session, at_ms| HomeSession { at_ms, ..session };
         let pc = vec![
-            session("went", Some("Laptop"), 1),
-            session("came", None, 4),
-            session("gone", Some("Third"), 2),
+            at(session("went", Some("Laptop"), None), 1),
+            at(session("came", None, None), 4),
+            at(session("gone", Some("Third"), None), 2),
         ];
-        let laptop = vec![session("went", None, 3), session("came", Some("PC"), 1)];
+        let laptop = vec![
+            at(session("went", None, None), 3),
+            at(session("came", Some("PC"), None), 1),
+        ];
         for turned in [false, true] {
-            let mut homes = vec![("pc", pc.clone()), ("laptop", laptop.clone())];
+            let mut homes = vec![("pc", (NOW, pc.clone())), ("laptop", (NOW, laptop.clone()))];
             if turned {
                 homes.reverse();
             }
@@ -428,6 +540,48 @@ mod tests {
             let ids: Vec<&str> = sessions.iter().map(|it| it.session_id.as_str()).collect();
             assert_eq!(ids, ["came", "went", "gone"]);
             assert_eq!((on["came"].as_str(), on["went"].as_str()), ("pc", "laptop"));
+        }
+    }
+
+    #[test]
+    fn an_old_copy_from_before_a_move_does_not_count() {
+        let here = |epoch| session("it", None, epoch);
+        let gone = |to, epoch| session("it", Some(to), epoch);
+        for told in [NOW, off(1)] {
+            assert_eq!(counts((off(5), here(0)), (told, here(1))), "laptop");
+            // It came back, and the laptop has not been heard since.
+            assert_eq!(counts((told, here(2)), (off(5), here(1))), "pc");
+            assert_eq!(counts((told, here(2)), (off(5), gone("PC", 1))), "pc");
+            // It went on to a device not heard yet.
+            assert_eq!(
+                counts((off(5), here(0)), (told, gone("Third", 2))),
+                "laptop"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_on_its_way_counts_where_it_works() {
+        let leaves = HomeSession {
+            group: Group::Working,
+            ..session("it", None, 2)
+        };
+        let arrives = || session("it", None, 2);
+        assert_eq!(counts((NOW, leaves.clone()), (NOW, arrives())), "pc");
+        assert_eq!(counts((off(5), leaves), (NOW, arrives())), "laptop");
+        let left = session("it", Some("Laptop"), 3);
+        assert_eq!(counts((NOW, left), (NOW, arrives())), "laptop");
+    }
+
+    #[test]
+    fn without_a_number_the_device_heard_last_counts() {
+        let here = |epoch: Option<u64>| session("it", None, epoch);
+        for epoch in [None, Some(1)] {
+            assert_eq!(counts((off(5), here(None)), (NOW, here(epoch))), "laptop");
+            assert_eq!(
+                counts((off(5), here(None)), (off(6), here(epoch))),
+                "laptop"
+            );
         }
     }
 }

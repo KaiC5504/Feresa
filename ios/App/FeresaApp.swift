@@ -93,7 +93,8 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         switch response.actionIdentifier {
         case "allow": await answer(thread, item, device, allow: true)
         case "deny": await answer(thread, item, device, allow: false)
-        case UNNotificationDefaultActionIdentifier: Model.shared.show(thread: thread, item: item, on: device)
+        case UNNotificationDefaultActionIdentifier:
+            Model.shared.show(thread: thread, item: item, on: device, since: response.notification.date)
         default: break
         }
     }

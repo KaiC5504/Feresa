@@ -386,6 +386,7 @@ impl Model {
                 SessionPlace::Moved { device, .. } => Some(device.clone()),
                 _ => None,
             },
+            epoch: Some(session.epoch),
             ..HomeSession::default()
         };
         if let Some((group, mark, line)) = elsewhere {

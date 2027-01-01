@@ -50,6 +50,11 @@ more_issues?: Array<GithubLink>,
  */
 pull?: GithubLink, place?: SessionPlace, 
 /**
+ * How many times it changed hands between devices. Of two devices with a copy, the one with
+ * the higher number knows better where it runs.
+ */
+epoch?: number, 
+/**
  * The name of the project this chat without one became.
  */
 became?: string, created_ms: number, updated_ms: number, };
