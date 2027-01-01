@@ -404,10 +404,9 @@ async fn a_session_that_moved_while_the_phone_was_away_is_on_its_new_device() {
     assert_eq!(phone.home().on["one"], laptop_id, "it is kept");
 }
 
-#[tokio::test]
-async fn a_session_deleted_where_it_went_does_not_come_back_where_it_was() {
-    let (dir, key) = (tempdir().unwrap(), new_key());
-    let (phone, pc, _, laptop) = away_for_a_move(dir.path(), &key).await;
+/// The same, once the app has shown the session on the laptop and it was deleted there.
+async fn deleted_after_a_move(dir: &Path, key: &[u8]) -> (TestPhone, Off, Pc) {
+    let (phone, pc, _, laptop) = away_for_a_move(dir, key).await;
     let laptop_id = laptop.endpoint.id().to_string();
     soon(phone.connect()).await;
     until("the app shows it on the laptop", || {
@@ -416,23 +415,57 @@ async fn a_session_deleted_where_it_went_does_not_come_back_where_it_was() {
         on == Some(&laptop_id)
     })
     .await;
+    laptop.said().home.retain(|it| it.session_id != "one");
     laptop.tell(Event::Home {
         changed: Vec::new(),
         removed: vec!["one".into()],
     });
-    laptop.said().home.retain(|it| it.session_id != "one");
     until("the laptop has it no more", || {
-        !phone.home().on.values().any(|id| *id == laptop_id) || sessions(&phone) == ["two"]
+        phone.home().on.get("one") != Some(&laptop_id)
     })
     .await;
+    (phone, pc, laptop)
+}
+
+#[tokio::test]
+async fn a_session_deleted_where_it_went_does_not_come_back_where_it_was() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, pc, laptop) = deleted_after_a_move(dir.path(), &key).await;
     assert_eq!(sessions(&phone), ["two"]);
     assert_eq!(soon(phone.delete_session("one".into())).await, Ok(None));
     drop(phone);
-
     let phone = TestPhone::new(dir.path(), &key);
     assert_eq!(sessions(&phone), ["two"], "it is back after a start");
-    // What the PC says itself counts again.
-    let _pc = pc.on().await;
+
+    // The PC goes on listing what has left it.
+    let pc = pc.on().await;
+    pc.said().home = vec![moved(Group::Quiet, Some("Laptop"), 1)];
+    soon(phone.connect()).await;
+    all_there(&phone).await;
+    drop(phone);
+    let _laptop = laptop.off().await;
+    let phone = TestPhone::new(dir.path(), &key);
+    soon(phone.connect()).await;
+    until("only the PC is there", || {
+        phone.devices()[0].current && off(&phone) == [false, true]
+    })
+    .await;
+    assert_eq!(sessions(&phone), ["two"], "the PC brought it back");
+
+    pc.tell(Event::Home {
+        changed: vec![moved(Group::Quiet, Some("Third"), 3)],
+        removed: Vec::new(),
+    });
+    until("it was back and went on", || sessions(&phone).len() == 2).await;
+}
+
+#[tokio::test]
+async fn a_session_its_device_has_counts_whatever_was_seen_elsewhere() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, pc, _laptop) = deleted_after_a_move(dir.path(), &key).await;
+    assert_eq!(sessions(&phone), ["two"]);
+    let pc = pc.on().await;
+    pc.said().home = vec![moved(Group::Quiet, None, 0)];
     soon(phone.connect()).await;
     until("the PC tells of it", || sessions(&phone).len() == 2).await;
 }

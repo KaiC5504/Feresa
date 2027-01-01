@@ -3,7 +3,7 @@
 
 mod answers;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -113,8 +113,9 @@ pub struct State {
     home: Vec<HomeSession>,
     /// When `home` was last true; while the PC tells it of every change that is now.
     seen_ms: Option<i64>,
-    /// Sessions of `home` that are old copies: a newer one was seen on another device.
-    passed: HashSet<String>,
+    /// Sessions of `home` that are old copies, by the epoch of a newer one that was seen on another
+    /// device.
+    passed: HashMap<String, u64>,
     /// This connection has told Home, so `home` is how things are.
     home_told: bool,
     /// The PC could not be reached, and has not told Home since.
@@ -256,6 +257,10 @@ impl Drop for Need {
     }
 }
 
+fn is_below(session: &HomeSession, newest: u64) -> bool {
+    home::epoch(session).is_some_and(|epoch| epoch < newest)
+}
+
 pub fn ms(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -285,7 +290,7 @@ impl State {
             failures: 0,
             home: Vec::new(),
             seen_ms: None,
-            passed: HashSet::new(),
+            passed: HashMap::new(),
             home_told: false,
             off: false,
             placed: false,
@@ -540,23 +545,23 @@ impl State {
     /// The sessions of Home but for old copies.
     pub fn counting(&self) -> impl Iterator<Item = &HomeSession> {
         let sessions = self.home.iter();
-        sessions.filter(|session| !self.passed.contains(&session.session_id))
+        sessions.filter(|session| !self.passed.contains_key(&session.session_id))
     }
 
-    /// Passes over the copies older than `newest` says; `true` when there is one more. Not one the
-    /// PC says now that it has: a move that failed ends so.
+    /// Passes over the copies older than `newest` says; `true` when that is news. Not one the PC
+    /// says now that it has: a move that failed ends so.
     pub fn pass_copies_below(&mut self, newest: &HashMap<String, u64>) -> bool {
         let current = self.is_current();
-        let before = self.passed.len();
+        let mut more = false;
         for session in &self.home {
-            let id = &session.session_id;
-            let epochs = home::epoch(session).zip(newest.get(id));
-            let is_old = epochs.is_some_and(|(epoch, newest)| epoch < *newest);
-            if is_old && !(current && session.moved_to.is_none()) {
-                self.passed.insert(id.clone());
+            let Some(newest) = newest.get(&session.session_id) else {
+                continue;
+            };
+            if is_below(session, *newest) && !(current && session.moved_to.is_none()) {
+                let before = self.passed.insert(session.session_id.clone(), *newest);
+                more |= before != Some(*newest);
             }
         }
-        let more = self.passed.len() > before;
         self.unsaved.home |= more;
         more
     }
@@ -920,10 +925,6 @@ impl State {
     pub fn take_event(&mut self, event: Event) {
         match event {
             Event::Home { changed, removed } => {
-                let said = changed.iter().map(|session| &session.session_id);
-                for id in said.chain(&removed) {
-                    self.passed.remove(id);
-                }
                 self.home.retain(|have| {
                     !removed.contains(&have.session_id)
                         && changed.iter().all(|new| new.session_id != have.session_id)
@@ -992,6 +993,12 @@ impl State {
     }
 
     fn home_changed(&mut self) {
+        // One that left the PC stays on its Home as it was.
+        let home = &self.home;
+        self.passed.retain(|id, newest| {
+            let said = home.iter().find(|session| session.session_id == *id);
+            said.is_some_and(|it| it.moved_to.is_some() && is_below(it, *newest))
+        });
         home::sort(&mut self.home);
         self.news.home = true;
         self.unsaved.home = true;
@@ -1046,7 +1053,6 @@ impl State {
                     &format!("told, sessions: {}", sessions.len()),
                 );
                 self.home = sessions;
-                self.passed.clear();
                 self.home_told = true;
                 self.off = false;
                 self.home_changed();

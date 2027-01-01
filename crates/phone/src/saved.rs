@@ -1,7 +1,7 @@
 //! What survives the app being closed. A file is written whole beside its place and then
 //! renamed into it; one that cannot be read counts as missing.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -62,9 +62,9 @@ pub struct SavedHome {
     pub seen_ms: Option<i64>,
     #[serde(default)]
     pub off: bool,
-    /// Those of `sessions` that were seen on another device since.
+    /// As in `State`.
     #[serde(default)]
-    pub passed: HashSet<String>,
+    pub passed: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

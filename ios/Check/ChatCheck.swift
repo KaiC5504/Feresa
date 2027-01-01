@@ -187,6 +187,12 @@ final class ChatCheck: XCTestCase {
         XCTAssert(send.waitForExistence(timeout: 10), "a message its agent left unread can't be sent again")
         send.tap()
         XCTAssert(next.waitForExistence(timeout: 2), "the second press did nothing")
+        back()
+        // Its agent ends meanwhile, and the next one already runs.
+        sleep(8)
+        open("queued-600")
+        XCTAssert(waits.waitForExistence(timeout: 5), "it says that Claude has a message that waits")
+        XCTAssert(send.exists)
     }
 
     @MainActor
