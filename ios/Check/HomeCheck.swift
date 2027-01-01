@@ -57,6 +57,89 @@ final class HomeCheck: XCTestCase {
     }
 
     @MainActor
+    func testQuietIsArrangedByHand() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "quiet"]
+        app.launch()
+        @MainActor func project(_ name: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name + ", ")).firstMatch
+        }
+        @MainActor func session(_ name: String) -> XCUIElement { app.staticTexts[name].firstMatch }
+        @MainActor func drag(_ row: XCUIElement, at dx: Double = 0.4, by: Double, hold: TimeInterval = 0.7) {
+            let from = row.coordinate(withNormalizedOffset: .init(dx: dx, dy: 0.5))
+            from.press(
+                forDuration: hold, thenDragTo: from.withOffset(.init(dx: 0, dy: by)), withVelocity: 300, thenHoldForDuration: 0.8)
+            sleep(1)
+        }
+        let light = project("Lighthouse"), harbor = project("Harbor")
+        XCTAssert(light.waitForExistence(timeout: 20), "Quiet did not show")
+        XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "the newest is not first at first")
+        let above = light.frame.minY
+        drag(light, by: 500)
+        XCTAssertEqual(harbor.frame.minY, above, accuracy: 1, "a held project did not go below the other")
+        XCTAssertEqual(light.frame.minY, harbor.frame.maxY, accuracy: 2, "it did not stay at the card's end")
+        XCTAssertFalse(app.buttons["Back"].exists)
+        XCTAssertEqual(light.value as? String, "Closed", "letting go opened it")
+
+        light.tap()
+        let readme = session("Shorter readme"), table = session("Sort the tide table")
+        XCTAssert(readme.waitForExistence(timeout: 5), "a tap does not open it any more")
+        let names = ["Shorter readme", "Offline maps", "Faster start", "Moon phases"].filter { session($0).exists }
+        XCTAssertGreaterThan(names.count, 2, "its sessions are not there: \(names)")
+        XCTAssertFalse(table.exists)
+        drag(readme, by: 600)
+        XCTAssertGreaterThan(readme.frame.minY, session(names.last ?? "").frame.minY, "a held session did not go below the others")
+        XCTAssertFalse(app.buttons["Back"].exists, "letting go opened its chat")
+
+        app.buttons["Arrange"].firstMatch.tap()
+        XCTAssert(app.buttons["Done"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "quiet-arrange.png"))
+        let card = harbor.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: card.maxX - 26, dy: light.frame.midY)).press(
+            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: card.maxX - 26, dy: 40)),
+            withVelocity: 300, thenHoldForDuration: 0.3)
+        sleep(1)
+        XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "its grip does not move it")
+        XCTAssertLessThan(readme.frame.minY, harbor.frame.minY, "its sessions did not go with it")
+        XCTAssertGreaterThan(readme.frame.minY, light.frame.minY)
+
+        app.terminate()
+        app.launchArguments = ["-Screen", "quiet", "-KeepOrder", "YES"]
+        app.launch()
+        XCTAssert(light.waitForExistence(timeout: 20))
+        light.tap()
+        XCTAssert(readme.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(readme.frame.minY, session(names.last ?? "").frame.minY, "the order is gone after a restart")
+        app.buttons["Arrange"].firstMatch.tap()
+        app.buttons["Back to newest first"].firstMatch.tap()
+        sleep(1)
+        XCTAssertLessThan(readme.frame.minY, session(names.last ?? "").frame.minY, "the newest is not first again")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssert(app.buttons["Arrange"].firstMatch.waitForExistence(timeout: 5))
+
+        harbor.tap()
+        let font = session("Try another font"), sketch = session("First sketch")
+        XCTAssert(font.waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertGreaterThan(sketch.frame.maxY, app.frame.height - 100, "the list is too short to scroll")
+        let line = harbor.frame.minY
+        font.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.7, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.4, dy: 0.97)), withVelocity: 300,
+            thenHoldForDuration: 2)
+        sleep(1)
+        XCTAssertLessThan(harbor.frame.minY, line - 50, "the page did not scroll under a finger at its end")
+        XCTAssertGreaterThan(font.frame.minY, sketch.frame.minY, "it did not go below those that were out of sight")
+        font.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.7, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.4, dy: 0.02)), withVelocity: 300,
+            thenHoldForDuration: 3)
+        sleep(1)
+        XCTAssertLessThan(font.frame.minY, table.frame.minY, "it did not come back up")
+        XCTAssertGreaterThan(font.frame.minY, harbor.frame.maxY, "a session left its project")
+    }
+
+    @MainActor
     func testTheSessionsOfADeviceThatIsOffFoldBelow() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-Screen", "home"]
