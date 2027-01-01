@@ -45,11 +45,9 @@ struct HomePage: View {
     }
 
     private func card(_ live: [HomeSession]) -> some View {
-        let names = Set(live.map(\.project)).count > 1
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             ForEach(live, id: \.sessionId) { session in
-                SessionRow(
-                    session: session, device: nil, isFirst: session.sessionId == live.first?.sessionId, namesProject: names)
+                SessionRow(session: session, device: nil, isFirst: session.sessionId == live.first?.sessionId)
             }
         }
         .listCard()
@@ -69,7 +67,7 @@ struct HomePage: View {
                     .accessibilityValue(isOpen ? "Open" : "Closed")
                     if isOpen {
                         SessionList(sessions: group.sessions, of: group.name, isOpen: self.isOpen(group.id)) { session in
-                            SessionRow(session: session, device: model.unusualDevice(of: session), isFirst: false)
+                            SessionRow(session: session, device: model.unusualDevice(of: session), isFirst: false, namesProject: false)
                         }
                         .transition(.opacity)
                     }
