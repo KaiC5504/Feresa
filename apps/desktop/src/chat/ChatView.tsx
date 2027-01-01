@@ -201,7 +201,14 @@ function OneChat(
   });
   const [sends, setSends] = createSignal(0);
   const here = useIsHere(store);
-  const waitingCards = createWaitingCards(store, conn, (threadId) => moves.placeOf(threadId) !== undefined, () => agent() !== undefined);
+  const [below, setBelow] = createSignal<string[]>([]);
+  const waitingCards = createWaitingCards(
+    store,
+    conn,
+    (threadId) => moves.placeOf(threadId) !== undefined,
+    () => agent() !== undefined,
+    below,
+  );
   const [goTo, setGoTo] = createSignal<GoTo>();
   async function goToCard(itemId: string) {
     try {
@@ -351,6 +358,7 @@ function OneChat(
               onFork={props.onFork && ((itemId, newSession) => props.onFork!(props.threadId, itemId, newSession))}
               sends={sends()}
               goTo={goTo()}
+              onAsksBelow={setBelow}
             />
           </div>
           <Show when={agent()} keyed>

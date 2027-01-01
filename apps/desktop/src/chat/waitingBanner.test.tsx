@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RpcFailure } from "../client/connection";
 import { CHAT_THREAD_ID } from "../dev/chatFixtures";
 import type { Decision } from "../protocol/Decision";
@@ -153,6 +153,39 @@ describe("the banner of what waits in a chat", () => {
     const { emit, banner } = await show([asks("deploy"), asks("clean")], []);
     emit({ type: "upsert", item: asks("clean", "denied") });
     await settle();
+    expect(banner()).toBeNull();
+  });
+
+  it("names a step at the end of the chat while the owner is scrolled up from it, but not as they scroll past", async () => {
+    const before = Array.from({ length: 30 }, (_, i) => say(`t${i}`));
+    const { container, emit, banner, line } = await show([...before, asks("deploy")], []);
+    const scroller = container.querySelector<HTMLElement>(".chat-scroll")!;
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    const scroll = (top: number) => {
+      scroller.scrollTop = top;
+      fireEvent.scroll(scroller);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+
+    scroll(end - 600);
+    vi.advanceTimersByTime(300);
+    scroll(end);
+    vi.advanceTimersByTime(1000);
+    expect(banner()).toBeNull();
+
+    scroll(end - 600);
+    vi.advanceTimersByTime(1000);
+    expect(line()).toBe("1 step waits for your OK");
+    emit({ type: "upsert", item: asks("clean") });
+    await settle();
+    vi.advanceTimersByTime(1000);
+    expect(line()).toBe("2 steps wait for your OK");
+
+    scroll(scroller.scrollHeight - scroller.clientHeight);
+    vi.advanceTimersByTime(300);
+    expect(line()).toBe("2 steps wait for your OK");
+    vi.advanceTimersByTime(1000);
     expect(banner()).toBeNull();
   });
 

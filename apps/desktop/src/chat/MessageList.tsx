@@ -31,6 +31,7 @@ import { sameIds, type ThreadStore } from "./threadStore";
 import { TurnLine } from "./TurnLine";
 import { type Turn, type TurnRows, turnOpen, turnRows } from "./turns";
 import { createWaiting } from "./waiting";
+import { asksAtEnd } from "./waitingCards";
 import { WaitingRow } from "./WaitingRow";
 
 /** Height assumed for an item until it has been measured. */
@@ -44,6 +45,8 @@ const DOCK_GAP = 24;
 const ABOVE_NEW = 56;
 /** How long a card gone to stays lit, as `chat-lit` in MessageList.css has it. */
 export const LIT_MS = 1600;
+/** How long a step has to be out of sight, or back in it, before that counts: scrolling past it does not. */
+const PASSING_MS = 400;
 /** Older pages loaded at most to find where the new messages begin. */
 const PAGES_TO_NEW = 5;
 /** The row of a compaction under way, last in the list, where its finished notice will land. */
@@ -77,6 +80,8 @@ export function MessageList(props: {
   /** Goes up as the owner sends a message, which takes the list to its end. */
   sends?: number;
   goTo?: GoTo;
+  /** Told which steps at the end wait for the owner's OK with their buttons below what is on screen. */
+  onAsksBelow?(ids: string[]): void;
 }) {
   const store = props.store;
   const moves = useMoves();
@@ -378,6 +383,34 @@ export function MessageList(props: {
     });
   });
 
+  /** How much of the scroll area's foot the message box lies over. */
+  const covered = () => Math.max(0, (Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0) - DOCK_GAP);
+
+  const waitingAtEnd = createMemo(() => asksAtEnd(store), [], { equals: sameIds });
+  const asksBelow = createMemo(
+    () => {
+      if (pinned() || waitingAtEnd().length === 0) return [];
+      const off = offsets();
+      const foot = scrollTop() + viewport() - covered() + PIN_SLACK;
+      return waitingAtEnd().filter((id) => {
+        const at = positions().get(id);
+        return at !== undefined && spaceTop + off[at + 1]! > foot;
+      });
+    },
+    [],
+    { equals: sameIds },
+  );
+  createEffect(
+    on(
+      asksBelow,
+      (ids) => {
+        const timer = setTimeout(() => props.onAsksBelow?.(ids), PASSING_MS);
+        onCleanup(() => clearTimeout(timer));
+      },
+      { defer: true },
+    ),
+  );
+
   // What the owner reads: an answer whose end is on screen while they are there.
   createEffect(() => {
     if (!placedOnce() || !present()) return;
@@ -388,12 +421,12 @@ export function MessageList(props: {
     const height = viewport();
     const unread = news.unread(said);
     if (unread.length === 0 || height === 0) return;
-    const covered = Math.max(0, (Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0) - DOCK_GAP);
+    const foot = top + height - covered() + PIN_SLACK;
     const seen = unread.filter(({ id }) => {
       const at = positions().get(id);
       if (at === undefined || !heights.has(id)) return false;
       const end = spaceTop + off[at + 1]!;
-      return end > top && end <= top + height - covered + PIN_SLACK;
+      return end > top && end <= foot;
     });
     news.read(seen, said, !newBefore());
   });

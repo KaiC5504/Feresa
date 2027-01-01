@@ -3,10 +3,21 @@ import type { Connection } from "../client/connection";
 import { draftsOf } from "../drafts/draftsStore";
 import type { Item } from "../protocol/Item";
 import { skillsOf } from "../skills/skillsStore";
-import type { ThreadStore } from "./threadStore";
+import { sameIds, type ThreadStore } from "./threadStore";
 
 /** A card in the chat the owner has not decided on. `itemId` is its place in the chat. */
 export type WaitingCard = { itemId: string; kind: "approval" | "draft" | "skill"; id: string; title: string };
+
+/** The steps that wait for the owner's OK with nothing under them in the chat but one another. */
+export function asksAtEnd(store: ThreadStore): string[] {
+  const at: string[] = [];
+  for (const id of store.ids().toReversed()) {
+    const { body } = store.item(id)();
+    if (body.type !== "approval") break;
+    if (body.state === "pending") at.push(id);
+  }
+  return at;
+}
 
 /**
  * The drafts not posted, the skills not decided on and the steps that wait for the owner's OK out of
@@ -20,6 +31,8 @@ export function createWaitingCards(
   isAway: (threadId: string) => boolean,
   /** Whether an agent's tab covers the chat. */
   covered: () => boolean,
+  /** The steps at the end of the chat that are below what the owner scrolled to. */
+  below: () => string[],
 ): Accessor<WaitingCard[]> {
   const drafts = draftsOf(conn);
   const skills = skillsOf(conn);
@@ -41,17 +54,12 @@ export function createWaitingCards(
     );
   });
 
-  /** The approvals at the end of the chat, which the owner has in front of them. */
-  const inSight = createMemo(() => {
-    const at = new Set<string>();
-    if (covered()) return at;
-    for (const id of store.ids().toReversed()) {
-      const { body } = store.item(id)();
-      if (body.type !== "approval") break;
-      if (body.state === "pending") at.add(id);
-    }
-    return at;
-  });
+  /** The approvals at the end of the chat, which the owner has in front of them unless they scrolled up. */
+  const inSight = createMemo(
+    () => (covered() ? [] : asksAtEnd(store).filter((id) => !below().includes(id))),
+    [],
+    { equals: sameIds },
+  );
 
   const cardOf = ({ id: itemId, body }: Item): WaitingCard[] => {
     if (body.type === "issue_draft" && body.draft_id !== undefined) {
@@ -65,7 +73,7 @@ export function createWaitingCards(
       if (entry.state === "ready" && entry.value.state === "open")
         return [{ itemId, kind: "skill", id: body.skill_id, title: entry.value.name }];
     }
-    if (body.type === "approval" && body.state === "pending" && !inSight().has(itemId))
+    if (body.type === "approval" && body.state === "pending" && !inSight().includes(itemId))
       return [{ itemId, kind: "approval", id: itemId, title: body.title }];
     return [];
   };

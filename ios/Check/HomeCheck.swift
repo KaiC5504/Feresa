@@ -147,6 +147,30 @@ final class HomeCheck: XCTestCase {
     }
 
     @MainActor
+    func testALongCommandScrollsAboveItsButtons() throws {
+        for screen in ["held", "heldhome", "heldwaits"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-Screen", screen]
+            app.launch()
+            let command = app.scrollViews["command"].firstMatch
+            XCTAssert(command.waitForExistence(timeout: 20), "no command in \(screen)")
+            sleep(2)
+            let button = app.buttons["Allow"].firstMatch
+            XCTAssert(button.isHittable, "the buttons are out of sight in \(screen)")
+            XCTAssertLessThanOrEqual(command.frame.height, 241, "the command is too high in \(screen)")
+            let words = command.staticTexts.firstMatch
+            XCTAssertGreaterThan(words.frame.height, 500, "the command is cut in \(screen)")
+            let (wordsAt, buttonAt) = (words.frame.minY, button.frame.minY)
+            command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.9)).press(
+                forDuration: 0.02, thenDragTo: command.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.1)))
+            sleep(1)
+            XCTAssertLessThan(words.frame.minY, wordsAt - 100, "the command did not scroll in \(screen)")
+            XCTAssertEqual(button.frame.minY, buttonAt, accuracy: 1, "the page scrolled along in \(screen)")
+            app.terminate()
+        }
+    }
+
+    @MainActor
     func testTheBarFoldsWhileReadingDown() throws {
         let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
         let app = XCUIApplication()
