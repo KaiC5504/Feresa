@@ -48,7 +48,7 @@ CHECK_FAILED = 9
 LOCKED = 75
 SCREENS = ["home", "calm", "working", "quiet", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
-           "held", "heldhome", "heldwaits", "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "videos",
+           "held", "heldhome", "heldwaits", "question", "plan", "unsent", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "videos", "select",
            "files", "send", "sendgone", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",
            "new", "issues", "pair", "joined", "share", "sharecopying", "shareunpaired"]
 

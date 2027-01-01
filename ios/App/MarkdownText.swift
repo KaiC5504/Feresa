@@ -3,7 +3,7 @@ import SwiftUI
 /// Claude's formatted text. Foundation reads the Markdown; this lays out its blocks.
 struct MarkdownText<More: View>: View {
     let text: String
-    /// What a press and hold offers below Copy.
+    /// What a press and hold offers below Select text.
     @ViewBuilder var more: More
 
     var body: some View {
@@ -15,7 +15,7 @@ struct MarkdownText<More: View>: View {
         .type(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .tint(Color.frost)
-        .copies(text) { more }
+        .copies(text, selects: .markdown(text)) { more }
     }
 }
 

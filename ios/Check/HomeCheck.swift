@@ -426,6 +426,125 @@ final class HomeCheck: XCTestCase {
     }
 
     @MainActor
+    func testAPartOfAMessageIsSelectedAndCopied() throws {
+        continueAfterFailure = false
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "select"]
+        app.launch()
+        let text = app.textViews["select-text"].firstMatch
+        let field = app.descendants(matching: .any)["Message"].firstMatch
+        @MainActor func words(_ start: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+        }
+        @MainActor func picture(_ name: String) throws {
+            sleep(1)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "select-\(name).png"))
+        }
+        @MainActor func select(_ message: XCUIElement, _ name: String) throws {
+            XCTAssert(message.waitForExistence(timeout: 20), "no \(name)")
+            message.press(forDuration: 1.2)
+            let line = app.buttons["Select text"].firstMatch
+            XCTAssert(line.waitForExistence(timeout: 5), "the menu of \(name) has no Select text")
+            try picture("\(name)-menu")
+            let from = Date.now
+            line.tap()
+            XCTAssert(text.waitForExistence(timeout: 10), "the sheet did not open for \(name)")
+            print("HOME \(name) opened after \(Date.now.timeIntervalSince(from)) s")
+            try picture(name)
+        }
+        /// iOS's own menu above a selection, some of which can be behind its arrow.
+        @MainActor func choose(_ name: String) {
+            let item = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label == %@ AND (elementType == %d OR elementType == %d)", name,
+                            XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
+            let last = app.descendants(matching: .any)["Translate"].firstMatch
+            if !item.waitForExistence(timeout: 3), last.exists {
+                last.coordinate(withNormalizedOffset: .init(dx: 1, dy: 0.5)).withOffset(.init(dx: 30, dy: 0)).tap()
+                try? picture("menu-more")
+            }
+            XCTAssert(item.waitForExistence(timeout: 5), "no \(name) at the selection")
+            item.tap()
+        }
+        /// What was copied, pasted into the message box: reading the clipboard from here would ask first.
+        @MainActor func pasted() -> String {
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssert(text.waitForNonExistence(timeout: 5), "Done did not close the sheet")
+            field.tap()
+            field.press(forDuration: 1.2)
+            choose("Paste")
+            sleep(1)
+            let value = field.value as? String ?? ""
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
+            return value
+        }
+
+        try select(words("That is all."), "reply")
+        let all = try XCTUnwrap(text.value as? String)
+        for part in [
+            "Failed uploads are tried again\n\nAn upload was dropped", "• Each try waits longer:\n    • 1 second\n",
+            "let wait = Duration::from_secs(1 << tries);\n\nif tries < TRIES {\n    queue.push_later(upload, wait);\n}\n",
+            "File\tLines\tState\nqueue.rs\t+38\tdone\n", "\ncargo test -p uploads --test retry\n", "2. Look at the log",
+        ] { XCTAssert(all.contains(part), "the sheet lacks \(part)\nIt has \(all)") }
+        XCTAssertFalse(all.contains("**") || all.contains("```") || all.contains("\u{FFFC}"), "marks were left in the text")
+
+        let heading = text.coordinate(withNormalizedOffset: .zero)
+            .withOffset(.init(dx: 50, dy: app.navigationBars["Select text"].frame.maxY - text.frame.minY + 28))
+        heading.doubleTap()
+        try picture("word")
+        choose("Copy")
+        XCTAssertEqual(pasted(), "Failed", "one word was not copied")
+
+        try select(words("That is all."), "reply-again")
+        heading.doubleTap()
+        choose("Select All")
+        try picture("all")
+        if !app.descendants(matching: .any)["Copy"].firstMatch.exists { heading.tap() }
+        choose("Copy")
+        // Too wide for the sheet, which puts its cells below each other.
+        let table = [
+            ["Setting", "What it does", "Where it is kept"],
+            ["TRIES", "How often an upload is tried before it is marked as failed", "uploads/src/settings.rs"],
+            ["WAIT", "The first wait, which doubles with each try", "uploads/src/settings.rs"],
+        ]
+        let copied = all.replacingOccurrences(
+            of: table.map { $0.joined(separator: "\n") }.joined(separator: "\n"),
+            with: table.map { $0.joined(separator: "\t") }.joined(separator: "\n"))
+        XCTAssertNotEqual(copied, all, "the wide table does not have a line for each cell")
+        XCTAssertEqual(pasted(), copied, "Select All and Copy did not copy the whole text")
+
+        try select(words("That is all."), "reply-again")
+        text.swipeUp(velocity: .fast)
+        try picture("all-end")
+        app.buttons["Copy all"].firstMatch.tap()
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "select-copied.png"))
+        XCTAssertEqual(pasted(), copied, "Copy all did not copy the text")
+        app.terminate()
+
+        app.launch()
+        let own = words("Why do *failed*")
+        XCTAssert(own.waitForExistence(timeout: 20), "no message of the owner's")
+        for _ in 0..<8 where !own.isHittable { app.swipeDown() }
+        try select(own, "own")
+        XCTAssertEqual(text.value as? String, "Why do *failed* uploads vanish?\nThe log is in D:\\Work\\lighthouse\\logs\\uploads.log")
+        app.terminate()
+
+        app.launchArguments = ["-Screen", "terminal", "-Lines", "500"]
+        app.launch()
+        let show = app.buttons["Show all 500 lines"]
+        try select(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '500  Compiling'")).firstMatch, "output")
+        let output = try XCTUnwrap(text.value as? String)
+        XCTAssert(output.contains("\n1  Compiling part 1 of"), "the first line is not there")
+        XCTAssert(output.hasSuffix("500  Compiling part 500 of the uploads, with a name long enough to wrap"), "the last line is not there")
+        app.buttons["Done"].firstMatch.tap()
+        show.tap()
+        try select(words("500  Compiling"), "line")
+        XCTAssertEqual(text.value as? String, output, "the whole output has another text")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssert(app.buttons["Close"].firstMatch.waitForExistence(timeout: 5), "the output closed too")
+    }
+
+    @MainActor
     func testANewSessionIsWrittenAndATapOutsideClosesTheKeyboard() throws {
         let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
         let app = XCUIApplication()

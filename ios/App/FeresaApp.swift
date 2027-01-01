@@ -156,6 +156,7 @@ struct Root: View {
                 .tint(Color.text1)
                 .accessibilityHidden(model.asking != nil)
                 .overlay { WaitLayer() }
+                .selectsText()
                 .environment(\.bar, Bar(edge: edge))
                 .fullScreenCover(item: $model.shownPicture) { PictureViewer(link: $0) }
                 // It would stand over the cover.
