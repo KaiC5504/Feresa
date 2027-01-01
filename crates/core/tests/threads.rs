@@ -1232,7 +1232,10 @@ async fn send_now_puts_a_later_message_first_and_leaves_the_rest_waiting() {
     assert_eq!(q.agent.given_now().await, urgent);
     assert_eq!(q.waiting().await, ["Then ship it", "Then test it"]);
     let mut again = q.h.client().await;
-    assert_eq!(given(&again.open(&thread_id).await.items), [urgent.clone()]);
+    assert_eq!(
+        given(&again.open(&thread_id).await.items),
+        std::slice::from_ref(&urgent)
+    );
 
     // The agent has it, so it is no longer the owner's to change.
     let refusals = [
@@ -1363,7 +1366,7 @@ async fn send_now_hands_a_queued_message_to_the_agent() {
     let events = a.thread_events_until(is_upsert_of(&urgent)).await;
     assert!(matches!(
         &events.last().unwrap().event,
-        ThreadEvent::Upsert { item } if given(std::slice::from_ref(item)) == [urgent.clone()]
+        ThreadEvent::Upsert { item } if given(std::slice::from_ref(item)) == std::slice::from_ref(&urgent)
     ));
     assert_eq!(agent.message().await.0, urgent);
     assert_eq!(
@@ -6532,7 +6535,10 @@ async fn a_message_sent_now_waits_like_the_others_once_its_agent_failed() {
     q.a.send_now(&thread_id, &id).await;
     assert_eq!(q.agent.given_now().await, id);
     let mut again = q.h.client().await;
-    assert_eq!(given(&again.open(&thread_id).await.items), [id.clone()]);
+    assert_eq!(
+        given(&again.open(&thread_id).await.items),
+        std::slice::from_ref(&id)
+    );
     q.a.events.clear();
     q.agent.exit_with(3, "Error: boom").await;
     let events = q.a.thread_events_until(is_upsert_of(&id)).await;
