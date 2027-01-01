@@ -36,7 +36,9 @@ extension Model {
 
     func device(of thread: String) -> PairedDevice? {
         if home.devices.count < 2 { return home.devices.first }
-        if let session = home.sessions.first(where: { $0.threadId == thread }) { return device(home.on[session.sessionId]) }
+        // Home names one chat of each session; the page of another one says which session it is in.
+        let session = home.sessions.first { $0.threadId == thread }?.sessionId ?? chats[thread]?.sessionId
+        if let session, let id = home.on[session] { return device(id) }
         return phone?.deviceOf(threadId: thread) ?? home.devices.first
     }
 

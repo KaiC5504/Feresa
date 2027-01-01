@@ -393,7 +393,7 @@ struct AskPage: View {
         .chatBar(
             title: model.ask(thread: thread, item: item)?.sessionTitle ?? "",
             project: model.place(model.ask(thread: thread, item: item)?.project ?? "", of: thread), mark: nil)
-        .task { trouble = await model.open(thread) }
+        .task(id: model.device(of: thread)?.id) { trouble = await model.open(thread) }
         .onDisappear { model.close(thread) }
     }
 }

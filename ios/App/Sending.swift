@@ -112,16 +112,17 @@ extension Model {
         defer { UIApplication.shared.endBackgroundTask(time) }
         if await phone.deliver(withinMs: 25_000) { return true }
         if !isInFront, let left = phone.home().waiting.first(where: { $0.refused == nil && !files.moves(for: $0.threadId) }) {
-            await noteWaiting(left.threadId)
+            await noteWaiting(left)
         }
         return false
     }
 
-    private func noteWaiting(_ thread: String) async {
+    private func noteWaiting(_ message: WaitingMessage) async {
+        let pc = name(device(message.device))
         await note(
-            "Your message still waits for \(pc(of: thread))",
-            "It is kept on your iPhone and goes when \(pc(of: thread)) is back.",
-            thread: thread, item: thread, final: false)
+            "Your message still waits for \(pc)",
+            "It is kept on your iPhone and goes when \(pc) is back.",
+            thread: message.threadId, item: message.threadId, final: false)
     }
 
     /// iOS ended the time a video had to go in the background.

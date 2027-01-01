@@ -294,7 +294,7 @@ struct WaitingRow: View {
                 Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", icon: .image, size: 17)
             }
             WaitingWords(message: message).multilineTextAlignment(.trailing)
-            if message.canChange, message.refused != nil || message.videos > 0 || model.isAway(message.threadId) { WaitingButtons(message: message) }
+            if message.canChange, message.refused != nil || message.videos > 0 || model.device(message.device)?.isAway ?? model.away { WaitingButtons(message: message) }
         }
         .type(14)
         .foregroundStyle(Color.text3)

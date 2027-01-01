@@ -389,10 +389,24 @@ async fn a_notification_tells_of_a_move_before_home_does() {
 
 #[tokio::test]
 async fn an_open_chat_goes_on_from_the_device_its_session_moved_to() {
+    goes_on(HERE).await;
+}
+
+#[tokio::test]
+async fn so_does_an_open_chat_that_home_does_not_name() {
+    goes_on("beside").await;
+}
+
+/// The chat is one of the PC's session, whose row on Home names `HERE`.
+async fn goes_on(chat: &str) {
     let dir = tempdir().unwrap();
     let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
-    soon(phone.open_chat(HERE.into())).await.unwrap();
+    let rows = vec![reply("a", "one")];
+    pc.said().chats.insert(chat.into(), rows);
+    soon(phone.open_chat(chat.into())).await.unwrap();
     arrive(&laptop);
+    let rows = vec![reply("a", "one"), reply("c", "on the laptop")];
+    laptop.said().chats.insert(chat.into(), rows);
     laptop.tell(Event::Home {
         changed: vec![moved(Group::Working, None, 1)],
         removed: Vec::new(),
@@ -403,11 +417,15 @@ async fn an_open_chat_goes_on_from_the_device_its_session_moved_to() {
     });
     let laptop_id = laptop.endpoint.id().to_string();
     until("Home says so", || phone.home().on["one"] == laptop_id).await;
-    soon(phone.open_chat(HERE.into())).await.unwrap();
-    assert_eq!(phone.device_of(HERE.into()).unwrap().name, "Laptop");
-    assert_eq!(phone.row_texts(HERE), ["one", "on the laptop"]);
+    soon(phone.open_chat(chat.into())).await.unwrap();
+    assert_eq!(phone.device_of(chat.into()).unwrap().name, "Laptop");
+    assert_eq!(phone.row_texts(chat), ["one", "on the laptop"]);
+    soon(phone.send(chat.into(), "go on".into(), Vec::new(), None, 10_000))
+        .await
+        .unwrap();
+    assert_eq!((sent_to(&pc).len(), sent_to(&laptop).len()), (0, 1));
     let closed = Request::CloseChat {
-        thread_id: HERE.into(),
+        thread_id: chat.into(),
     };
     until("the PC need not tell of it", || {
         pc.count(|r| *r == closed) == 1

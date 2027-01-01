@@ -434,7 +434,7 @@ fn is_newer(new: (&HomeSession, Told), old: (&HomeSession, Told)) -> bool {
         return old.moved_to.is_some();
     }
     if told.current && was.current {
-        // On its way, it works on the device it leaves and is quiet on the other.
+        // Should both say they have it, the one where it does something is of more use.
         return new.group < old.group;
     }
     told > was
