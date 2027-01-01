@@ -193,6 +193,9 @@ pub struct PairedDevice {
     pub current: bool,
     /// When it last said how things are there.
     pub seen_ms: Option<i64>,
+    /// It could not be reached, and has not told of its sessions since. Known from the start, while
+    /// `link` only says that it is being tried.
+    pub off: bool,
     /// Why it cannot notify this phone, as it last said; `None` when it can or has not said.
     pub notify_trouble: Option<NotifyTrouble>,
 }

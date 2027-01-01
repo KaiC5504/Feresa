@@ -60,7 +60,7 @@ struct ToldPhone {
 #[derive(Default)]
 pub(super) struct Everywhere {
     kept: Mutex<Kept>,
-    /// Another device takes a phone now, or does not any more.
+    /// Another device takes a phone now, or does not any more, or this one has a new name.
     changed: watch::Sender<()>,
     /// Held while something another device told is taken in.
     taking: tokio::sync::Mutex<()>,
@@ -167,6 +167,11 @@ impl Phones {
     pub(super) fn own_name(&self, core: &Core) -> Option<String> {
         let one_of_many = !lock(&self.everywhere.kept).others.is_empty();
         one_of_many.then(|| core.devices.own_name())
+    }
+
+    /// The owner gave this device another name.
+    pub(crate) fn renamed(&self) {
+        self.everywhere.changed.send_replace(());
     }
 
     /// A phone read the code here, so it stays when the devices are unpaired.

@@ -158,6 +158,7 @@ impl Device {
             link: state.link_state,
             current: state.is_current(),
             seen_ms: state.seen(),
+            off: state.off,
             notify_trouble: state.notify_trouble,
         })
     }

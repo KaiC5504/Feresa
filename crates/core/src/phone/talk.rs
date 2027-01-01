@@ -205,9 +205,7 @@ impl Talk {
                 Ok(()) = talk.offers_changed.changed(), if talk.watches_files => {
                     talk.offer()
                 }
-                Ok(()) = talk.others_changed.changed(), if talk.others.is_some() => {
-                    talk.tell_devices()
-                }
+                Ok(()) = talk.others_changed.changed() => talk.devices_changed(),
                 Ok(()) = talk.troubles_changed.changed(), if talk.trouble.is_some() => {
                     talk.tell_trouble()
                 }
@@ -503,9 +501,11 @@ impl Talk {
         Ok(())
     }
 
-    fn tell_devices(&mut self) -> Result<(), End> {
+    fn devices_changed(&mut self) -> Result<(), End> {
+        let name = self.core.phones.own_name(&self.core);
+        self.each_open(|chat| chat.name_device(&name));
         let devices = self.core.phones.everywhere.others(&self.phone);
-        if self.others.as_ref() != Some(&devices) {
+        if self.others.as_ref().is_some_and(|told| *told != devices) {
             self.others = Some(devices.clone());
             self.out.event(Event::Devices { devices })?;
         }
@@ -623,6 +623,8 @@ impl Talk {
                 chat.thread = thread;
             }
         }
+        // The devices may have changed since the name was read.
+        chat.name_device(&self.core.phones.own_name(&self.core));
         chat.changed = true;
         self.chats
             .insert(thread_id.clone(), Open::Ready(Box::new(chat)));

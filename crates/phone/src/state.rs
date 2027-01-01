@@ -113,8 +113,13 @@ pub struct State {
     home: Vec<HomeSession>,
     /// When `home` was last true; while the PC tells it of every change that is now.
     seen_ms: Option<i64>,
+    /// Sessions of `home` that are old copies, by the epoch of a newer one that was seen on another
+    /// device.
+    passed: HashMap<String, u64>,
     /// This connection has told Home, so `home` is how things are.
     home_told: bool,
+    /// The PC could not be reached, and has not told Home since.
+    pub off: bool,
     /// Since then, messages whose chat is on another device have gone there.
     placed: bool,
     chats: HashMap<String, Chat>,
@@ -252,6 +257,10 @@ impl Drop for Need {
     }
 }
 
+fn is_below(session: &HomeSession, newest: u64) -> bool {
+    home::epoch(session).is_some_and(|epoch| epoch < newest)
+}
+
 pub fn ms(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -281,7 +290,9 @@ impl State {
             failures: 0,
             home: Vec::new(),
             seen_ms: None,
+            passed: HashMap::new(),
             home_told: false,
+            off: false,
             placed: false,
             chats: HashMap::new(),
             live: None,
@@ -305,6 +316,8 @@ impl State {
             state.files = Files::new(saved.files, dir);
             state.home = saved.home.sessions;
             state.seen_ms = saved.home.seen_ms;
+            state.off = saved.home.off;
+            state.passed = saved.home.passed;
             home::sort(&mut state.home);
             state.outbox = saved
                 .outbox
@@ -339,6 +352,10 @@ impl State {
         if self.link_state != link_state {
             self.note(LogLevel::Info, "link", &format!("{link_state:?}"));
             self.link_state = link_state;
+            if link_state == LinkState::Away && !self.off {
+                self.off = true;
+                self.unsaved.home = true;
+            }
             self.news.link = true;
             self.news.home = true;
         }
@@ -480,7 +497,7 @@ impl State {
 
     pub fn home_view(&self) -> HomeView {
         HomeView {
-            sessions: self.home.clone(),
+            sessions: self.counting().cloned().collect(),
             link: self.link_state,
             pc_name: self
                 .pairing
@@ -525,6 +542,35 @@ impl State {
         &self.home
     }
 
+    /// The sessions of Home but for old copies.
+    pub fn counting(&self) -> impl Iterator<Item = &HomeSession> {
+        let sessions = self.home.iter();
+        sessions.filter(|session| !self.passed.contains_key(&session.session_id))
+    }
+
+    /// Passes over the copies older than `newest` says; `true` when that is news. Not one the PC
+    /// says now that it has: a move that failed ends so.
+    pub fn pass_copies_below(&mut self, newest: &HashMap<String, u64>) -> bool {
+        let current = self.is_current();
+        let mut more = false;
+        for session in &self.home {
+            let Some(newest) = newest.get(&session.session_id) else {
+                continue;
+            };
+            if is_below(session, *newest) && !(current && session.moved_to.is_none()) {
+                let before = self.passed.insert(session.session_id.clone(), *newest);
+                more |= before != Some(*newest);
+            }
+        }
+        self.unsaved.home |= more;
+        more
+    }
+
+    pub fn count_all_copies(&mut self) {
+        self.unsaved.home |= !self.passed.is_empty();
+        self.passed.clear();
+    }
+
     /// The page of a chat the listener follows.
     pub fn open_page(&self, thread_id: &str) -> Option<ChatPage> {
         let chat = self.chats.get(thread_id).filter(|chat| chat.open)?;
@@ -560,7 +606,9 @@ impl State {
         self.link = None;
         self.home.clear();
         self.seen_ms = None;
+        self.passed.clear();
         self.home_told = false;
+        self.off = false;
         self.notify_trouble = None;
         for kept in self.outbox.drain(..) {
             tell(kept.waiters, &Err(PhoneError::NotPaired));
@@ -945,6 +993,12 @@ impl State {
     }
 
     fn home_changed(&mut self) {
+        // One that left the PC stays on its Home as it was.
+        let home = &self.home;
+        self.passed.retain(|id, newest| {
+            let said = home.iter().find(|session| session.session_id == *id);
+            said.is_some_and(|it| it.moved_to.is_some() && is_below(it, *newest))
+        });
         home::sort(&mut self.home);
         self.news.home = true;
         self.unsaved.home = true;
@@ -1000,6 +1054,7 @@ impl State {
                 );
                 self.home = sessions;
                 self.home_told = true;
+                self.off = false;
                 self.home_changed();
             }
             (What::Hello | What::Home, _) => return false,
@@ -1158,6 +1213,8 @@ impl State {
         SavedHome {
             sessions: self.home.clone(),
             seen_ms: self.seen(),
+            off: self.off,
+            passed: self.passed.clone(),
         }
     }
 
