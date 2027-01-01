@@ -89,10 +89,6 @@ async fn check(
         Some(number) => Ok(Some(merged_in(number))),
         None => merged(core, &session).await?,
     };
-    if matches!(merged, Ok(Some(_))) || handed.iter().any(|kept| !kept.waits()) {
-        // The merge was made on GitHub, and git here knows of it only after this.
-        latest::compare(Path::new(session.folder()), false).await;
-    }
     let row = asks.row;
     let mut report = match merged {
         Ok(merged) => {
@@ -409,7 +405,17 @@ async fn own_place(
     }
     let id = session.id.clone();
     let branch_kept = core.db(move |db| sessions::reuses_branch(db, &id)).await?;
-    let check = match worktrees::survey(session, false).await {
+    let is_open = |check: &WorktreeCheck| !branch_kept && !check.merged;
+    let mut found = worktrees::survey(session, false).await;
+    if let Ok(Some(survey)) = &found
+        && is_open(&survey.check)
+        && !waits
+    {
+        // It may be merged on GitHub, which git here knows of only after this.
+        latest::compare(Path::new(session.folder()), false).await;
+        found = worktrees::survey(session, false).await;
+    }
+    let check = match found {
         Ok(survey) => survey.map(|survey| survey.check),
         Err(err) => return Ok(Err(vec![err.message])),
     };
@@ -418,7 +424,7 @@ async fn own_place(
         return Ok(Ok("All work is committed".into()));
     };
     let mut left = unsaved(&check);
-    if !branch_kept && !check.merged && !(waits && check.unpushed == 0) {
+    if is_open(&check) && !(waits && check.unpushed == 0) {
         let branch = &check.branch;
         left.push(match check.unpushed {
             0 => format!(
