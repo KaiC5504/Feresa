@@ -19,6 +19,10 @@ import UserNotifications
     private(set) var unsent: Set<String> = []
     /// Why the PC would not take an answer, by item.
     private(set) var refusals: [String: String] = [:]
+    /// Held commands that Claude was asked to read again, until their device says how that goes.
+    private(set) var rereading: Set<String> = []
+    /// Why one could not be read again, by item.
+    private(set) var rereadTrouble: [String: String] = [:]
     /// Picked and typed but not sent yet, by item, so that leaving the page loses nothing.
     var drafts: [String: Draft] = [:]
     /// Written but not sent yet, by chat.
@@ -194,6 +198,7 @@ import UserNotifications
         Secrets.remove("push")
         Secrets.stopSharingWithCard()
         refusals = [:]
+        (rereading, rereadTrouble) = ([], [:])
         drafts = [:]
         written = [:]
         commands = [:]
@@ -376,6 +381,20 @@ import UserNotifications
             readUnsent()
         }
         return outcome
+    }
+
+    /// Has a held command read again after that failed.
+    func checkAgain(_ ask: Ask) async {
+        guard let phone, paired, rereading.insert(ask.itemId).inserted else { return }
+        rereadTrouble[ask.itemId] = nil
+        do {
+            try await phone.checkHeld(threadId: ask.threadId, itemId: ask.itemId)
+            // That it is being read comes a moment after this, and Try again would flash up until then.
+            try? await Task.sleep(for: .seconds(1))
+        } catch {
+            rereadTrouble[ask.itemId] = error.localizedDescription
+        }
+        rereading.remove(ask.itemId)
     }
 
     private func readUnsent() {

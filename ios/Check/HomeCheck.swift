@@ -343,7 +343,7 @@ final class HomeCheck: XCTestCase {
             let command = app.scrollViews["command"].firstMatch
             XCTAssert(command.waitForExistence(timeout: 20), "no command in \(screen)")
             sleep(2)
-            let button = app.buttons["Allow"].firstMatch
+            let button = app.buttons["Allow once"].firstMatch
             XCTAssert(button.isHittable, "the buttons are out of sight in \(screen)")
             XCTAssertLessThanOrEqual(command.frame.height, 241, "the command is too high in \(screen)")
             let words = command.staticTexts.firstMatch
@@ -363,6 +363,37 @@ final class HomeCheck: XCTestCase {
             if screen != "held" { drag(from: 0.1, to: 0.9) }
             XCTAssertEqual(words.frame.minY, wordsAt, accuracy: 1, "the command did not go back to its top in \(screen)")
             XCTAssert(button.isHittable, "going back to the top of the command put it off in \(screen)")
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testWhatClaudeSaidLeadsAndTheCommandUnfolds() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        for screen in ["helddont", "helddonthome", "helddontwaits"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-Screen", screen]
+            app.launch()
+            let said = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label BEGINSWITH %@", "Claude: don't allow it")).firstMatch
+            XCTAssert(said.waitForExistence(timeout: 20), "no verdict in \(screen)")
+            sleep(2)
+            let command = app.scrollViews["command"].firstMatch
+            XCTAssertFalse(command.exists, "the command is not folded in \(screen)")
+            let fold = app.buttons["The command, and why Feresa held it"].firstMatch
+            XCTAssertLessThan(said.frame.minY, fold.frame.minY, "the verdict does not lead in \(screen)")
+            XCTAssertEqual(fold.value as? String, "Closed")
+            fold.tap()
+            XCTAssert(command.waitForExistence(timeout: 5), "the command did not unfold in \(screen)")
+            sleep(1)
+            XCTAssertEqual(fold.value as? String, "Open")
+            XCTAssertLessThanOrEqual(command.frame.height, 241, "the command is too high in \(screen)")
+            for button in ["Deny", "Allow once"] {
+                XCTAssert(app.buttons[button].firstMatch.isHittable, "\(button) is out of reach in \(screen)")
+            }
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "\(screen)-open.png"))
+            fold.tap()
+            XCTAssert(command.waitForNonExistence(timeout: 5), "the command did not fold again in \(screen)")
             app.terminate()
         }
     }

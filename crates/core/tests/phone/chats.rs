@@ -12,8 +12,8 @@ use feresa_agents::{ClaudeDriver, Input, Install, find_claude};
 use feresa_core::store::sessions;
 use feresa_core::{CoreConfig, PhoneNet, RunningCore, Stop, TAPES_DIR};
 use feresa_phone_protocol::{
-    Answer, Answered, AskState, Event, Failure, Group, HomeSession, Mark, PushSetup, Reply,
-    Request, Row, RowBody,
+    Answer, Answered, Ask, AskKind, AskState, Event, Failure, Group, HeldCheck, HeldVerdict,
+    HomeSession, Mark, PushSetup, Reply, Request, Row, RowBody,
 };
 use feresa_protocol::*;
 use tokio::sync::Semaphore;
@@ -394,6 +394,91 @@ async fn two_asks_in_one_chat_are_told_apart() {
         .await;
     assert_eq!(home[0].group, Group::NeedsYou);
     agent.has_no_answer();
+    lab.stop().await;
+}
+
+/// What a phone is told of the only held command among these.
+fn told<'a>(asks: impl IntoIterator<Item = &'a Ask>) -> Option<&'a HeldCheck> {
+    asks.into_iter().find_map(|ask| match &ask.kind {
+        AskKind::Permission {
+            held: Some(held), ..
+        } => Some(&held.check),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn what_claude_makes_of_a_held_command_reaches_home_and_the_chat() {
+    use feresa_protocol::{HeldCheck as Check, HeldCommand as Held};
+
+    let mut lab = Lab::new().await;
+    let (thread, agent) = lab.chat("Held").await;
+    let held = |check| {
+        let mut asked = permission("one", Decision::Pending);
+        let ItemBody::Approval(approval) = &mut asked.body else {
+            unreachable!()
+        };
+        let why = "It hides what it runs.".to_owned();
+        approval.detail = Some(format!("{why}\n\nsh fix.sh"));
+        approval.held = Some(Held { why, check });
+        asked
+    };
+    agent.put(held(Check::Reading)).await;
+    agent.status(ThreadStatus::NeedsApproval).await;
+
+    let (phone, mut watcher) = lab.phone().await;
+    let mut home = watcher.watch_home().await;
+    let mut link = phone.link().await;
+    let mut rows = link.open(&thread.id).await.rows;
+    let said = Check::Said {
+        verdict: OutsideVerdict::DontAllow,
+        why: "It gets a file.".into(),
+    };
+    let problem = || "No answer.".to_owned();
+    for (check, wanted) in [
+        (None, HeldCheck::Reading),
+        (
+            Some(Check::Failed { problem: problem() }),
+            HeldCheck::Failed { problem: problem() },
+        ),
+        (
+            Some(said),
+            HeldCheck::Said {
+                verdict: HeldVerdict::DontAllow,
+                why: "It gets a file.".into(),
+            },
+        ),
+    ] {
+        if let Some(check) = check {
+            agent.put(held(check)).await;
+        }
+        let on_home = |home: &[HomeSession]| {
+            told(home.iter().flat_map(HomeSession::waiting)) == Some(&wanted)
+        };
+        watcher.home_until(&mut home, on_home).await;
+        let in_chat = |rows: &[Row]| {
+            let asks = rows.iter().filter_map(|row| match &row.body {
+                RowBody::Ask { ask } => Some(ask),
+                _ => None,
+            });
+            told(asks) == Some(&wanted)
+        };
+        follow(&mut link, &mut rows, in_chat).await;
+    }
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_held_command_that_is_gone_is_not_read_again() {
+    let mut lab = Lab::new().await;
+    let (thread, _agent) = lab.chat("Held").await;
+    let (_phone, mut link) = lab.phone().await;
+    let again = Request::CheckHeld {
+        thread_id: thread.id.0.clone(),
+        item_id: "gone".into(),
+    };
+    let why = link.fails(again).await;
+    assert_ne!(why, Failure::Unsupported, "the PC knows what is asked");
     lab.stop().await;
 }
 

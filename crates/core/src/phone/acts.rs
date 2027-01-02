@@ -12,9 +12,10 @@ use feresa_phone_protocol::{
 };
 use feresa_protocol::{
     ChangesDiff, ChangesDiffParams, ChangesList, ChangesListParams, Empty, FileAttachment,
-    FileChange, FileDiff, ImageInput, ItemId, LineKind, Method, RpcError, ThreadId, ThreadRetry,
-    ThreadRetryParams, ThreadSendNow, ThreadSendNowParams, ThreadSetMode, ThreadSetModeParams,
-    ThreadSetModel, ThreadSetModelParams, ThreadStop, ThreadStopParams,
+    FileChange, FileDiff, HeldCheckAgain, HeldCheckParams, ImageInput, ItemId, LineKind, Method,
+    RpcError, ThreadId, ThreadRetry, ThreadRetryParams, ThreadSendNow, ThreadSendNowParams,
+    ThreadSetMode, ThreadSetModeParams, ThreadSetModel, ThreadSetModelParams, ThreadStop,
+    ThreadStopParams,
 };
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, ready};
@@ -169,6 +170,13 @@ pub(super) fn act(
                 item_id: ItemId(item_id),
             };
             pass::<ThreadSendNow>(core, conn, params)
+        }
+        Request::CheckHeld { thread_id, item_id } => {
+            let params = HeldCheckParams {
+                thread_id: ThreadId(thread_id),
+                item_id: ItemId(item_id),
+            };
+            pass::<HeldCheckAgain>(core, conn, params)
         }
         Request::SetModel {
             thread_id,

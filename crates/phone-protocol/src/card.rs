@@ -211,7 +211,7 @@ pub fn cut(text: &str, chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AskState, Mark};
+    use crate::{AskState, HeldCheck, HeldCommand, HeldVerdict, Mark};
 
     fn ask(item: &str, at_ms: i64, command: &str) -> Ask {
         Ask {
@@ -227,6 +227,7 @@ mod tests {
                 detail: Some(command.into()),
                 command: true,
                 can_allow_for_session: false,
+                held: None,
             },
         }
     }
@@ -262,6 +263,13 @@ mod tests {
             detail: Some("SECRET".into()),
             command,
             can_allow_for_session: false,
+            held: Some(HeldCommand {
+                why: "SECRET".into(),
+                check: HeldCheck::Said {
+                    verdict: HeldVerdict::DontAllow,
+                    why: "SECRET".into(),
+                },
+            }),
         };
         let question = AskKind::Question {
             prompts: vec![],

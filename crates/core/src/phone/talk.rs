@@ -889,6 +889,7 @@ fn is_brief(request: &Request) -> bool {
         Request::ProjectIcon { icon } => are_short([icon]),
         Request::DeleteSession { session_id } => are_short([session_id]),
         Request::SendNow { thread_id, item_id }
+        | Request::CheckHeld { thread_id, item_id }
         | Request::RewindCheck { thread_id, item_id }
         | Request::ForkCheck { thread_id, item_id }
         | Request::Fork {
