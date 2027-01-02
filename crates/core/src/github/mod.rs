@@ -810,6 +810,14 @@ pub(crate) async fn changed(
     changed_at(core, repo, onto, commit).await
 }
 
+/// What a commit of any repository, `owner/repo`, changes beside its default branch, as a diff.
+pub(crate) async fn diff_at(core: &Core, repo: &str, commit: &str) -> Result<String, RpcError> {
+    let path = format!("repos/{repo}/compare/HEAD...{commit}");
+    let args = ["api", &path, "-H", "Accept: application/vnd.github.diff"];
+    let said = run(core, args.map(str::to_owned).to_vec(), None).await?;
+    Ok(String::from_utf8_lossy(&said).into_owned())
+}
+
 /// The files that a commit changes, beside the branch a pull request is for.
 pub(crate) async fn changed_at(
     core: &Core,

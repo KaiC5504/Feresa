@@ -7,8 +7,8 @@ extension Ask {
     /// What it asks, in plain words.
     var wish: String {
         switch kind {
-        case .permission(_, _, true, _): return "Wants to run a command"
-        case .permission(let title, _, false, _):
+        case .permission(_, _, true, _, _): return "Wants to run a command"
+        case .permission(let title, _, false, _, _):
             let verbs = ["Edit", "Write", "Read", "Run", "Search", "Fetch", "Open", "Create", "Delete", "Use", "Post"]
             guard let first = title.split(separator: " ").first, verbs.contains(String(first)) else { return title }
             return "Wants to \(title.prefix(1).lowercased() + title.dropFirst())"
@@ -21,7 +21,7 @@ extension Ask {
     /// The command, the file or the question itself.
     var matter: String? {
         switch kind {
-        case .permission(_, let detail, _, _): detail
+        case .permission(_, let detail, _, _, _): detail
         case .question(let prompts, _): prompts.first?.question
         case .plan, .unknown: nil
         }
@@ -54,11 +54,19 @@ extension Model {
 /// A session's name, what it wants and the command or question.
 private struct WaitWords: View {
     let ask: Ask
+    @Binding var open: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if ask.hasLead {
+                let tint = ask.advice?.verdict.tint
+                HeldLead(ask: ask)
+                    .padding(.horizontal, tint == nil ? 0 : 14)
+                    .padding(.vertical, tint == nil ? 0 : 12)
+                    .background(tint ?? .clear, in: .rect(cornerRadius: 16, style: .continuous))
+            }
             WaitName(ask: ask)
-            WaitMatter(ask: ask)
+            WaitMatter(ask: ask, open: $open)
         }
     }
 }
@@ -88,6 +96,7 @@ private struct WaitName: View {
 
 private struct WaitMatter: View {
     let ask: Ask
+    @Binding var open: Bool
 
     var body: some View {
         if let matter = ask.matter {
@@ -97,6 +106,8 @@ private struct WaitMatter: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
+            } else if ask.held != nil {
+                HeldMatter(ask: ask, text: matter, open: $open)
             } else {
                 CommandText(text: matter)
             }
@@ -142,14 +153,31 @@ struct WaitDeck: View {
 private struct WaitCard: View {
     let ask: Ask
     @Environment(Model.self) private var model
+    @State private var isUnfolded = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HeldTop(ask: ask, inset: 18, radius: 26)
+            words.padding(18)
+        }
+        .frame(maxHeight: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(LinearGradient(
+                    stops: [.init(color: Color(hex: 0x2b2a24), location: 0), .init(color: Color(hex: 0x222222), location: 0.6)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .shadow(color: .black.opacity(0.45), radius: 14, y: 12)
+            RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(.white.opacity(0.1))
+        }
+    }
+
+    private var words: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: open) { WaitName(ask: ask) }
                 .buttonStyle(SurfaceButton())
                 .accessibilityHint("Opens the chat")
             // Not in the button, where a long command could not be scrolled.
-            WaitMatter(ask: ask).padding(.top, 12).onTapGesture(perform: open)
+            WaitMatter(ask: ask, open: $isUnfolded).padding(.top, 12).onTapGesture(perform: open)
             Spacer(minLength: 14)
             if case .permission = ask.kind {
                 PermissionButtons(ask: ask, withSession: false)
@@ -159,16 +187,6 @@ private struct WaitCard: View {
                 }
                 .buttonStyle(WideButton(white: true))
             }
-        }
-        .padding(18)
-        .frame(maxHeight: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(LinearGradient(
-                    stops: [.init(color: Color(hex: 0x2b2a24), location: 0), .init(color: Color(hex: 0x222222), location: 0.6)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
-                .shadow(color: .black.opacity(0.45), radius: 14, y: 12)
-            RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(.white.opacity(0.1))
         }
     }
 
@@ -206,13 +224,15 @@ private struct WaitSheet: View {
     @State private var pulled: CGFloat = 0
     /// It can come up under a finger that was about to press something else.
     @State private var ready = false
+    /// Here, as the words are there twice, of which the ones that fit show.
+    @State private var open = false
 
     var body: some View {
         VStack(spacing: 18) {
             Capsule().fill(Color(hex: 0x666666)).frame(width: 38, height: 5)
             ViewThatFits(in: .vertical) {
-                WaitWords(ask: ask)
-                ScrollView { WaitWords(ask: ask) }
+                WaitWords(ask: ask, open: $open)
+                ScrollView { WaitWords(ask: ask, open: $open) }
             }
             buttons.allowsHitTesting(ready)
         }

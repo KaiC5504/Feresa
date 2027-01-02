@@ -453,6 +453,7 @@ pub(super) mod samples {
             detail: Some(command.into()),
             command: true,
             can_allow_for_session: false,
+            held: None,
         };
         ask(item, at_ms, kind)
     }
@@ -475,7 +476,9 @@ pub(super) mod samples {
 
 #[cfg(test)]
 mod tests {
-    use feresa_phone_protocol::{AskState, CardToken, Group, PlanProgress};
+    use feresa_phone_protocol::{
+        AskKind, AskState, CardToken, Group, HeldCheck, HeldCommand, HeldVerdict, PlanProgress,
+    };
 
     use super::samples::{permission, session};
     use super::*;
@@ -887,6 +890,42 @@ mod tests {
         assert_eq!(plan.told.len(), 1);
         plan.step(&[], &phone, T0 + MINUTE);
         assert!(plan.told.is_empty());
+    }
+
+    #[test]
+    fn what_claude_makes_of_a_held_command_tells_the_phone_nothing() {
+        let held = |check| {
+            let mut home = waits(&["a"]);
+            let AskKind::Permission { held, .. } = &mut home.asks[0].kind else {
+                unreachable!()
+            };
+            *held = Some(HeldCommand {
+                why: "It hides what it runs.".into(),
+                check,
+            });
+            [home]
+        };
+        let said = || HeldCheck::Said {
+            verdict: HeldVerdict::DontAllow,
+            why: "It gets a file.".into(),
+        };
+        let failed = || HeldCheck::Failed {
+            problem: "No answer.".into(),
+        };
+        let (mut with_card, carded) = live(&held(HeldCheck::Reading));
+        let noted = PushSetup {
+            show_card: false,
+            ..phone()
+        };
+        let mut with_note = Plan::default();
+        let first = with_note.step(&held(HeldCheck::Reading), &noted, T0);
+        assert_eq!(told(&first), ["note! a > de"]);
+        for (plan, phone) in [(&mut with_card, &carded), (&mut with_note, &noted)] {
+            for check in [failed(), HeldCheck::Reading, said()] {
+                let next = plan.step(&held(check), phone, T0 + MINUTE);
+                assert!(next.send.is_empty() && next.wake_ms.is_none());
+            }
+        }
     }
 
     #[test]

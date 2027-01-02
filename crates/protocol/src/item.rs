@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::rpc::is_false;
-use crate::{ItemId, KeptIssue, TurnId, TurnOutcome};
+use crate::{ItemId, KeptIssue, OutsideVerdict, TurnId, TurnOutcome};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(optional_fields)]
@@ -310,6 +310,32 @@ pub struct Approval {
     pub detail: Option<String>,
     pub can_allow_for_session: bool,
     pub state: Decision,
+    /// Of a command Feresa itself held, which a separate Claude then reads for the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HeldCommand {
+    /// Why it was held. The approval's `detail` is this, a blank line and the command.
+    pub why: String,
+    pub check: HeldCheck,
+}
+
+/// What the separate Claude makes of a held command. Advice only: it allows nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HeldCheck {
+    Reading,
+    /// Never `NotSure`: what it cannot tell it advises against.
+    Said {
+        verdict: OutsideVerdict,
+        why: String,
+    },
+    /// The command still waits, and the owner can have it read again.
+    Failed {
+        problem: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -104,6 +104,11 @@ pub enum Request {
         thread_id: String,
         item_id: String,
     },
+    /// Has a held command read again after that failed.
+    CheckHeld {
+        thread_id: String,
+        item_id: String,
+    },
     SetModel {
         thread_id: String,
         model: String,
@@ -590,7 +595,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{NoticeKind, NotifyLeave, PairCode, RowBody, StepState};
+    use crate::{
+        AskKind, HeldCheck, HeldVerdict, NoticeKind, NotifyLeave, PairCode, RowBody, StepState,
+    };
 
     #[test]
     fn a_frame_survives_the_wire_and_a_huge_one_is_refused() {
@@ -672,6 +679,60 @@ mod tests {
             (row.title.as_str(), row.body),
             ("Drafted an issue", RowBody::Unknown)
         );
+    }
+
+    #[test]
+    fn a_held_command_of_another_age_is_read() {
+        let read = |kind: Value| serde_json::from_value::<AskKind>(kind).unwrap();
+        let plain = json!({
+            "type": "permission", "title": "Run it", "detail": "ls", "command": true,
+            "can_allow_for_session": false,
+        });
+        let AskKind::Permission { held, .. } = read(plain.clone()) else {
+            panic!("it is a permission");
+        };
+        assert_eq!(held, None);
+        // Nor does an older phone find anything new in a permission that nobody held.
+        assert_eq!(serde_json::to_value(read(plain.clone())).unwrap(), plain);
+
+        let check = |check: Value| {
+            let mut kind = plain.clone();
+            kind["held"] = json!({ "why": "It hides what it runs.", "check": check });
+            match read(kind) {
+                AskKind::Permission {
+                    held: Some(held), ..
+                } => held.check,
+                other => panic!("not held: {other:?}"),
+            }
+        };
+        let said = |verdict| HeldCheck::Said {
+            verdict,
+            why: "W".into(),
+        };
+        for (told, read) in [
+            (json!({ "type": "reading" }), HeldCheck::Reading),
+            (
+                json!({ "type": "said", "verdict": "looks_fine", "why": "W" }),
+                said(HeldVerdict::LooksFine),
+            ),
+            (
+                json!({ "type": "said", "verdict": "dont_allow", "why": "W" }),
+                said(HeldVerdict::DontAllow),
+            ),
+            (
+                json!({ "type": "said", "verdict": "ask_mum", "why": "W" }),
+                said(HeldVerdict::NotSure),
+            ),
+            (
+                json!({ "type": "failed", "problem": "W" }),
+                HeldCheck::Failed {
+                    problem: "W".into(),
+                },
+            ),
+            (json!({ "type": "asleep", "until": 4 }), HeldCheck::Unknown),
+        ] {
+            assert_eq!(check(told), read);
+        }
     }
 
     #[test]

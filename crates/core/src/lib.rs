@@ -157,7 +157,7 @@ pub struct CoreConfig {
     pub issue_picker: Arc<dyn IssuePicker>,
     /// Reviews a skill Claude proposes, before the owner approves it.
     pub skill_reviewer: Arc<dyn SkillReviewer>,
-    /// Asked about a stranger's text on GitHub.
+    /// Asked about a stranger's text on GitHub, and about each command that is held.
     pub outside_advisor: Arc<dyn OutsideAdvisor>,
     /// Where an approval of a skill is kept.
     pub skill_lock: Arc<dyn SkillLock>,

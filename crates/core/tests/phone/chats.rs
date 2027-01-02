@@ -3,17 +3,19 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use feresa_agents::host::{
     BoxFuture, Child, ChildInfo, ChildKey, HostKind, LocalHost, ProcessHost, SpawnSpec,
 };
 use feresa_agents::{ClaudeDriver, Input, Install, find_claude};
+use feresa_core::outside::{Advice, HeldQuestion, OutsideAdvisor};
 use feresa_core::store::sessions;
 use feresa_core::{CoreConfig, PhoneNet, RunningCore, Stop, TAPES_DIR};
 use feresa_phone_protocol::{
-    Answer, Answered, AskState, Event, Failure, Group, HomeSession, Mark, PushSetup, Reply,
-    Request, Row, RowBody,
+    Answer, Answered, Ask, AskKind, AskState, Event, Failure, Group, HeldCheck, HeldVerdict,
+    HomeSession, Mark, PushSetup, Reply, Request, Row, RowBody,
 };
 use feresa_protocol::*;
 use tokio::sync::Semaphore;
@@ -394,6 +396,127 @@ async fn two_asks_in_one_chat_are_told_apart() {
         .await;
     assert_eq!(home[0].group, Group::NeedsYou);
     agent.has_no_answer();
+    lab.stop().await;
+}
+
+/// What a phone is told of the only held command among these.
+fn told<'a>(asks: impl IntoIterator<Item = &'a Ask>) -> Option<&'a HeldCheck> {
+    asks.into_iter().find_map(|ask| match &ask.kind {
+        AskKind::Permission {
+            held: Some(held), ..
+        } => Some(&held.check),
+        _ => None,
+    })
+}
+
+/// Reads a held command once it is let, and gives no answer the first time.
+struct Reader {
+    lets: Arc<Semaphore>,
+    has_failed: Arc<AtomicBool>,
+}
+
+impl OutsideAdvisor for Reader {
+    fn advise(
+        &self,
+        _: Advice,
+        _: futures_util::future::BoxFuture<'static, ()>,
+    ) -> futures_util::future::BoxFuture<'static, io::Result<OutsideOpinion>> {
+        unreachable!("no text is asked about")
+    }
+
+    fn check(
+        &self,
+        _: HeldQuestion,
+        _: futures_util::future::BoxFuture<'static, ()>,
+    ) -> futures_util::future::BoxFuture<'static, io::Result<OutsideOpinion>> {
+        let (lets, has_failed) = (self.lets.clone(), self.has_failed.clone());
+        Box::pin(async move {
+            lets.acquire().await.unwrap().forget();
+            if !has_failed.swap(true, Ordering::SeqCst) {
+                return Err(io::Error::other("No answer."));
+            }
+            Ok(OutsideOpinion {
+                verdict: OutsideVerdict::DontAllow,
+                why: "It gets a file.".into(),
+                does: String::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn what_claude_makes_of_a_held_command_reaches_home_and_the_chat() {
+    let lets = Arc::new(Semaphore::new(0));
+    let reader = Reader {
+        lets: lets.clone(),
+        has_failed: Arc::default(),
+    };
+    let mut lab = Lab::with(|config| config.outside_advisor = Arc::new(reader)).await;
+    let (thread, mut agent) = lab.chat("Held").await;
+    let mut asked = permission("one", Decision::Pending);
+    let ItemBody::Approval(approval) = &mut asked.body else {
+        unreachable!()
+    };
+    let why = "It hides what it runs.".to_owned();
+    approval.detail = Some(format!("{why}\n\nsh fix.sh"));
+    approval.held = Some(HeldCommand {
+        why,
+        check: feresa_protocol::HeldCheck::Reading,
+    });
+    agent.put(asked).await;
+    agent.status(ThreadStatus::NeedsApproval).await;
+
+    let (phone, mut watcher) = lab.phone().await;
+    let mut home = watcher.watch_home().await;
+    let mut link = phone.link().await;
+    let mut rows = link.open(&thread.id).await.rows;
+    let failed = HeldCheck::Failed {
+        problem: "No answer.".into(),
+    };
+    let said = HeldCheck::Said {
+        verdict: HeldVerdict::DontAllow,
+        why: "It gets a file.".into(),
+    };
+    for wanted in [HeldCheck::Reading, failed, HeldCheck::Reading, said] {
+        let on_home = |home: &[HomeSession]| {
+            told(home.iter().flat_map(HomeSession::waiting)) == Some(&wanted)
+        };
+        watcher.home_until(&mut home, on_home).await;
+        let in_chat = |rows: &[Row]| {
+            let asks = rows.iter().filter_map(|row| match &row.body {
+                RowBody::Ask { ask } => Some(ask),
+                _ => None,
+            });
+            told(asks) == Some(&wanted)
+        };
+        follow(&mut link, &mut rows, in_chat).await;
+        match wanted {
+            HeldCheck::Reading => lets.add_permits(1),
+            HeldCheck::Failed { .. } => {
+                let again = Request::CheckHeld {
+                    thread_id: thread.id.0.clone(),
+                    item_id: "one".into(),
+                };
+                assert!(matches!(link.ask(again).await, Reply::Done { .. }));
+            }
+            _ => {}
+        }
+    }
+    agent.has_no_answer();
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_held_command_that_is_gone_is_not_read_again() {
+    let mut lab = Lab::new().await;
+    let (thread, _agent) = lab.chat("Held").await;
+    let (_phone, mut link) = lab.phone().await;
+    let again = Request::CheckHeld {
+        thread_id: thread.id.0.clone(),
+        item_id: "gone".into(),
+    };
+    let why = link.fails(again).await;
+    assert_ne!(why, Failure::Unsupported, "the PC knows what is asked");
     lab.stop().await;
 }
 

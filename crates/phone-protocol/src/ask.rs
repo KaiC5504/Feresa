@@ -42,6 +42,9 @@ pub enum AskKind {
         command: bool,
         #[serde(default)]
         can_allow_for_session: bool,
+        /// Of a command Feresa itself held, which a separate Claude then reads for the owner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<HeldCommand>,
     },
     Question {
         prompts: Vec<Prompt>,
@@ -55,6 +58,46 @@ pub enum AskKind {
     /// Newer than this side: it can only be answered on the PC.
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct HeldCommand {
+    /// Why it was held. The permission's `detail` is this, a blank line and the command.
+    pub why: String,
+    #[serde(default)]
+    pub check: HeldCheck,
+}
+
+/// What the separate Claude makes of a held command. Advice only: it allows nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HeldCheck {
+    Reading,
+    Said {
+        verdict: HeldVerdict,
+        why: String,
+    },
+    /// The command still waits; `Request::CheckHeld` has it read again.
+    Failed {
+        problem: String,
+    },
+    /// Newer than this side, which then only shows the command.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum HeldVerdict {
+    LooksFine,
+    DontAllow,
+    /// Also one this side does not know.
+    #[serde(other)]
+    NotSure,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

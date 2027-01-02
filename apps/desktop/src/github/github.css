@@ -1110,24 +1110,6 @@
   border-bottom: 0;
 }
 
-.gh-opinion-verdict {
-  gap: 8px;
-  color: var(--text);
-}
-
-.gh-opinion-not_sure {
-  color: var(--warn);
-}
-
-.gh-opinion-dont_allow {
-  color: var(--del);
-}
-
-.gh-opinion-foot {
-  color: var(--text-3);
-  font-size: 12.5px;
-}
-
 .gh-outside-problem {
   padding: 10px 16px;
 }

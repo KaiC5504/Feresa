@@ -107,9 +107,12 @@ struct PermissionButtons: View {
         .disabled(model.isAway(ask.threadId))
     }
 
-    private var deny: some View { Button("Deny") { send(.deny) }.buttonStyle(WideButton()) }
+    private var deny: some View {
+        Button("Deny") { send(.deny) }.buttonStyle(WideButton(white: ask.isAdvisedAgainst))
+    }
     private var allow: some View {
-        Button(withSession ? "Allow once" : "Allow") { send(.allow) }.buttonStyle(WideButton(white: true))
+        Button(withSession || ask.held != nil ? "Allow once" : "Allow") { send(.allow) }
+            .buttonStyle(WideButton(white: !ask.isAdvisedAgainst))
     }
 
     private func send(_ answer: Answer) { Task { await model.answer(ask, answer) } }
@@ -177,13 +180,26 @@ struct AskOutcome: View {
 struct AskCard: View {
     let ask: Ask
     @Environment(Model.self) private var model
+    @State private var open = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            HeldTop(ask: ask, inset: 16, radius: 20)
+            matter.padding(16)
+        }
+        .surface(line: .hair2)
+    }
+
+    private var matter: some View {
+        VStack(alignment: .leading, spacing: 0) {
             switch ask.kind {
-            case .permission(let title, let detail, _, let canAllowForSession):
+            case .permission(let title, let detail, _, let canAllowForSession, let held):
                 heading(title)
-                if let detail { CommandText(text: detail).padding(.top, 12) }
+                if let detail, held != nil {
+                    HeldMatter(ask: ask, text: detail, open: $open).padding(.top, ask.advice == nil ? 12 : 4)
+                } else if let detail {
+                    CommandText(text: detail).padding(.top, 12)
+                }
                 if ask.state == .pending {
                     PermissionButtons(ask: ask, withSession: canAllowForSession).padding(.top, 14)
                 } else {
@@ -198,8 +214,6 @@ struct AskCard: View {
                     .padding(.top, 8)
             }
         }
-        .padding(16)
-        .surface(line: .hair2)
     }
 
     private func heading(_ text: String) -> some View {

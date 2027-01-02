@@ -5,11 +5,11 @@
 use std::future::{Future, ready};
 
 use feresa_protocol::{
-    ApprovalAnswer, Decision, Empty, ItemBody, PlanAnswer, QuestionAnswer, QueueEdit, QueueHold,
-    QueueMove, QueueRemove, RewindCheckGet, RpcError, ThreadCards, ThreadClose, ThreadContext,
-    ThreadId, ThreadItems, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRetry,
-    ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSendParams, ThreadSetMode,
-    ThreadSetModel, ThreadStop, ThreadStopTask,
+    ApprovalAnswer, Decision, Empty, HeldCheckAgain, ItemBody, PlanAnswer, QuestionAnswer,
+    QueueEdit, QueueHold, QueueMove, QueueRemove, RewindCheckGet, RpcError, ThreadCards,
+    ThreadClose, ThreadContext, ThreadId, ThreadItems, ThreadOpen, ThreadPrewarm,
+    ThreadRemoteControl, ThreadRetry, ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow,
+    ThreadSendParams, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 use futures_util::future::Either;
 
@@ -150,6 +150,9 @@ pub(super) fn register(router: &mut Router) {
         }
         let answer = Act::Answer(params.item_id, Answer::Approval(decision));
         Either::Right(act(&ctx, &params.thread_id, answer))
+    });
+    router.on::<HeldCheckAgain, _, _>(|ctx, params| {
+        act(&ctx, &params.thread_id, Act::CheckAgain(params.item_id))
     });
     router.on::<QuestionAnswer, _, _>(|ctx, params| {
         let answer = Act::Answer(params.item_id, Answer::Question(params.answers));

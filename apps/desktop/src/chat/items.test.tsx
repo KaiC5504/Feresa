@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { RpcFailure } from "../client/connection";
 import type { ItemBody } from "../protocol/ItemBody";
 import { Markdown } from "./Markdown";
+import { heldCommand } from "../dev/chatFixtures";
 import { makeItem, renderChat, settle, stubLayout } from "./testing";
 
 beforeAll(stubLayout);
@@ -783,6 +784,164 @@ describe("answers", () => {
     for (const id of ["a", "p"]) card(id).getByText("That did not send. Try again.");
     card("a").getByRole("button", { name: "Allow once" });
     card("p").getByRole("button", { name: "Approve" });
+  });
+});
+
+describe("a held command", () => {
+  const fine = { type: "said", verdict: "looks_fine", why: "It only counts lines." } as const;
+  const bad = { type: "said", verdict: "dont_allow", why: "It starts a program from a stranger." } as const;
+  const failed = { type: "failed", problem: "It gave no answer." } as const;
+  const held = (check: Parameters<typeof heldCommand>[0], state?: Parameters<typeof heldCommand>[1]) =>
+    heldCommand(check, state, "sh fix.sh", "cd notes\nsh fix.sh");
+  const fold = { name: "The command, and why Feresa held it" };
+  const top = (view: { container: HTMLElement }) => view.container.querySelector<HTMLElement>(".held-top")!;
+  const box = (view: { container: HTMLElement }) => view.container.querySelector<HTMLElement>(".ask-detail");
+  const kinds = (row: Awaited<ReturnType<typeof one>>["row"]) =>
+    row.getAllByRole("button", { name: /^(Deny|Allow once)$/ }).map((button) => [button.textContent, button.classList.contains("btn-primary")]);
+  const answers = (view: Awaited<ReturnType<typeof one>>) => view.conn.calls.filter((c) => c.method === "thread.answer_approval");
+
+  it("shows_the_reason_and_the_command_while_claude_reads_it", async () => {
+    const view = await one(held({ type: "reading" }));
+    expect(top(view).dataset.tone).toBe("reading");
+    view.row.getByText(/A separate Claude is reading this command/);
+    expect(view.row.getByText(/^This command hides what it runs/).tagName).toBe("P");
+    expect(view.container.querySelector(".held-risky")!.textContent).toBe("sh fix.sh");
+    expect(box(view)!.textContent).toBe("The risky part: sh fix.sh\n\ncd notes\nsh fix.sh");
+    expect(view.row.queryByRole("button", fold)).toBeNull();
+    expect(kinds(view.row)).toEqual([["Deny", false], ["Allow once", true]]);
+  });
+
+  it("names_every_risky_part_and_shows_a_command_that_is_all_risky_once", async () => {
+    const why = "The risky part: sh a.sh\nIt hides what it runs.\n\nThe risky part: sh b.sh\nIt runs a stranger's code.";
+    const two = { ...held({ type: "reading" }), detail: `${why}\n\nsh a.sh; sh b.sh`, held: { why, check: { type: "reading" } as const } };
+    const view = await one(two);
+    expect(view.container.querySelector(".held-risky")!.textContent).toBe("sh a.sh\nsh b.sh");
+    expect([...view.container.querySelectorAll(".held-why")].map((p) => p.textContent)).toEqual(["It hides what it runs.", "It runs a stranger's code."]);
+    cleanup();
+    const all = await one(heldCommand({ type: "reading" }, "pending", "sh fix.sh", "sh fix.sh"));
+    expect(box(all)!.textContent).toBe("The risky part: sh fix.sh");
+  });
+
+  it("leads_with_the_verdict_and_folds_the_command", async () => {
+    const view = await one(held(fine));
+    within(top(view)).getByText("Claude: looks fine");
+    within(top(view)).getByText("It only counts lines.");
+    within(top(view)).getByText("Claude can be wrong. You decide.");
+    expect(box(view)).toBeNull();
+    const toggle = view.row.getByRole("button", fold);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(box(view)!.textContent).toContain("cd notes");
+    view.emit({ type: "upsert", item: makeItem("x", held(fine)) });
+    await settle();
+    expect(box(view)).not.toBeNull();
+  });
+
+  it("makes_deny_stand_out_in_its_place_when_claude_says_no", async () => {
+    const view = await one(held(bad));
+    within(top(view)).getByText("Claude: don't allow it");
+    expect(kinds(view.row)).toEqual([["Deny", true], ["Allow once", false]]);
+  });
+
+  it("announces_the_verdict_and_takes_no_click_just_as_it_moves_the_buttons", async () => {
+    const view = await one(held({ type: "reading" }));
+    const live = view.container.querySelector(".held-top [aria-live=polite]")!;
+    const now = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    try {
+      view.emit({ type: "upsert", item: makeItem("x", held(bad)) });
+      await settle();
+      expect(live.isConnected).toBe(true);
+      expect(live.textContent).toContain("Claude: don't allow it");
+      now.mockReturnValue(10_399);
+      fireEvent.click(view.row.getByRole("button", { name: "Allow once" }));
+      await settle();
+      expect(answers(view)).toEqual([]);
+      now.mockReturnValue(10_400);
+      fireEvent.click(view.row.getByRole("button", { name: "Allow once" }));
+      await settle();
+      expect(answers(view)).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("stays_open_under_an_owner_who_is_at_the_command", async () => {
+    for (const touch of [fireEvent.scroll, fireEvent.pointerDown, fireEvent.focusIn]) {
+      const view = await one(held({ type: "reading" }));
+      const pre = box(view)!;
+      touch(pre);
+      view.emit({ type: "upsert", item: makeItem("x", held(fine)) });
+      await settle();
+      expect(box(view)).toBe(pre);
+      cleanup();
+    }
+    const view = await one(held({ type: "reading" }));
+    view.emit({ type: "upsert", item: makeItem("x", held(fine)) });
+    await settle();
+    expect(box(view)).toBeNull();
+  });
+
+  it("can_be_read_again_after_a_failure", async () => {
+    const view = await one(held(failed));
+    within(top(view)).getByText("Claude could not check this. It gave no answer.");
+    expect(box(view)).not.toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(view.row.getByRole("button", { name: "Try again" }));
+      expect((view.row.getByRole("button", { name: "Asking…" }) as HTMLButtonElement).disabled).toBe(true);
+      await settle();
+      expect(view.conn.calls.filter((c) => c.method === "thread.check_held").map((c) => c.params)).toEqual([{ thread_id: "chat-thread", item_id: "x" }]);
+      view.row.getByText(/A separate Claude is reading this command/);
+      await vi.advanceTimersByTimeAsync(1500);
+      await settle();
+      view.row.getByText("Claude: looks fine");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says_when_try_again_did_not_send", async () => {
+    const view = await one(held(failed));
+    view.conn.request = (() => Promise.reject(new RpcFailure("unavailable", "not connected"))) as typeof view.conn.request;
+    fireEvent.click(view.row.getByRole("button", { name: "Try again" }));
+    await settle();
+    view.row.getByText("That did not send. Try again.");
+    view.row.getByRole("button", { name: "Try again" });
+  });
+
+  it("keeps_only_the_verdict_once_it_is_settled", async () => {
+    const said = await one(held(bad, "denied"));
+    within(top(said)).getByText("Claude: don't allow it");
+    expect(top(said).classList.contains("held-settled")).toBe(true);
+    said.row.getByText("Denied");
+    expect(box(said)).toBeNull();
+    expect(said.row.getAllByRole("button").map((button) => button.textContent)).toEqual([fold.name]);
+    cleanup();
+    for (const check of [failed, { type: "reading" } as const]) {
+      const view = await one(held(check, "expired"));
+      expect(top(view).dataset.tone).toBeUndefined();
+      expect(top(view).textContent).toBe("");
+      view.row.getByText("No longer needed");
+      expect(view.row.queryAllByRole("button")).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it("cannot_be_answered_or_read_again_once_the_session_is_elsewhere", async () => {
+    const view = renderChat({ items: [makeItem("x", held(failed))], moves: { placeOf: () => ({ type: "moved", device_id: "laptop" }) as never } });
+    await settle();
+    const row = within(view.container.querySelector<HTMLElement>('[data-item-id="x"]')!);
+    row.getByText("Not answered");
+    expect(row.queryAllByRole("button")).toEqual([]);
+  });
+
+  it("leaves_an_ordinary_approval_as_it_is", async () => {
+    const detail = "The risky part: sh fix.sh\nIt hides what it runs.\n\nsh fix.sh";
+    const view = await one({ type: "approval", kind: "command", title: "Run it?", detail, can_allow_for_session: true, state: "pending" });
+    expect(box(view)!.textContent).toBe(detail);
+    expect(view.container.querySelector("[class*=held]")).toBeNull();
+    expect(view.container.querySelector(".ask")!.children).toHaveLength(3);
   });
 });
 

@@ -514,6 +514,7 @@ impl Pc {
             Request::Stop { .. }
             | Request::Retry { .. }
             | Request::SendNow { .. }
+            | Request::CheckHeld { .. }
             | Request::SetModel { .. }
             | Request::SetMode { .. }
             | Request::RewindUndo { .. }
@@ -633,6 +634,7 @@ pub fn ask(item_id: &str, at_ms: i64) -> Ask {
             detail: Some("cargo test".into()),
             command: true,
             can_allow_for_session: false,
+            held: None,
         },
     }
 }

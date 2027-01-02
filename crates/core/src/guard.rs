@@ -136,6 +136,8 @@ struct Protected {
     /// The files that hold what strangers wrote.
     saved: Vec<Saved>,
     files: RefCell<Files>,
+    /// The scripts it runs, each with its text.
+    scripts: RefCell<Vec<(String, String)>>,
     /// The repositories of folders of other projects, by the folder without a slash before it.
     others: HashMap<String, String>,
     code: Code,
@@ -326,6 +328,34 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Op
             Some(NOT_KEPT.into())
         }
     }
+}
+
+/// The scripts on this PC that the commands run, with those they start in turn: each one's name and
+/// its text as it is now.
+pub(crate) async fn scripts_run(
+    core: &Core,
+    id: &SessionId,
+    asks: &[HookAsk],
+) -> Vec<(String, String)> {
+    let commands: Vec<Asked> = asks.iter().filter_map(Asked::of).collect();
+    let found = async {
+        let protected = Protected {
+            scripts_within: SCRIPTS_WITHIN,
+            ..Protected::read(core, id).await?
+        };
+        let read = tokio::task::spawn_blocking(move || {
+            for one in commands {
+                // A refusal ends the reading, but this command is past that.
+                judge(&one.command, one.shell, &one.cwd, &protected);
+            }
+            protected.scripts.into_inner()
+        });
+        anyhow::Ok(read.await?)
+    };
+    found.await.unwrap_or_else(|err| {
+        tracing::error!(session = %id.0, "which scripts a command runs is not known: {err:#}");
+        Vec::new()
+    })
 }
 
 /// One command a call runs.

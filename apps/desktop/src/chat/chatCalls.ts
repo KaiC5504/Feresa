@@ -39,6 +39,8 @@ export function chatCalls(ask: Ask) {
     /** For a failed thread: carries on the turn it gave up on, or starts its agent again and sends the message it never got. */
     retry: () => ask("thread.retry", {}),
     answerApproval: (itemId: string, decision: Decision) => ask("thread.answer_approval", { item_id: itemId, decision }),
+    /** Has the separate Claude read a held command once more, after it could not. */
+    checkHeld: (itemId: string) => ask("thread.check_held", { item_id: itemId }),
     answerQuestion: (itemId: string, answers: string[][]) => ask("thread.answer_question", { item_id: itemId, answers }),
     answerPlan: (itemId: string, approve: boolean, feedback?: string) => ask("thread.answer_plan", { item_id: itemId, approve, feedback }),
     setModel(model: string, effort?: string) {
