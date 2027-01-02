@@ -12,6 +12,7 @@ after_merge?: string,
  */
 after_merge_about?: string, 
 /**
- * With an empty command for nothing; without it that stays as it is.
+ * With an empty command for none, also where the code names one; without it that stays as it
+ * is.
  */
 app_install?: AppInstall, };

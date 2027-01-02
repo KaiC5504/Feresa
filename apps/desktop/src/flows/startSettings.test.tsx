@@ -4,6 +4,7 @@ import { App } from "../App";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
+import type { AppInstall } from "../protocol/AppInstall";
 
 // The chat has its own tests.
 vi.mock("../chat/ChatView", () => ({ ChatView: () => document.createElement("div") }));
@@ -24,8 +25,8 @@ const seed = {
   },
 };
 
-async function open(project = "Feresa", projects = seed.projects) {
-  const conn = createFakeConnection({ ...seed, projects });
+async function open(project = "Feresa", projects = seed.projects, namedInstalls?: Record<string, AppInstall>) {
+  const conn = createFakeConnection({ ...seed, projects, namedInstalls });
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <App />
@@ -137,6 +138,36 @@ describe("start settings", () => {
     fireEvent.input(field(last), { target: { value: " " } });
     await save(last);
     expect(saved()[3]).toMatchObject({ app_install: { command: "", paths: [] } });
+    expect(field(await show()).value).toBe("");
+  });
+
+  it("shows_the_install_found_in_the_code_which_stays_found_until_it_is_changed_or_cleared", async () => {
+    const found = { command: "python scripts/mac.py phone", paths: ["ios", "Core"] };
+    const { dialog, show, saved } = await open("Feresa", seed.projects, { feresa: found });
+    const field = (of: typeof dialog) =>
+      of.getByRole("textbox", { name: "Install the iPhone app after a merge" }) as HTMLTextAreaElement;
+    const hint = (of: typeof dialog) => of.queryByText(/Found in scripts\/mac\.py/);
+    const save = async (of: typeof dialog) => {
+      fireEvent.click(of.getByRole("button", { name: "Save" }));
+      await settle();
+    };
+    expect(field(dialog).value).toBe(found.command);
+    expect((dialog.getByRole("textbox", { name: "What the app is built from" }) as HTMLTextAreaElement).value).toBe("ios\nCore");
+    expect(hint(dialog)).not.toBeNull();
+    await save(dialog);
+    expect((saved()[0] as { app_install?: AppInstall }).app_install).toBeUndefined();
+
+    const again = await show();
+    expect(hint(again)).not.toBeNull();
+    fireEvent.input(field(again), { target: { value: "" } });
+    expect(hint(again)).toBeNull();
+    await save(again);
+    expect(saved()[1]).toMatchObject({ app_install: { command: "", paths: [] } });
+
+    const off = await show();
+    expect(field(off).value).toBe("");
+    expect(hint(off)).toBeNull();
+    await save(off);
     expect(field(await show()).value).toBe("");
   });
 

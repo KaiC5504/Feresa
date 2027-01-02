@@ -431,23 +431,29 @@ pub(crate) async fn own_place(
         Ok(survey) => survey.map(|survey| survey.check),
         Err(err) => return Ok(Err(vec![err.message])),
     };
-    let base = worktree.base.trim_start_matches("origin/");
     let Some(check) = check else {
         return Ok(Ok("All work is committed".into()));
     };
     let mut left = unsaved(&check);
     if is_open(&check) && !(waits && check.unpushed == 0) {
         let branch = &check.branch;
+        let project = core.project(&session.project_id).await?;
+        let into = match project.github {
+            Some(_) => worktree.base.clone(),
+            None => worktrees::main_here(Path::new(&project.path))
+                .await
+                .unwrap_or_else(|_| worktree.base.clone()),
+        };
         left.push(match check.unpushed {
             0 => format!(
                 "The branch {branch} is pushed but not merged into {}, as far as this PC knows. If it was merged on GitHub, run git fetch.",
-                worktree.base
+                into
             ),
             n => format!(
                 "The branch {branch} has {} that {} not pushed, and is not merged into {}.",
                 count(n, "commit"),
                 if n == 1 { "is" } else { "are" },
-                worktree.base
+                into
             ),
         });
     }
@@ -464,7 +470,15 @@ pub(crate) async fn own_place(
     {
         "All work is committed".into()
     } else {
-        format!("All work is committed and merged into {base}")
+        let repo = Path::new(&session.workdir);
+        let is_in_main = worktrees::is_in_main_here(repo, &worktree.branch).await;
+        let main = match is_in_main.unwrap_or(false) {
+            true => worktrees::main_here(repo).await.ok(),
+            false => None,
+        };
+        let base = worktree.base.trim_start_matches("origin/");
+        let into = main.as_deref().unwrap_or(base);
+        format!("All work is committed and merged into {into}")
     }))
 }
 

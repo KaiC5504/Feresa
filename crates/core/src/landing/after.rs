@@ -21,12 +21,12 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::{install, millis, show_now, shown_after, tell};
-use crate::router::{bad_request, conflict, not_found, refuse};
+use super::{NO_GIT, install, millis, show_now, shown_after, tell};
+use crate::router::{bad_request, conflict, internal, not_found, refuse};
 use crate::runs::{Printed, Shell};
 use crate::store::landings::{self as store, Job, Kept, Step};
 use crate::store::{now_ms, prefs as stored, projects, threads};
-use crate::{Core, lock, start_settings};
+use crate::{Core, git, lock, start_settings};
 
 /// A command tells the bar what it is at with a line that starts so, and goes on with `Says` as JSON.
 const SAYS: &str = "::feresa ";
@@ -65,14 +65,15 @@ pub(crate) async fn propose(
     let thread = core.chat(&params.thread_id).await?;
     let session = core.session(&thread.session_id).await?;
     let project = core.project(&session.project_id).await?;
-    if project.github.is_none() {
-        return Err(conflict(
-            "This project has no GitHub repository, so Feresa merges nothing in it.",
-        ));
+    if !git::is_repo(Path::new(&project.path)) {
+        return Err(conflict(NO_GIT));
     }
+    let head = git::text(Path::new(session.folder()), &["rev-parse", "HEAD"]).await;
+    let head = head.ok().map(|head| head.trim().to_owned());
+    let now = before(core, &project.id, app_paths.is_some(), head.as_deref());
+    let (before, app_paths_before) = now.await?;
     core.change(move |db, out| {
         let about = about.filter(|_| app_paths.is_none());
-        let (before, app_paths_before) = before(db, &project.id, app_paths.is_some())?;
         let says_more =
             about.is_some() && start_settings::get(db, &project.id)?.after_merge_about != about;
         if before.as_ref() == Some(&command) && app_paths_before == app_paths && !says_more {
@@ -106,20 +107,26 @@ pub(crate) async fn propose(
     .await
 }
 
-/// What runs now in place of a suggestion, and the paths of an install.
-fn before(
-    db: &Connection,
+/// What runs now in place of a suggestion, and the paths of an install. `head` is work that may
+/// not be merged yet.
+async fn before(
+    core: &Core,
     project: &ProjectId,
     installs: bool,
-) -> anyhow::Result<(Option<String>, Option<Vec<String>>)> {
-    let settings = start_settings::get(db, project)?;
-    Ok(match installs {
-        false => (settings.after_merge, None),
-        true => settings
-            .app_install
-            .map(|it| (it.command, it.paths))
-            .unzip(),
-    })
+    head: Option<&str>,
+) -> Result<(Option<String>, Option<Vec<String>>), RpcError> {
+    let id = project.clone();
+    let read = core.db(move |db| Ok((start_settings::get(db, &id)?, projects::get(db, &id)?)));
+    let (settings, project) = read.await?;
+    if !installs {
+        return Ok((settings.after_merge, None));
+    }
+    let Some(project) = project else {
+        return Ok((None, None));
+    };
+    let install = install::known(core, &project, &settings, head).await;
+    let install = install.map_err(internal)?;
+    Ok(install.map(|it| (it.command, it.paths)).unzip())
 }
 
 pub(crate) fn checked_paths(paths: &[String]) -> Result<Vec<String>, RpcError> {
@@ -166,16 +173,14 @@ fn gone() -> RpcError {
 }
 
 pub(crate) async fn get(core: &Core, id: String) -> Result<AfterMerge, RpcError> {
-    core.db(move |db| {
-        let mut found = store::suggestion(db, &id)?.ok_or_else(|| refuse(gone()))?;
-        // The owner may have changed it since.
-        if found.state == AfterMergeState::Open {
-            (found.before, found.app_paths_before) =
-                before(db, &found.project_id, found.app_paths.is_some())?;
-        }
-        Ok(found)
-    })
-    .await
+    let found = core.db(move |db| store::suggestion(db, &id)).await?;
+    let mut found = found.ok_or_else(gone)?;
+    // The owner may have changed it since.
+    if found.state == AfterMergeState::Open {
+        (found.before, found.app_paths_before) =
+            before(core, &found.project_id, found.app_paths.is_some(), None).await?;
+    }
+    Ok(found)
 }
 
 pub(crate) async fn is_open(core: &Core, id: String) -> Result<bool, RpcError> {
@@ -202,7 +207,7 @@ pub(crate) async fn decide(
             let mut settings = start_settings::get(&tx, &it.project_id)?;
             let command = it.command.clone();
             match it.app_paths.clone() {
-                Some(paths) => settings.app_install = Some(AppInstall { command, paths }),
+                Some(paths) => settings.set_install(Some(AppInstall { command, paths })),
                 None => {
                     settings.after_merge = Some(command);
                     settings.after_merge_about = it.about.clone();

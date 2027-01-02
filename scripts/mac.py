@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
+# Feresa installs this app after a merge that changes: ios, crates/phone, crates/phone-protocol, rust-toolchain.toml, scripts/mac.py
 HOME = ".mac-dev/feresa"
 REMOTE = f"mac:{HOME}/Feresa.git"
 APP_ID = "com.kaichuan.feresa.dev"
@@ -46,6 +47,7 @@ SIMULATOR = ("Feresa iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-P
 SMALL = ("Feresa small iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation")
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
+# What the Mac's `mac-install put` ends with when it keeps no app built from these files.
 NOT_BUILT = 10
 # What `lockf` ends with when another has the lock.
 LOCKED = 75
@@ -129,7 +131,6 @@ for name in app live notify share; do entitlements "$HERE/profiles/$name.mobilep
 [ "$(/usr/libexec/PlistBuddy -c "Print :aps-environment" "$tmp/app.plist" 2>/dev/null || true)" = development ] \
   || { echo "the app's profile has no push: tick Push Notifications and make the profile again"; exit 1; }
 build=$(date +%y%m%d%H%M)
-rm -f "$HERE/signed"
 xbuild Release generic/platform=iOS CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= CURRENT_PROJECT_VERSION="$build"
 app="$HERE/DerivedData/Build/Products/Release-iphoneos/Feresa.app"
 : > "$LOGS/sign.log"
@@ -140,35 +141,8 @@ seal notify "$app/PlugIns/FeresaNotify.appex"
 seal share "$app/PlugIns/FeresaShare.appex"
 seal app "$app"
 codesign --verify --deep --strict "$app" >> "$LOGS/sign.log" 2>&1 || { tail -5 "$LOGS/sign.log"; exit 1; }
-echo "$tree $build" > "$HERE/signed"
+mac-install keep feresa "$tree" "$app"
 echo "signed build $build"
-"""
-
-INSTALL = r"""
-if ! xcrun devicectl device install app --device "$PHONE_UDID" "$app" > "$LOGS/install.log" 2>&1; then
-  tail -5 "$LOGS/install.log" | LC_ALL=C sed "s/$PHONE_UDID/<iPhone>/g"
-  # An app iOS turns down is as wrong the next time; anything else is an iPhone that did not answer.
-  if grep -qaiE "ApplicationVerificationFailed|MIInstallerErrorDomain|provisioning profile|code signature" "$LOGS/install.log"; then
-    rm -f "$HERE/signed"
-    echo "the iPhone did not take build $build"
-    exit 1
-  fi
-  echo "unlock the iPhone and keep it on the Mac's Wi-Fi"
-  exit __NOT_NOW__
-fi
-echo "installed build $build"
-"""
-
-# What an earlier run built from the same files and could not install.
-SIGNED = r"""
-set -euo pipefail
-HERE=~/.mac-dev/feresa
-LOGS=$HERE/logs
-app="$HERE/DerivedData/Build/Products/Release-iphoneos/Feresa.app"
-read -r was build 2>/dev/null < "$HERE/signed" || exit __NOT_BUILT__
-[ "$was" = "$tree" ] && codesign --verify --deep --strict "$app" 2>/dev/null || exit __NOT_BUILT__
-[ -z "$(find "$HERE/profiles" -name '*.mobileprovision' -newer "$HERE/signed")" ] || exit __NOT_BUILT__
-echo "build $build is ready"
 """
 
 SIM = r"""
@@ -339,10 +313,12 @@ def push() -> str:
         git("add", "-A", env=env)
         tree = git("write-tree", env=env)
     commit = git("commit-tree", tree, "-m", "working tree")
-    sent = subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT)
-    if sent.returncode:
+    send = ["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"]
+    if subprocess.run(send, cwd=ROOT).returncode:
+        # Ends here when the Mac is away. One that dropped the connection and is back gets it once more.
         must_on_mac("plain", "true")
-        sys.exit(1)
+        if subprocess.run(send, cwd=ROOT).returncode:
+            sys.exit(1)
     return tree
 
 
@@ -399,19 +375,18 @@ def run(args: argparse.Namespace) -> None:
         must_on_mac("plain", STOP)
         return
     if args.command in ("phone", "build"):
-        # Refused on a low battery.
-        if on_mac("build", "true"):
-            print("the Mac builds nothing now: is it awake and plugged in?")
-            sys.exit(NOT_NOW)
-        tree = f"tree={push()}\n"
-        install = INSTALL.replace("__NOT_NOW__", str(NOT_NOW)) if args.command == "phone" else ""
+        # Asked before anything is sent, since the Mac builds nothing on a low battery.
+        must_on_mac("build", "true")
+        tree = push()
+        install = f"mac-install put feresa {tree}\n" if args.command == "phone" else ""
         if install:
-            code = on_mac("build", tree + SIGNED.replace("__NOT_BUILT__", str(NOT_BUILT)) + install)
+            # What an earlier run built from the same files and could not install.
+            code = on_mac("build", install)
             if code == NO_SSH:
                 unreachable()
             if code != NOT_BUILT:
                 sys.exit(code)
-        must_on_mac("build", tree + "RUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE + install)
+        must_on_mac("build", f"tree={tree}\nRUST_TARGET=aarch64-apple-ios\n" + BUILD + PHONE + install)
         return
     # Asked before anything is sent, since a Mac may have the simulator switched off.
     must_on_mac("sim", "true")

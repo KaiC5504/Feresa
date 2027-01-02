@@ -245,6 +245,10 @@ pub struct StartSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub app_install: Option<AppInstall>,
+    /// Whether Feresa found that in the project's code, and the owner set none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub app_install_found: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -262,7 +266,8 @@ pub struct SetStartSettingsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after_merge_about: Option<String>,
-    /// With an empty command for nothing; without it that stays as it is.
+    /// With an empty command for none, also where the code names one; without it that stays as it
+    /// is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub app_install: Option<AppInstall>,
