@@ -12,6 +12,9 @@ const FOLLOW_MS = 260;
 
 const FROST = "rgb(194, 228, 255)";
 const LIGHT = { bright: "#fff", dim: FROST };
+/** The dust of what still has to come. */
+const TONES = { plain: "#fff", again: "#ffca16", failed: "#ff9592" };
+export type Tone = keyof typeof TONES;
 const INK = { bright: "rgb(23, 27, 33)", dim: "rgb(58, 74, 92)" };
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
@@ -124,10 +127,12 @@ const TILT = { cos: Math.cos(-0.35), sin: Math.sin(-0.35) };
 /** Where the words stand: one from the left up to `title`, the others from `time` to `end`. */
 export type Words = { title: number; time: number; end: number };
 
-/** `share` is how much of the bar is white, `undefined` while that is not known. Until some of it is, the dust only `flows`. */
-function paint(pen: Pen, width: number, share: number | undefined, flows: boolean, t: number, words: Words) {
+/** `share` is how much of the bar is white, `undefined` while that is not known. Until some of it is, the dust only `flows`; once it has failed it falls. */
+function paint(pen: Pen, width: number, share: number | undefined, flows: boolean, t: number, words: Words, tone: Tone) {
   const { spray, river, rough, holes } = dust();
   const end = width - PLANET_IN;
+  const colour = TONES[tone];
+  const falls = tone === "failed";
   const white = share !== undefined && share > 0;
   /** How far from the left the white is. */
   const front = share === undefined ? 0 : share >= 1 ? width + 90 : share * (width + 4);
@@ -141,7 +146,7 @@ function paint(pen: Pen, width: number, share: number | undefined, flows: boolea
       const way = (t / g.period / 2.5 + g.phase) % 1;
       const x = way * end;
       const y = MID + g.y * (1 - way * 0.8) + Math.sin(way * 7 + g.phase * 9) * 3;
-      dot(pen, x, y, g.r, calm(x, y) * 0.5 * Math.sin(way * Math.PI), "#fff");
+      dot(pen, x, y, g.r, calm(x, y) * 0.5 * Math.sin(way * Math.PI), colour);
     }
   }
   if (white) {
@@ -164,18 +169,18 @@ function paint(pen: Pen, width: number, share: number | undefined, flows: boolea
         const way = Math.max(0, (cycle - 0.2) / 0.8);
         const far = Math.min(g.far, Math.max(end - front, 26));
         const x = front - 7 + g.phase * 9 + far * way ** 1.35;
-        const y = MID + (g.y - MID) * (1 - way * 0.55) + Math.sin(g.phase * 20 + way * 6) * g.sway * way * (1 - way);
+        const y = (falls ? way * way * 30 : 0) + MID + (g.y - MID) * (1 - way * 0.55) + Math.sin(g.phase * 20 + way * 6) * g.sway * way * (1 - way);
         const alpha = Math.min(cycle / 0.07, 1) * (1 - way) ** 0.95 * Math.min(1, front / 24);
-        dot(pen, x, y, g.r * (1 - way * 0.4), calm(x, y) * alpha, "#fff");
+        dot(pen, x, y, g.r * (1 - way * 0.4), calm(x, y) * alpha, colour);
       }
     }
-    if (front < end - 20) {
+    if (front < end - 20 && !falls) {
       for (const g of river) {
         const cycle = (t / g.period + g.phase) % 1;
         const way = smooth(cycle);
         const x = front + (end - front) * way;
         const y = MID + g.y * (1 - smooth((way - 0.82) / 0.18)) + Math.sin(g.phase * 9 + cycle * 8) * g.sway * 0.15 * (1 - way);
-        dot(pen, x, y, g.r, calm(x, y) * (0.16 + 0.6 * cycle ** 3) * Math.min(1, cycle / 0.1), "#fff");
+        dot(pen, x, y, g.r, calm(x, y) * (0.16 + 0.6 * cycle ** 3) * Math.min(1, cycle / 0.1), colour);
       }
     }
   }
@@ -210,6 +215,7 @@ type Look = {
   /** From 0 to 1, asked again for every picture. */
   share: () => number | undefined;
   flows: () => boolean;
+  tone: () => Tone;
   words: () => Words;
   watched: () => boolean;
   still: boolean;
@@ -245,7 +251,7 @@ export function showTide(canvas: HTMLCanvasElement, look: Look) {
     drawn = now;
     pen!.setTransform(scale, 0, 0, scale, 0, 0);
     pen!.clearRect(0, 0, width, HEIGHT);
-    paint(pen!, width, at, look.flows(), look.still ? 3 : now / 1000, look.words());
+    paint(pen!, width, at, look.flows(), look.still ? 3 : now / 1000, look.words(), look.tone());
     look.reached?.((at ?? 0) * width);
     return at !== goal;
   }

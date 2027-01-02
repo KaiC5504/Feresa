@@ -614,8 +614,21 @@ async fn a_failed_check_wakes_the_chat_and_merges_nothing() {
     );
     assert!(told.contains("check 2"), "{told}");
     assert!(!told.contains("check 1"), "{told}");
-    work.until_nothing_waits().await;
+    let shown = until_over(&mut work.client).await;
+    let last = shown.last().unwrap();
+    assert_eq!(last.failed.as_deref(), Some("Failed: check 2"));
+    let states: Vec<CheckState> = last.checks.iter().map(|it| it.state).collect();
+    assert_eq!(states, [CheckState::Success, CheckState::Failure]);
     assert!(merges().is_empty());
+
+    pull_is("OPEN", &work.head, &[PASSED, RUNS]);
+    work.hands_over().await.unwrap();
+    work.until_shown("the failed check runs again", |it| {
+        let checks = it.map(|it| it.checks.as_slice()).unwrap_or_default();
+        let again = checks.iter().filter(|it| it.again);
+        again.map(|it| it.name.as_str()).eq(["check 2"])
+    })
+    .await;
     work.lab.stop().await;
 }
 
@@ -1066,14 +1079,47 @@ async fn the_command_runs_in_the_projects_folder_after_the_merge() {
 #[tokio::test]
 async fn a_command_that_fails_wakes_the_chat_with_what_it_printed() {
     let mut work = Work::new().await;
-    work.runs_after_a_merge("echo the disk is full; exit 3")
+    let says = r#"::feresa {"title":"Failed: the disk","failed":true}"#;
+    work.runs_after_a_merge(&format!("echo the disk is full; echo '{says}'; exit 3"))
         .await;
     pull_is("OPEN", &work.head, &[PASSED]);
     work.hands_over().await.unwrap();
     work.ends_turn().await;
     let told = work.is_told().await;
     assert!(told.contains("ended with exit code 3"), "{told}");
-    assert!(told.contains("\nthe disk is full"), "{told}");
+    assert!(told.contains("\nthe disk is full\n\nFind"), "{told}");
+    let shown = until_over(&mut work.client).await;
+    let last = shown.last().unwrap();
+    assert_eq!(last.failed.as_deref(), Some("Failed: the disk"));
+    let session_id = work.session.id.clone();
+    let output = LandingCancelParams { session_id };
+    let output = work.client.call::<LandingOutput>(output).await.unwrap();
+    assert_eq!(output, ["the disk is full"]);
+    work.lab.stop().await;
+}
+
+/// Such as a check that passed only on its second try.
+#[tokio::test]
+async fn a_command_that_went_well_can_tell_the_chat_what_to_look_into() {
+    let mut work = Work::new().await;
+    let stage = r#"::feresa {"title":"Second try: lint","done":1,"total":2,"again":true}"#;
+    let tell = r#"::feresa {"tell":"lint failed at first."}"#;
+    work.runs_after_a_merge(&format!("echo '{stage}'; echo '{tell}'"))
+        .await;
+    pull_is("OPEN", &work.head, &[PASSED]);
+    work.hands_over().await.unwrap();
+    work.ends_turn().await;
+    let told = work.is_told().await;
+    assert!(
+        told.starts_with("From Feresa: lint failed at first."),
+        "{told}"
+    );
+    work.until_line("What runs after a merge is done").await;
+    let shown = until_over(&mut work.client).await;
+    assert!(shown.iter().all(|it| it.failed.is_none()), "{shown:?}");
+    let run = shown.last().and_then(|it| it.run.clone()).unwrap();
+    assert!(run.done);
+    assert_eq!(run.stage.unwrap().title, "Second try: lint");
     work.lab.stop().await;
 }
 

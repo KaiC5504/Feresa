@@ -45,6 +45,19 @@
   border-radius: 14px;
   background: var(--surface);
   font-size: 13px;
+  transition: border-color 300ms;
+}
+
+.landing[data-tone="again"] {
+  border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+}
+
+.landing[data-tone="failed"] {
+  border-color: color-mix(in srgb, var(--del) 38%, transparent);
+}
+
+.landing:has(.landing-whole:hover) {
+  border-color: rgb(255 255 255 / 0.3);
 }
 
 .landing-tide {
@@ -55,8 +68,22 @@
   pointer-events: none;
 }
 
+/* The whole row opens what is behind it, under the words and their buttons. */
+.landing-whole {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 42px;
+  border-radius: 13px;
+}
+
+.landing-whole:focus-visible {
+  outline-offset: -3px;
+}
+
 .landing-row {
   position: relative;
+  pointer-events: none;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -93,6 +120,18 @@
   transition: color 300ms;
 }
 
+[data-tone="again"] .landing-mark .icon {
+  color: var(--warn);
+}
+
+[data-tone="again"] .landing-mark[data-on-white] .icon {
+  color: var(--warn-on-light);
+}
+
+[data-tone="failed"] .landing-mark[data-on-white] .icon {
+  color: var(--del-on-light);
+}
+
 /* The same green and violet, deep enough for 3:1 on the white. */
 .landing-mark[data-on-white] .issue-mark-open {
   color: #16834a;
@@ -118,36 +157,14 @@
   font-weight: 600;
 }
 
-.landing .btn,
-.landing-open {
+.landing .btn {
   flex: none;
   color: #c8c8c8;
+  pointer-events: auto;
 }
 
 .landing .btn:hover:enabled {
   color: #fff;
-}
-
-.landing-open {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 30px;
-  border-radius: var(--r-pill);
-}
-
-.landing-open:hover {
-  color: #fff;
-}
-
-.landing-open .icon {
-  width: 16px;
-  height: 16px;
-  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.landing-open[aria-expanded="true"] .icon {
-  transform: rotate(180deg);
 }
 
 .landing-more {
@@ -178,6 +195,56 @@
   font: 400 12px/18px var(--font-code);
 }
 
+.landing-checks {
+  max-height: 180px;
+  margin: 0;
+  padding: 6px 16px 10px;
+  overflow: auto;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 26px;
+  list-style: none;
+}
+
+.landing-checks li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.landing-checks li::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  content: "";
+}
+
+.landing-checks span {
+  margin-left: auto;
+  color: var(--text-3);
+}
+
+.landing-checks [data-state="success"]::before {
+  background: var(--add);
+}
+
+.landing-checks [data-state="again"]::before {
+  background: var(--warn);
+}
+
+.landing-checks [data-state="failure"]::before {
+  background: var(--del);
+}
+
+.landing-checks [data-state="again"] span {
+  color: var(--warn);
+}
+
+.landing-checks [data-state="failure"] span {
+  color: var(--del);
+}
+
 .landing-more .landing-script {
   max-height: 98px;
   margin-bottom: 0;
@@ -187,26 +254,17 @@
 }
 
 .landing-problem,
-.landing-trouble,
-.landing-away {
-  padding: 0 16px 10px;
+.landing-needs {
+  padding: 8px 16px 10px;
   color: var(--del);
   font-size: 12.5px;
-}
-
-.landing-trouble,
-.landing-needs {
-  color: var(--warn);
-}
-
-.landing-away {
-  color: var(--text-3);
 }
 
 .landing-needs {
   max-height: 96px;
   overflow-y: auto;
   overflow-wrap: anywhere;
+  color: var(--warn);
 }
 
 @container (max-width: 560px) {
@@ -218,7 +276,6 @@
 @media (prefers-reduced-motion: reduce) {
   .landing-fold,
   .landing-more,
-  .landing-open .icon,
   .landing-mark .icon {
     transition: none;
   }

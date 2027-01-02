@@ -69,6 +69,20 @@ impl Printed {
         self.lines.range(self.lines.len().saturating_sub(many)..)
     }
 
+    /// Takes those of the last `many` that start with `with` out, and answers the rest of each.
+    pub fn take(&mut self, many: usize, with: &str) -> Vec<String> {
+        let from = self.lines.len().saturating_sub(many);
+        let mut taken = Vec::new();
+        for at in (from..self.lines.len()).rev() {
+            if let Some(rest) = self.lines[at].strip_prefix(with) {
+                taken.push(rest.to_owned());
+                self.lines.remove(at);
+            }
+        }
+        taken.reverse();
+        taken
+    }
+
     pub fn progress(&self) -> Option<TaskProgress> {
         self.progress
     }

@@ -1154,7 +1154,7 @@ pub(crate) fn tools(
             json!({
                 "command": text("For Git Bash, run in the project's own folder, not in this session's worktree. It has to end by itself and fail with an exit code. With app_paths it runs in a fresh checkout of what was merged, without submodules. Its last line then tells the owner the build on the iPhone, or what they can do. It ends with exit code 75 when the iPhone is locked or away or the Mac cannot be reached, and Feresa tries again until it works; with any other code for a fault, which this chat is told of."),
                 "why": text("One line for the owner: what it does, and what is new about it."),
-                "about": text("Needed without app_paths: what the command does, in at most 80 characters, such as \"Builds the new version and stages it once CI passes\". The owner reads it on the bar while the command runs."),
+                "about": text("Needed without app_paths: what the command does, in at most 80 characters, such as \"Builds the new version and stages it once CI passes\". The owner reads it on the bar while the command runs. A command that takes long can say itself what it is at, with a printed line such as ::feresa {\"title\":\"Waits for the checks\",\"done\":18,\"total\":25}."),
                 "app_paths": {
                     "type": "array",
                     "items": {"type": "string"},

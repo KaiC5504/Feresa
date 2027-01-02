@@ -48,12 +48,19 @@ function Get-Turn {
 
 function Stop-Moved {
     $next = $AfterCI ? 'The newer change stages itself.' : 'Run this again.'
+    Show-InBar 'A newer change takes over' -Failed
     throw "Nothing was staged: the code here changed since $($commit.Substring(0, 7)), which this build began with. $next"
+}
+
+# A line that Feresa's bar shows instead of printing it (crates/core/src/landing/after.rs).
+function Show-InBar([string]$Title, [switch]$Failed) {
+    if ($AfterCI) { Write-Host "::feresa $(@{ title = $Title; failed = [bool]$Failed } | ConvertTo-Json -Compress)" }
 }
 
 # A change that comes in during the build leaves it with files of both, and any step can fail on that.
 function Stop-Build([string]$Why) {
     if ((git -C $repo rev-parse HEAD) -ne $commit) { Stop-Moved }
+    Show-InBar 'The build failed' -Failed
     throw $Why
 }
 
@@ -104,6 +111,7 @@ try {
             git -C $repo diff --quiet $staged $commit -- . @notBuilt
             if ($LASTEXITCODE -eq 0) {
                 Write-Host "Nothing to stage: the app is the same as at $staged, which was staged last."
+                Show-InBar 'Nothing new to build'
                 exit 0
             }
         }
@@ -154,6 +162,7 @@ try {
         pwsh -NoProfile -File (Join-Path $PSScriptRoot 'ci\wait.ps1') -Commit $commit
         if ($LASTEXITCODE -ne 0) { throw 'Nothing was staged: CI has not passed.' }
         Assert-OneBuild
+        Show-InBar 'Gets the new version ready'
     }
 
     $placed = node (Join-Path $PSScriptRoot 'electron\place.mjs') $window $name $DataDir
@@ -183,6 +192,7 @@ try {
     $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM $manifestPath
     if ($AfterCI) { Set-Content $stagedFile $commit }
 
+    Show-InBar 'New version is ready'
     Write-Host "Staged Feresa $($manifest.app_version) (protocol $($manifest.protocol_version)) in $update"
     Get-ChildItem $update | ForEach-Object { Write-Host ("  {0,-22} {1,12:N0} bytes" -f $_.Name, $_.Length) }
     Write-Host 'The running app offers "Update" within a minute.'
