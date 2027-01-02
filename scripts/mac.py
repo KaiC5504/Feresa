@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
+# Feresa installs this app after a merge that changes: ios, crates/phone, crates/phone-protocol, rust-toolchain.toml, scripts/mac.py
 HOME = ".mac-dev/feresa"
 REMOTE = f"mac:{HOME}/Feresa.git"
 APP_ID = "com.kaichuan.feresa.dev"
