@@ -117,6 +117,28 @@ describe("the bar of a pull request that merges by itself", () => {
     }
   });
 
+  it("shows a failure that comes while the merge is still to be seen", async () => {
+    const { conn } = await open({ landings: [landing()] });
+    const title = () => bar()!.querySelector("strong")!.textContent;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      conn.emit("landing.changed", { session_id: "toast", now: landing({ merged: true }) });
+      conn.emit("landing.changed", { session_id: "toast", now: running({}) });
+      conn.emit("landing.changed", { session_id: "toast", now: { ...running({}), failed: "The command failed" } });
+      conn.emit("landing.changed", { session_id: "toast" });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(title()).toBe("Merged #521");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(title()).toBe("The command failed");
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(title()).toBe("The command failed");
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(bar()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says what the command says it is at, until it has failed or is done", async () => {
     const stage = { title: "Second try: rust (core)", done: 24, total: 25, again: true };
     const about = "Builds the new version";

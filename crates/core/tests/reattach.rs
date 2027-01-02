@@ -723,11 +723,14 @@ async fn a_command_that_keeps_a_port_open_is_a_server_also_after_an_update() {
     let (lab, first, mut a) = Lab::with(policy).await;
     let open = lab.folders.path().join("open");
     let script = lab.folders.path().join("app.ps1");
+    // Without a cmdlet, whose module takes PowerShell long to load. Feresa puts the command below
+    // normal, so beside the other tests it gets hardly any CPU.
     let lines = "param($open)
-        while (-not (Test-Path $open)) { Start-Sleep -Milliseconds 50 }
+        while (-not [IO.File]::Exists($open)) { [Threading.Thread]::Sleep(50) }
         $it = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $it.Start()
-        Start-Sleep 600";
+        [IO.File]::WriteAllText(\"$open.done\", '')
+        [Threading.Thread]::Sleep(600000)";
     std::fs::write(&script, lines).unwrap();
     let mut chat = a.open(&lab.thread).await;
     let command = format!(
@@ -743,6 +746,8 @@ async fn a_command_that_keeps_a_port_open_is_a_server_also_after_an_update() {
     assert_eq!(a.session().await.status, SessionStatus::Running);
 
     std::fs::write(&open, "").unwrap();
+    let is_open = lab.folders.path().join("open.done");
+    until("the command's port to be open", || is_open.exists()).await;
     let serves = |s: &ThreadState| s.meta.background_tasks.iter().any(|task| task.for_good);
     a.until(&mut chat, serves).await;
     a.session_until(SessionStatus::Idle).await;

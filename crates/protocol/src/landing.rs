@@ -177,6 +177,16 @@ pub struct LandingCancelParams {
     pub session_id: SessionId,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LandingOutputParams {
+    pub session_id: SessionId,
+    /// Which run, as `AfterMergeRun` has it: a bar can still show one that ended while the next
+    /// runs. Absent for the one that runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AfterMergeState {

@@ -13,9 +13,7 @@ pub(super) fn register(router: &mut Router) {
     router.on::<LandingStop, _, _>(async |ctx, params| {
         after::stop(&ctx.core, params.session_id).await
     });
-    router.on::<LandingOutput, _, _>(async |ctx, params| {
-        Ok(after::output(&ctx.core, &params.session_id))
-    });
+    router.on::<LandingOutput, _, _>(async |ctx, params| Ok(after::output(&ctx.core, &params)));
     router
         .on::<AfterMergePropose, _, _>(async |ctx, params| after::propose(&ctx.core, params).await);
     router.on::<AfterMergeGet, _, _>(async |ctx, params| after::get(&ctx.core, params.id).await);

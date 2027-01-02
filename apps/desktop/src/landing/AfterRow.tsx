@@ -81,9 +81,9 @@ function Output(props: { landing: Landing; open: boolean }) {
   createEffect(() => {
     if (!props.open || props.landing.run === undefined) return;
     const of = started();
-    landings.output(props.landing.session_id).then(
+    landings.output(props.landing.session_id, of).then(
       (all) => {
-        // Once it has ended the core keeps no lines, so those that were read stay.
+        // The core keeps the lines of the run that ended last alone, so those that were read stay.
         if (of !== started() || all.length === 0) return;
         const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
         setLines(all);

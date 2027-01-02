@@ -12,7 +12,8 @@ use std::time::Duration;
 use feresa_protocol::{
     AfterMerge, AfterMergeDecideParams, AfterMergePace, AfterMergeProposeParams, AfterMergeRun,
     AfterMergeStage, AfterMergeState, AfterMergeStep, AppInstall, Empty, Landing, LandingChanged,
-    NoticeKind, OnAfterMergeChanged, OnLandingChanged, Project, ProjectId, RpcError, SessionId,
+    LandingOutputParams, NoticeKind, OnAfterMergeChanged, OnLandingChanged, Project, ProjectId,
+    RpcError, SessionId,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -292,7 +293,7 @@ impl Now {
             about,
             started: Instant::now(),
             started_ms,
-            printed: Printed::of(SHOWN_LINES),
+            printed: Printed::of(SHOWN_LINES).setting_aside(SAYS),
             before,
             pace,
             marks: Vec::new(),
@@ -305,9 +306,7 @@ impl Now {
 
     fn hears(&mut self, err: bool, bytes: &[u8]) {
         let new = self.printed.add(err, bytes);
-        let says = self.printed.take(new, SAYS);
-        let new = new - says.len();
-        for says in says {
+        for says in self.printed.take_aside() {
             match serde_json::from_str(&says) {
                 Ok(says) => self.says(says),
                 Err(err) => tracing::warn!("a command after a merge said what is no JSON: {err}"),
@@ -454,23 +453,29 @@ fn shown_of(it: &Running, session: &SessionId, pull: Option<u32>, job: Job) -> L
     }
 }
 
-/// What the bar of the session can open. It stays until another command has ended, as the bar
-/// stays a while too.
-pub(crate) fn output(core: &Core, session: &SessionId) -> Vec<String> {
+/// The command that ended last, which a bar can still show.
+pub(super) struct Printout {
+    of: Vec<SessionId>,
+    started_ms: i64,
+    lines: Vec<String>,
+}
+
+/// What the bar of the session can open.
+pub(crate) fn output(core: &Core, params: &LandingOutputParams) -> Vec<String> {
+    let is_it = |started_ms| params.started_ms.is_none_or(|it| it == started_ms);
     let running = lock(&core.landings.running);
     let printed = JOBS.into_iter().find_map(|job| {
-        let mut its = running.iter().filter(|((_, its), _)| *its == job);
-        let (_, it) = its.find(|(_, it)| it.of.iter().any(|(of, _)| of == session))?;
-        it.now.as_ref()
+        let its = running.iter().filter(|((_, its), _)| *its == job);
+        let mut its = its.filter(|(_, it)| it.of.iter().any(|(of, _)| *of == params.session_id));
+        its.find_map(|(_, it)| it.now.as_ref().filter(|now| is_it(now.started_ms)))
     });
-    printed.map(|now| now.printed.lines()).unwrap_or_else(|| {
-        let (of, lines) = &*lock(&core.landings.printed);
-        if of.contains(session) {
-            lines.clone()
-        } else {
-            Vec::new()
-        }
-    })
+    if let Some(now) = printed {
+        return now.printed.lines();
+    }
+    let ended = lock(&core.landings.ended);
+    let its = ended.as_ref().filter(|it| is_it(it.started_ms));
+    let its = its.filter(|it| it.of.contains(&params.session_id));
+    its.map(|it| it.lines.clone()).unwrap_or_default()
 }
 
 /// Those something runs for, or whose app waits for the iPhone.
@@ -928,7 +933,11 @@ impl Runs {
             {
                 tell.clone_from(&now.said.tell);
                 let of = it.of.iter().map(|(session, _)| session.clone());
-                *lock(&self.core.landings.printed) = (of.collect(), now.printed.lines());
+                *lock(&self.core.landings.ended) = Some(Printout {
+                    of: of.collect(),
+                    started_ms: now.started_ms,
+                    lines: now.printed.lines(),
+                });
             }
         }
         let log = self.core.config.data_dir.join("after-merge");
@@ -1128,7 +1137,7 @@ mod tests {
             r#"::feresa {"title":" GitHub\u2019s checks ","done":18,"total":25}"#,
             "::feresa what is this",
             r#"::feresa {"title":"Second try: lint","done":24,"total":25,"again":true}"#,
-            r#"::feresa {"tell":"lint failed at first"}"#,
+            &format!(r#"::feresa {{"tell":"{}"}}"#, "lint failed ".repeat(50)),
             "",
         ]
         .join("\n");
@@ -1142,7 +1151,7 @@ mod tests {
             (stage.title.as_str(), stage.done, stage.total, stage.again),
             ("Second try: lint", 24, 25, true)
         );
-        assert_eq!(now.said.tell.as_deref(), Some("lint failed at first"));
+        assert_eq!(now.said.tell.as_ref().unwrap().len(), 599);
         now.hears(
             false,
             b"::feresa {\"title\":\"Failed: lint\",\"failed\":true}\n",

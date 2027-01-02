@@ -1092,9 +1092,15 @@ async fn a_command_that_fails_wakes_the_chat_with_what_it_printed() {
     let last = shown.last().unwrap();
     assert_eq!(last.failed.as_deref(), Some("Failed: the disk"));
     let session_id = work.session.id.clone();
-    let output = LandingCancelParams { session_id };
-    let output = work.client.call::<LandingOutput>(output).await.unwrap();
-    assert_eq!(output, ["the disk is full"]);
+    let started = last.run.as_ref().unwrap().started_ms;
+    for (started_ms, printed) in [(started, 1), (started - 1, 0)] {
+        let params = LandingOutputParams {
+            session_id: session_id.clone(),
+            started_ms: Some(started_ms),
+        };
+        let output = work.client.call::<LandingOutput>(params).await.unwrap();
+        assert_eq!(output, vec!["the disk is full"; printed]);
+    }
     work.lab.stop().await;
 }
 
@@ -1114,12 +1120,12 @@ async fn a_command_that_went_well_can_tell_the_chat_what_to_look_into() {
         told.starts_with("From Feresa: lint failed at first."),
         "{told}"
     );
-    work.until_line("What runs after a merge is done").await;
     let shown = until_over(&mut work.client).await;
     assert!(shown.iter().all(|it| it.failed.is_none()), "{shown:?}");
     let run = shown.last().and_then(|it| it.run.clone()).unwrap();
     assert!(run.done);
     assert_eq!(run.stage.unwrap().title, "Second try: lint");
+    work.until_line("What runs after a merge is done").await;
     work.lab.stop().await;
 }
 
@@ -1244,7 +1250,10 @@ async fn the_bar_shows_what_runs_and_how_far_it_is() {
             assert!(pace.next_ms <= pace.whole_ms, "{pace:?}");
         }
         let session_id = work.session.id.clone();
-        let output = LandingCancelParams { session_id };
+        let output = LandingOutputParams {
+            session_id,
+            started_ms: None,
+        };
         let output = work.client.call::<LandingOutput>(output).await.unwrap();
         assert_eq!(output, ["building 1"]);
         std::fs::write(work.lab.repo().join("go"), "").unwrap();

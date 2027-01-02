@@ -114,6 +114,7 @@ import type { LandingAnswer } from "./LandingAnswer";
 import type { LandingAskParams } from "./LandingAskParams";
 import type { LandingCancelParams } from "./LandingCancelParams";
 import type { LandingChanged } from "./LandingChanged";
+import type { LandingOutputParams } from "./LandingOutputParams";
 import type { Load } from "./Load";
 import type { LoadWatchParams } from "./LoadWatchParams";
 import type { LocalFiles } from "./LocalFiles";
@@ -304,7 +305,7 @@ export interface Methods {
   "landing.list": { params: Empty; result: Array<Landing> };
   "landing.cancel": { params: LandingCancelParams; result: Empty };
   "landing.stop": { params: LandingCancelParams; result: Empty };
-  "landing.output": { params: LandingCancelParams; result: Array<string> };
+  "landing.output": { params: LandingOutputParams; result: Array<string> };
   "after_merge.propose": { params: AfterMergeProposeParams; result: AfterMerge };
   "after_merge.get": { params: AfterMergeParams; result: AfterMerge };
   "after_merge.decide": { params: AfterMergeDecideParams; result: AfterMerge };

@@ -18,6 +18,8 @@ pub(crate) struct Printed {
     /// The last line ended in a bare return, so the next one is written over it.
     over: bool,
     progress: Option<TaskProgress>,
+    sets_aside: Option<&'static str>,
+    aside: Vec<String>,
 }
 
 impl Default for Printed {
@@ -34,7 +36,15 @@ impl Printed {
             lines: VecDeque::new(),
             over: false,
             progress: None,
+            sets_aside: None,
+            aside: Vec::new(),
         }
+    }
+
+    /// Lines that start with `prefix` are for Feresa: none counts as a line, and none is cut.
+    pub fn setting_aside(mut self, prefix: &'static str) -> Printed {
+        self.sets_aside = Some(prefix);
+        self
     }
 
     /// Answers how many lines ended in it.
@@ -48,7 +58,13 @@ impl Printed {
                 }
                 continue;
             }
-            let line = plain(&std::mem::take(open));
+            let line = std::mem::take(open);
+            let prefix = self.sets_aside.map(str::as_bytes);
+            if let Some(rest) = prefix.and_then(|it| line.strip_prefix(it)) {
+                self.aside.push(String::from_utf8_lossy(rest).into_owned());
+                continue;
+            }
+            let line = plain(&line);
             if !line.is_empty() {
                 self.line(line);
                 ended += 1;
@@ -69,18 +85,9 @@ impl Printed {
         self.lines.range(self.lines.len().saturating_sub(many)..)
     }
 
-    /// Takes those of the last `many` that start with `with` out, and answers the rest of each.
-    pub fn take(&mut self, many: usize, with: &str) -> Vec<String> {
-        let from = self.lines.len().saturating_sub(many);
-        let mut taken = Vec::new();
-        for at in (from..self.lines.len()).rev() {
-            if let Some(rest) = self.lines[at].strip_prefix(with) {
-                taken.push(rest.to_owned());
-                self.lines.remove(at);
-            }
-        }
-        taken.reverse();
-        taken
+    /// Those that started with the prefix of `setting_aside`, without it.
+    pub fn take_aside(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.aside)
     }
 
     pub fn progress(&self) -> Option<TaskProgress> {

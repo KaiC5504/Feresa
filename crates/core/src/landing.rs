@@ -84,8 +84,8 @@ pub(crate) struct Landings {
     checks: Mutex<HashMap<i64, Vec<LandingCheck>>>,
     /// The checks that failed for a session, by name, and the commit they failed on.
     failed: Mutex<HashMap<SessionId, (String, Vec<String>)>>,
-    /// What the command that ended last had printed, and the sessions it ran for.
-    printed: Mutex<(Vec<SessionId>, Vec<String>)>,
+    /// The command that ended last.
+    ended: Mutex<Option<after::Printout>>,
     /// The rows whose session Feresa checks by itself right now.
     checking: Mutex<HashSet<i64>>,
 }
@@ -618,7 +618,8 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
         Verdict::Wait => Ok(()),
         Verdict::Failed(failed) => {
             let names = failed.join(", ");
-            let way = Way::Failed(format!("Failed: {}", own_name(&failed[0])));
+            let first = failed.first().map_or("a check", String::as_str);
+            let way = Way::Failed(format!("Failed: {}", own_name(first)));
             lock(&core.landings.failed).insert(kept.session.clone(), (now.head.clone(), failed));
             let why = format!(
                 "#{number} was not merged, as these checks failed: {names}. Read their logs and fix the cause, push, and call merge_when_passed again. Only when the change cannot be the cause, have the failed jobs run again first."
@@ -653,7 +654,12 @@ fn note_checks(core: &Core, kept: &Kept, now: &PullNow) -> bool {
     let failed = lock(&core.landings.failed).get(&kept.session).cloned();
     let failed = failed.filter(|(head, _)| *head == now.head);
     let failed = failed.map(|(_, names)| names).unwrap_or_default();
-    let checks = now.checks.checks.iter().map(|it| LandingCheck {
+    let mut checks: Vec<_> = now.checks.checks.iter().collect();
+    checks.sort_by_key(|it| {
+        let at = failed.iter().position(|name| *name == it.name);
+        at.unwrap_or(failed.len())
+    });
+    let checks = checks.into_iter().map(|it| LandingCheck {
         name: own_name(&it.name).to_owned(),
         state: it.state,
         again: it.state == CheckState::Pending && failed.contains(&it.name),
@@ -690,7 +696,7 @@ async fn count(core: &Arc<Core>, mut kept: Kept, now: &PullNow) -> anyhow::Resul
 enum Verdict {
     Wait,
     Passed,
-    /// The names of the checks, at least one.
+    /// The names of the checks, the first to end first: one that sums up the others ends last.
     Failed(Vec<String>),
 }
 
@@ -703,7 +709,9 @@ async fn verdict(
 ) -> anyhow::Result<Verdict> {
     let named = now.checks.checks.iter();
     let named = named.filter(|check| check.state == CheckState::Failure);
-    let named: Vec<String> = named.map(|check| check.name.clone()).collect();
+    let mut named: Vec<_> = named.collect();
+    named.sort_by_key(|check| check.completed_ms.unwrap_or(i64::MAX));
+    let named: Vec<String> = named.iter().map(|check| check.name.clone()).collect();
     let summary = now.checks.summary.as_ref();
     let failed = !named.is_empty() || summary.is_some_and(|all| all.failed > 0);
     let pending = now

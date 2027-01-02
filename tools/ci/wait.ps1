@@ -103,7 +103,7 @@ while ($true) {
                 Write-Host "Failed at first, and to be fixed if the change did not cause it:"
                 $bad = Get-BadJobs $run 1 | ForEach-Object { "  $($_.name), $($_.conclusion): $($_.html_url)" }
                 $bad | Write-Host
-                Show-InBar @{ tell = "CI on $short passed only on its second try, and the new version is ready. These failed at first:`n$($bad -join "`n")`nRead their logs and find the cause. Look at the open issues first, as it may be known. If it is small, fix it; otherwise file it. Then tell the owner in a line what it was." }
+                Show-InBar @{ tell = "CI on $short passed only on its second try, and the new version is ready. These failed at first:`n$($bad | Select-Object -First 5 | Join-String -Separator "`n")`nRead their logs and find the cause. Look at the open issues first, as it may be known. If it is small, fix it; otherwise file it. Then tell the owner in a line what it was." }
             }
             exit 0
         }
@@ -123,7 +123,7 @@ while ($true) {
         $told = ''
         Show-InBar @{ title = "Second try: $again"; again = $true }
         $rerunOf = $run.attempt
-    } else {
+    } elseif (-not $run -or $run.attempt -gt $rerunOf) {
         Show-Progress $run
     }
     Start-Sleep -Seconds $PollSeconds

@@ -33,30 +33,43 @@ export function LandingBar(props: { session: SessionId | undefined; thread: Thre
     if (landing.failed !== undefined) return followed ? FAILED_MS : FAILED_LAST_MS;
     return landing.merged || landing.run?.done ? DONE_MS : 0;
   };
+  /** A failure that came while what was before it still had to be seen: what follows comes at once. */
+  let missed: Landing | undefined;
   createEffect(
     on(
       now,
       (landing) => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         onCleanup(() => clearTimeout(timer));
-        const show = () => {
-          if (landing !== undefined) {
-            if (shown() === undefined) setRises(true);
-            shownAt = Date.now();
-            setGone(false);
-            setShown(landing);
+        const show = (next: Landing | undefined) => {
+          if (next === undefined) {
+            setGone(true);
+            timer = setTimeout(() => setShown(undefined), FOLD_MS);
             return;
           }
-          setGone(true);
-          timer = setTimeout(() => setShown(undefined), FOLD_MS);
+          if (untrack(shown) === undefined) setRises(true);
+          shownAt = Date.now();
+          setGone(false);
+          setShown(next);
         };
-        const before = untrack(shown);
-        const left =
-          before !== undefined && before.session_id === props.session
-            ? shownAt + stays(before, landing !== undefined) - Date.now()
-            : 0;
-        if (left > 0) timer = setTimeout(show, left);
-        else show();
+        const step = () => {
+          const next = missed ?? landing;
+          const before = untrack(shown);
+          const left =
+            before !== undefined && before.session_id === props.session
+              ? shownAt + stays(before, next !== undefined) - Date.now()
+              : 0;
+          if (left > 0) {
+            timer = setTimeout(step, left);
+            return;
+          }
+          missed = undefined;
+          show(next);
+          if (next !== landing) step();
+        };
+        if (missed?.session_id !== props.session) missed = undefined;
+        if (landing?.failed !== undefined) missed = landing;
+        step();
       },
       { defer: true },
     ),
