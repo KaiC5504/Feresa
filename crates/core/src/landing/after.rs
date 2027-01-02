@@ -21,12 +21,12 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::{install, millis, show_now, shown_after, tell};
+use super::{NO_GIT, install, millis, show_now, shown_after, tell};
 use crate::router::{bad_request, conflict, not_found, refuse};
 use crate::runs::{Printed, Shell};
 use crate::store::landings::{self as store, Job, Kept, Step};
 use crate::store::{now_ms, prefs as stored, projects, threads};
-use crate::{Core, lock, start_settings};
+use crate::{Core, git, lock, start_settings};
 
 /// A command tells the bar what it is at with a line that starts so, and goes on with `Says` as JSON.
 const SAYS: &str = "::feresa ";
@@ -63,12 +63,15 @@ pub(crate) async fn propose(
     let app_paths = params.app_paths.map(|paths| checked_paths(&paths));
     let app_paths = app_paths.transpose()?;
     let thread = core.chat(&params.thread_id).await?;
-    let session = core.session(&thread.session_id).await?;
-    let project = core.project(&session.project_id).await?;
-    if project.github.is_none() {
-        return Err(conflict(
-            "This project has no GitHub repository, so Feresa merges nothing in it.",
-        ));
+    let project = match &params.project {
+        Some(name) => named(core, name.trim()).await?,
+        None => {
+            let session = core.session(&thread.session_id).await?;
+            core.project(&session.project_id).await?
+        }
+    };
+    if !git::is_repo(Path::new(&project.path)) {
+        return Err(conflict(NO_GIT));
     }
     core.change(move |db, out| {
         let about = about.filter(|_| app_paths.is_none());
@@ -104,6 +107,30 @@ pub(crate) async fn propose(
         Ok(made)
     })
     .await
+}
+
+async fn named(core: &Core, name: &str) -> Result<Project, RpcError> {
+    let mut all = core.db(|db| projects::list(db)).await?;
+    all.retain(|it| !it.chats);
+    let is_it = |it: &Project| it.name.to_lowercase() == name.to_lowercase();
+    let (mut found, others): (Vec<_>, Vec<_>) = all.into_iter().partition(is_it);
+    match found.len() {
+        0 => {
+            let names: Vec<String> = others.into_iter().map(|it| it.name).collect();
+            Err(not_found(format!(
+                "No project in Feresa is called {name}. There are: {}.",
+                names.join(", ")
+            )))
+        }
+        1 => Ok(found.remove(0)),
+        _ => {
+            let folders: Vec<String> = found.into_iter().map(|it| it.path).collect();
+            Err(conflict(format!(
+                "More than one project is called {name}: {}. Suggest it from a chat of the one it is for.",
+                folders.join(", ")
+            )))
+        }
+    }
 }
 
 /// What runs now in place of a suggestion, and the paths of an install.

@@ -315,9 +315,13 @@ pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
         _ if runs.is_halted() => Tried::Stopped,
         Ok(target) => attempt(runs, &project, &install, target, stopped).await,
         Err(err) => {
-            tracing::warn!("fetching what to install failed: {err:#}");
+            tracing::warn!("finding what to install failed: {err:#}");
+            let said = match project.github {
+                Some(_) => "what was merged could not be fetched from GitHub",
+                None => "the project's main branch could not be read",
+            };
             Tried::Away {
-                said: "what was merged could not be fetched from GitHub".into(),
+                said: said.into(),
                 by_command: false,
             }
         }
@@ -400,9 +404,13 @@ async fn save(runs: &Runs, commit: Option<String>, last: Option<Last>) -> anyhow
     store.call(move |db| stored::set(db, &key, &state)).await
 }
 
-/// The newest commit of the main branch on GitHub.
+/// The newest commit of the main branch on GitHub, or on this PC in a project without.
 async fn newest(core: &Core, project: &Project) -> anyhow::Result<String> {
     let repo = Path::new(&project.path);
+    if project.github.is_none() {
+        let main = format!("refs/heads/{}", worktrees::main_here(repo).await?);
+        return Ok(worktrees::rev(repo, &main).await?.trim().to_owned());
+    }
     let main = match core.pull_lookups.default_of(&project.id) {
         Some(main) => main,
         // Not known yet since the core started.

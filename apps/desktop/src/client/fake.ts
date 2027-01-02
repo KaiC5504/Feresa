@@ -1571,10 +1571,9 @@ export function createFakeConnection(seed: {
       changed("landing.changed", { session_id });
       return {};
     },
-    "after_merge.propose": ({ thread_id, command, why, about, app_paths }) => {
-      const project = projects.find(
-        (p) => p.id === sessions.find((s) => s.id === threads.find((t) => t.id === thread_id)?.session_id)?.project_id,
-      );
+    "after_merge.propose": ({ thread_id, command, why, about, app_paths, project: name }) => {
+      const own = sessions.find((s) => s.id === threads.find((t) => t.id === thread_id)?.session_id)?.project_id;
+      const project = projects.find((p) => (name === undefined ? p.id === own : p.name.toLowerCase() === name.toLowerCase()));
       if (project === undefined) throw new RpcFailure("not_found", `no thread ${thread_id}`);
       const older = (a: AfterMerge) =>
         a.project_id === project.id && a.state === "open" && (a.app_paths === undefined) === (app_paths === undefined);

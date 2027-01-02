@@ -563,6 +563,25 @@ pub(crate) async fn known_base(repo: &Path) -> anyhow::Result<Option<String>> {
     })
 }
 
+/// What the main branch can be called, as far as this PC knows.
+pub(crate) async fn main_names(repo: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(match origin_head(repo).await? {
+        Some(head) => vec![head.trim_start_matches("origin/").to_owned()],
+        None => vec!["main".into(), "master".into()],
+    })
+}
+
+/// The main branch as it is on this PC, whatever a remote has.
+pub(crate) async fn main_here(repo: &Path) -> anyhow::Result<String> {
+    for name in main_names(repo).await? {
+        if branch_exists(repo, &name).await? {
+            return Ok(name);
+        }
+    }
+    let on = git::branch(repo).await;
+    on.context("the project has no main branch, and its folder is on none")
+}
+
 /// `origin`'s default branch as last fetched, such as `origin/main`.
 pub(crate) async fn origin_head(repo: &Path) -> anyhow::Result<Option<String>> {
     let args = ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"];
@@ -1096,21 +1115,32 @@ pub(crate) async fn holds_head(folder: &Path, base: &str) -> anyhow::Result<bool
             continue;
         }
         found = true;
-        let args = ["merge-tree", "--write-tree", "--no-messages", &base, "HEAD"];
-        let merged = git::output(folder, &args).await?;
-        match merged.status.code() {
-            Some(0) => {}
-            // The two are in conflict.
-            Some(1) => continue,
-            _ => anyhow::bail!("git merge-tree failed: {}", last_line(&merged.stderr)),
-        }
-        let tree = git::run(folder, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
-        if merged.stdout.trim_ascii() == tree.trim_ascii() {
+        if adds_nothing_to(folder, &base).await? {
             return Ok(true);
         }
     }
     anyhow::ensure!(found, "there is no branch {base}");
     Ok(false)
+}
+
+/// Whether merging HEAD into this ref would change nothing.
+async fn adds_nothing_to(folder: &Path, base: &str) -> anyhow::Result<bool> {
+    let args = ["merge-tree", "--write-tree", "--no-messages", base, "HEAD"];
+    let merged = git::output(folder, &args).await?;
+    match merged.status.code() {
+        Some(0) => {}
+        // The two are in conflict.
+        Some(1) => return Ok(false),
+        _ => anyhow::bail!("git merge-tree failed: {}", last_line(&merged.stderr)),
+    }
+    let tree = git::run(folder, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
+    Ok(merged.stdout.trim_ascii() == tree.trim_ascii())
+}
+
+/// Whether all that HEAD brings is in this branch as it is on this PC, also by a squash or a
+/// rebase.
+pub(crate) async fn is_head_in(folder: &Path, branch: &str) -> anyhow::Result<bool> {
+    adds_nothing_to(folder, &format!("refs/heads/{branch}")).await
 }
 
 pub(crate) async fn is_merged(folder: &Path, branch: &str, base: &str) -> anyhow::Result<bool> {

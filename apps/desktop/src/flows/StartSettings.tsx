@@ -124,7 +124,7 @@ export function StartSettingsDialog(props: {
         </label>
         <CodeField id={afterId} value={afterMerge()} disabled={busy()} onInput={setAfterMerge} />
         <p id={`${afterId}-help`} class="start-settings-help">
-          In Git Bash in the project's folder, once Feresa has merged a pull request. Leave empty for nothing.
+          In Git Bash in the project's folder, once a chat's finished work is on the main branch. Leave empty for nothing.
         </p>
         <Show when={afterMerge().trim() !== ""}>
           <label for={aboutId} class="start-settings-label start-settings-after">

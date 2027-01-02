@@ -13,8 +13,8 @@ use std::time::Duration;
 use feresa_protocol::{
     AfterMergeStep, CheckState, Empty, ErrorCode, FinishCard, GithubRepo, GithubState, ItemBody,
     Landing, LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged, LandingCheck,
-    NoticeKind, OnLandingChanged, OnSessionChanged, ProjectId, RpcError, Session, SessionId,
-    StepStatus,
+    NoticeKind, OnLandingChanged, OnSessionChanged, Project, ProjectId, RpcError, Session,
+    SessionId, StepStatus,
 };
 use rusqlite::Connection;
 use tokio::sync::Notify;
@@ -23,14 +23,17 @@ use tokio::time::Instant;
 
 use crate::events::Outbox;
 use crate::github::{self, PullNow};
-use crate::router::{bad_request, conflict, github_unavailable, internal, refuse as said};
+use crate::router::{bad_request, conflict, internal, refuse as said};
 use crate::session_work::not_here;
 use crate::store::landings::{self as store, Job, Kept, Step};
 use crate::store::{now_ms, sessions, threads, work_through as by_itself};
-use crate::{Core, finish, git, lock, start_settings, trips, work_through};
+use crate::{
+    Core, finish, git, local_issues, lock, start_settings, trips, work_through, worktrees,
+};
 
 /// GitHub can refuse a merge for a moment, such as while it works out whether there are conflicts.
 const MOST_REFUSED: u8 = 3;
+const NO_GIT: &str = "This project has no git repository, so nothing is merged in it.";
 
 #[derive(Debug, Clone)]
 pub struct LandingTimes {
@@ -381,10 +384,11 @@ async fn hand_over(
             "Give the merge commit a subject of one line and a body.",
         ));
     }
+    local_issues::look_for_remote(core, &session.project_id).await?;
     let project = core.project(&session.project_id).await?;
-    let repo = project.github.ok_or_else(|| {
-        github_unavailable("This project has no GitHub repository, so there is no pull request.")
-    })?;
+    if !git::is_repo(Path::new(&project.path)) {
+        return Err(conflict(NO_GIT));
+    }
     let folder = Path::new(session.folder());
     let head = git::text(folder, &["rev-parse", "HEAD"]);
     let head = head.await.map_err(internal)?.trim().to_owned();
@@ -406,12 +410,14 @@ async fn hand_over(
         card: None,
     };
 
-    let pull = github::session_pull_now(core, session).await?;
-    let now = match &pull {
-        Some(pull) => Some((
-            pull.number,
-            github::pull_now(core, &repo, pull.number).await?,
-        )),
+    let now = match &project.github {
+        Some(repo) => match github::session_pull_now(core, session).await? {
+            Some(pull) => Some((
+                pull.number,
+                github::pull_now(core, repo, pull.number).await?,
+            )),
+            None => None,
+        },
         None => None,
     };
     if let Some((number, now)) = &now
@@ -448,7 +454,9 @@ async fn hand_over(
 
     let merged = now.filter(|(_, now)| now.state == GithubState::Merged && now.head == kept.head);
     kept.pull = merged.map(|(number, _)| number);
-    if kept.pull.is_none() && !is_on_main(core, session, &kept.head).await? {
+    if project.github.is_none() {
+        ensure_on_main_here(&project, session).await?;
+    } else if kept.pull.is_none() && !is_on_main(core, session, &kept.head).await? {
         return Err(conflict(
             "This session's branch has no open pull request, and its work is not on the main branch. Push it and open a pull request first.",
         ));
@@ -491,6 +499,28 @@ async fn is_on_main(core: &Core, session: &Session, head: &str) -> Result<bool, 
     let args = ["merge-base", "--is-ancestor", head, &main];
     let said = git::output(Path::new(session.folder()), &args).await;
     Ok(said.map_err(internal)?.status.success())
+}
+
+/// Without GitHub, work counts as merged once it is in the main branch on this PC.
+async fn ensure_on_main_here(project: &Project, session: &Session) -> Result<(), RpcError> {
+    let folder = Path::new(session.folder());
+    let main = worktrees::main_here(Path::new(&project.path)).await;
+    let main = main.map_err(internal)?;
+    // In the project's own folder they may be the owner's.
+    let its_own = session.worktree.is_some() || session.works_in.is_some();
+    let left = if its_own && github::uncommitted(folder).await? > 0 {
+        "all committed"
+    } else if !worktrees::is_head_in(folder, &main)
+        .await
+        .map_err(internal)?
+    {
+        "in it yet"
+    } else {
+        return Ok(());
+    };
+    Err(conflict(format!(
+        "This project has no GitHub repository, so work counts as merged once it is in {main} on this PC, and this session's is not {left}. Commit it, bring it into {main}, then call merge_when_passed again."
+    )))
 }
 
 /// In place of what the session handed over before and still waits.

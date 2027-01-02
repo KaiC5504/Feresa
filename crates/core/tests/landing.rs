@@ -202,10 +202,22 @@ impl Work {
     }
 
     async fn with(set_up: fn(&mut CoreConfig)) -> Work {
-        let mut lab = Lab::with(set_up).await;
+        let lab = Lab::with(set_up).await;
         lab.git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
         runs_are(&[SUCCEEDED]);
         gh().reply(MERGES, "");
+        let work = Work::begins(lab).await;
+        work.is_pushed();
+        work.lab.github();
+        work
+    }
+
+    /// The same in a project without a remote.
+    async fn local() -> Work {
+        Work::begins(Lab::with(set_up).await).await
+    }
+
+    async fn begins(mut lab: Lab) -> Work {
         let mut client = lab.client().await;
         let project = client.project(&lab.repo()).await;
         let session = client.session(&project, true).await;
@@ -226,8 +238,6 @@ impl Work {
             head: head.trim().to_owned(),
         };
         assert_eq!(work.is_told().await, "go");
-        work.is_pushed();
-        work.lab.github();
         work
     }
 
@@ -365,6 +375,12 @@ impl Work {
     }
 
     fn commits(&mut self, file: &str) {
+        self.commits_here(file);
+        self.is_pushed();
+        self.is_on_github();
+    }
+
+    fn commits_here(&mut self, file: &str) {
         let folder = Path::new(&self.session.workdir);
         let path = folder.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -372,8 +388,19 @@ impl Work {
         lab::git(folder, &["add", "-A"]);
         lab::git(folder, &["commit", "-q", "-m", file]);
         self.head = lab::git(folder, &["rev-parse", "HEAD"]).trim().to_owned();
-        self.is_pushed();
-        self.is_on_github();
+    }
+
+    /// Merges the work into the main branch in the project's folder, and returns its newest commit.
+    fn is_merged_here(&self) -> String {
+        self.lab.git(&[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge: it works",
+            &self.head,
+        ]);
+        self.lab.git_says(&["rev-parse", "main"]).trim().to_owned()
     }
 
     fn passes(&self) {
@@ -1423,6 +1450,7 @@ async fn only_a_command_the_owner_approved_runs() {
             why: "The script has a new name.".into(),
             about: (command != "echo old >> ran.txt").then(|| format!("Does {command}")),
             app_paths: None,
+            project: None,
         };
         work.client.call::<AfterMergePropose>(params).await
     };
@@ -1583,6 +1611,72 @@ async fn an_iphone_that_is_away_is_tried_until_it_is_there() {
 }
 
 #[tokio::test]
+async fn without_github_the_app_is_installed_once_the_work_is_on_main_here() {
+    let mut work = Work::local().await;
+    let (built, file) = work.beside("built.txt");
+    let (go, goes) = work.beside("go.txt");
+    let command = format!(
+        "until [ -f '{goes}' ]; do sleep 0.1; done; git rev-parse HEAD >> '{file}'; cat ios/a; echo; echo installed build 7"
+    );
+    work.installs_after_a_merge(&command).await;
+    let refused = async |work: &mut Work| work.hands_over().await.unwrap_err().message;
+
+    let draft = Path::new(&work.session.workdir).join("draft.txt");
+    std::fs::write(&draft, "").unwrap();
+    let said = refused(&mut work).await;
+    assert!(said.contains("is not all committed"), "{said}");
+    std::fs::remove_file(draft).unwrap();
+    work.commits_here("ios/a");
+    let said = refused(&mut work).await;
+    assert!(said.contains("is not in it yet"), "{said}");
+    assert!(work.waiting().await.is_empty());
+
+    let merged = work.is_merged_here();
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("on the main branch already"), "{said}");
+    let report = work.finishes().await;
+    assert!(report.later, "{report:?}");
+    work.ends_turn().await;
+    std::fs::write(go, "").unwrap();
+    let card = work.until_card().await;
+    let fact = "iPhone app: installed build 7".to_owned();
+    assert!(facts(&card).contains(&fact), "{card:?}");
+    assert_eq!(lines_of(&built), [merged]);
+
+    work.commits_here("ios/b");
+    work.lab.git(&["merge", "-q", "--squash", &work.head]);
+    work.lab.git(&["commit", "-q", "-m", "squashed"]);
+    work.hands_over().await.unwrap();
+    until("it is installed again", || lines_of(&built).len() == 2).await;
+    let main = work.lab.git_says(&["rev-parse", "main"]);
+    assert_eq!(lines_of(&built)[1], main.trim());
+    work.until_nothing_waits().await;
+    assert!(merges().is_empty());
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn without_github_an_iphone_that_is_away_is_tried_again_too() {
+    let mut work = Work::local().await;
+    let (here, flag) = work.beside("here.txt");
+    let (tries, log) = work.beside("tries.txt");
+    let command = format!(
+        "echo try >> '{log}'; [ -f '{flag}' ] && echo installed build 8 || {{ echo unlock the iPhone; exit 75; }}"
+    );
+    work.installs_after_a_merge(&command).await;
+    work.commits_here("ios/a");
+    work.is_merged_here();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app not installed yet: unlock the iPhone")
+        .await;
+    until("it is tried again", || lines_of(&tries).len() > 2).await;
+    std::fs::write(&here, "").unwrap();
+    work.until_line("iPhone app: installed build 8").await;
+    work.until_nothing_waits().await;
+    work.lab.stop().await;
+}
+
+#[tokio::test]
 async fn the_owner_ends_the_wait_for_the_iphone() {
     let mut work = Work::with(tries_once).await;
     work.installs_after_a_merge("echo unlock it; exit 75").await;
@@ -1739,6 +1833,7 @@ async fn a_suggested_install_stands_beside_the_command() {
             why: "The app is new.".into(),
             about: None,
             app_paths: paths.map(|it| it.iter().map(|path| (*path).to_owned()).collect()),
+            project: None,
         };
         work.client.call::<AfterMergePropose>(params).await
     };
@@ -1779,6 +1874,63 @@ async fn a_suggested_install_stands_beside_the_command() {
     assert_eq!(
         wider.app_paths_before.as_deref(),
         Some(&["ios".to_owned()][..])
+    );
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_command_can_be_suggested_for_another_project_by_its_name() {
+    let mut work = Work::local().await;
+    let folder = |name: &str| {
+        let folder = work.lab.repo().with_file_name(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        lab::git(&folder, &["init", "-q", "-b", "main"]);
+        folder
+    };
+    let (other, twin) = (folder("Other"), folder("copies/other"));
+    let other = work.client.project(&other).await;
+    let suggest = async |work: &mut Work, name: &str| {
+        let params = AfterMergeProposeParams {
+            thread_id: work.chat.clone(),
+            command: "echo app".into(),
+            why: "The app is new.".into(),
+            about: None,
+            app_paths: Some(Vec::new()),
+            project: Some(name.into()),
+        };
+        work.client.call::<AfterMergePropose>(params).await
+    };
+    let unknown = suggest(&mut work, "another").await.unwrap_err().message;
+    assert!(
+        unknown.contains("app") && unknown.contains("Other"),
+        "{unknown}"
+    );
+
+    let made = suggest(&mut work, "other").await.unwrap();
+    assert_eq!((&made.project_id, &*made.project), (&other.id, "Other"));
+    let params = AfterMergeDecideParams {
+        id: made.id,
+        approve: true,
+    };
+    work.client.call::<AfterMergeDecide>(params).await.unwrap();
+    let installs = async |work: &mut Work, project: &Project| {
+        let project_id = project.id.clone();
+        let params = StartSettingsParams { project_id };
+        let settings = work.client.call::<ProjectStartSettings>(params).await;
+        settings.unwrap().app_install.map(|it| it.command)
+    };
+    assert_eq!(
+        installs(&mut work, &other).await.as_deref(),
+        Some("echo app")
+    );
+    let own = work.project.clone();
+    assert_eq!(installs(&mut work, &own).await, None);
+
+    let twin = work.client.project(&twin).await;
+    let unclear = suggest(&mut work, "other").await.unwrap_err().message;
+    assert!(
+        unclear.contains(&other.path) && unclear.contains(&twin.path),
+        "{unclear}"
     );
     work.lab.stop().await;
 }

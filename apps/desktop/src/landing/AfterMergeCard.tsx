@@ -60,8 +60,10 @@ const closedInstallWords: typeof closedWords = {
 
 function Closed(props: { suggestion: AfterMerge }) {
   const words = () => {
-    const { state, app_paths } = props.suggestion;
-    return state === "open" ? "" : (app_paths === undefined ? closedWords : closedInstallWords)[state];
+    const { state, app_paths, project } = props.suggestion;
+    if (state === "open") return "";
+    const said = (app_paths === undefined ? closedWords : closedInstallWords)[state];
+    return state === "approved" ? `${said} in ${project}` : said;
   };
   return (
     <QuietCard mark={<Mark />} title={props.suggestion.command} off={props.suggestion.state !== "approved"}>
