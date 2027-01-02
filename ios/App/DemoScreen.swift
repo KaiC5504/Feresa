@@ -77,7 +77,7 @@ enum DemoScreen: String {
             if self == .compacting, ends > 0 {
                 Task {
                     try? await Task.sleep(for: .seconds(ends))
-                    model.endCompaction(in: thread)
+                    await model.endCompaction(in: thread)
                 }
             }
         case .videos:

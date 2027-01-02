@@ -970,13 +970,13 @@ final class HomeCheck: XCTestCase {
     @MainActor
     func testACompactionTurnsIntoItsLine() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-Screen", "compacting", "-Ends", "6"]
+        app.launchArguments = ["-Screen", "compacting", "-Ends", "15"]
         app.launch()
         let card = app.descendants(matching: .any)["Compacting the conversation"].firstMatch
         XCTAssert(card.waitForExistence(timeout: 20), "nothing says that it compacts")
         let place = card.frame
         let line = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Compacted '")).firstMatch
-        XCTAssert(line.waitForExistence(timeout: 20), "the finished line did not come")
+        XCTAssert(line.waitForExistence(timeout: 40), "the finished line did not come")
         XCTAssertFalse(card.exists, "the card stayed beside its finished line")
         sleep(3)
         XCTAssert(line.isHittable, "the finished line is out of sight")

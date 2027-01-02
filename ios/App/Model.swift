@@ -537,16 +537,18 @@ import UserNotifications
         for one in demo.cards { if let card = one.card { cards.show(card, of: one.device) } }
     }
 
-    /// The demo's compaction is done, and its line comes in as from the PC.
-    func endCompaction(in thread: String) {
+    /// The demo's compaction is done: as from the PC, its line comes in before word that it is over, here long enough
+    /// for a check to see both.
+    func endCompaction(in thread: String) async {
         let rows = FeresaLink.demo(scene: "turns").chat.rows
         guard var page = chats[thread], var line = rows.first(where: {
             if case .notice(_, _, .compaction, _) = $0.body { true } else { false }
         }) else { return }
         line.atMs = Int64(Date.now.timeIntervalSince1970 * 1000)
-        page.about?.compacting = nil
         page.rows.append(line)
         chats[thread] = page
+        try? await Task.sleep(for: .seconds(4))
+        chats[thread]?.about?.compacting = nil
     }
     #endif
 }

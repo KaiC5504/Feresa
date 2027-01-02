@@ -190,9 +190,15 @@ private struct LiveHole {
     let size: CGSize
 }
 
-private extension Compacting {
-    func elapsed(at date: Date) -> Int64 { max(0, Int64(date.timeIntervalSince1970 * 1000) - startedMs) }
-    func progress(at date: Date) -> CompactProgress { compactProgress(compacting: self, elapsedMs: elapsed(at: date)) }
+extension Compacting {
+    /// The finished line comes a moment before word that nothing compacts any more.
+    func isOver(in rows: [Row]) -> Bool {
+        guard let last = rows.last(where: { if case .notice(_, _, .compaction, _) = $0.body { true } else { false } }) else { return false }
+        return last.atMs >= startedMs
+    }
+
+    fileprivate func elapsed(at date: Date) -> Int64 { max(0, Int64(date.timeIntervalSince1970 * 1000) - startedMs) }
+    fileprivate func progress(at date: Date) -> CompactProgress { compactProgress(compacting: self, elapsedMs: elapsed(at: date)) }
 }
 
 /// A compaction under way: the count falls as the chat's lines do.
@@ -203,6 +209,8 @@ struct CompactingCard: View {
     @Environment(\.scenePhase) private var phase
     @State private var began = Date.now
     @State private var inView = true
+    @State private var shown = false
+    @State private var size: CGSize?
 
     var body: some View {
         VStack(spacing: 14) {
@@ -216,15 +224,25 @@ struct CompactingCard: View {
         .accessibilityLabel("Compacting the conversation")
         .onScrollVisibilityChange(threshold: 0.01) { inView = $0 }
         .onGeometryChange(for: CGSize.self) { $0.size } action: {
-            LiveHole.all[thread] = LiveHole(compacting: compacting, began: began, size: $0)
+            size = $0
+            keepPlace()
+        }
+        .onAppear {
+            shown = true
+            keepPlace()
         }
         .onDisappear {
+            shown = false
             // Its finished line may come a moment after it.
             Task { [thread, began] in
                 try? await Task.sleep(for: .seconds(0.6))
-                if LiveHole.all[thread]?.began == began { LiveHole.all[thread] = nil }
+                if !shown, LiveHole.all[thread]?.began == began { LiveHole.all[thread] = nil }
             }
         }
+    }
+
+    private func keepPlace() {
+        if let size { LiveHole.all[thread] = LiveHole(compacting: compacting, began: began, size: size) }
     }
 
     private var lines: some View {
