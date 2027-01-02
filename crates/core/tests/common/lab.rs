@@ -26,7 +26,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-const TIMEOUT: Duration = Duration::from_secs(120);
+/// Longer than the core takes at most over a command, so that it can say what was slow.
+const TIMEOUT: Duration = Duration::from_secs(180);
 
 struct ScriptedDriver(mpsc::UnboundedSender<Agent>);
 

@@ -1103,7 +1103,7 @@ impl Agent {
         };
         self.output.send(Output::Hook(ask)).await.unwrap();
         loop {
-            let input = timeout(Duration::from_secs(60), self.input.recv()).await;
+            let input = timeout(Duration::from_secs(180), self.input.recv()).await;
             match input.expect("an answer to the hook").unwrap() {
                 Input::Hook {
                     answer: HookAnswer::Refuse(why),

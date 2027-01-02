@@ -10,10 +10,11 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::git::{self, Extra};
+use crate::patience::at_most;
 use crate::store::new_id;
 
 /// Before the agent's first tool runs, so it cannot take long.
-pub(crate) const TAKE_LIMIT: Duration = Duration::from_secs(20);
+pub(crate) const TAKE_LIMIT: Duration = at_most(20);
 const PUT_LIMIT: Duration = Duration::from_secs(120);
 /// A repository inside this one, of which a tree holds only the commit.
 const GITLINK: &str = "160000";
