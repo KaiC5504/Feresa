@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use feresa_protocol::{
     AfterMerge, AfterMergeDecideParams, AfterMergePace, AfterMergeProposeParams, AfterMergeRun,
-    AfterMergeState, AfterMergeStep, AppInstall, Empty, Landing, NoticeKind, OnAfterMergeChanged,
-    Project, ProjectId, RpcError, SessionId,
+    AfterMergeStage, AfterMergeState, AfterMergeStep, AppInstall, Empty, Landing, LandingChanged,
+    LandingOutputParams, NoticeKind, OnAfterMergeChanged, OnLandingChanged, Project, ProjectId,
+    RpcError, SessionId,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -27,10 +28,14 @@ use crate::store::landings::{self as store, Job, Kept, Step};
 use crate::store::{now_ms, prefs as stored, projects, threads};
 use crate::{Core, lock, start_settings};
 
+/// A command tells the bar what it is at with a line that starts so, and goes on with `Says` as JSON.
+const SAYS: &str = "::feresa ";
 const LONGEST_COMMAND: usize = 2000;
 const LONGEST_WHY: usize = 300;
 const LONGEST_ABOUT: usize = 80;
 const MOST_PATHS: usize = 50;
+const FINISH_AGAIN: &str =
+    "The session is not shown as safe to remove before you call finish_session again.";
 /// How much of the output is kept in its file, and how much a chat is told.
 const KEPT_BYTES: usize = 1 << 20;
 const TOLD_CHARS: usize = 3000;
@@ -237,7 +242,31 @@ struct Now {
     marks: Vec<Mark>,
     /// Hashes of all its lines, as `marks` loses some of a long run.
     seen: HashSet<u64>,
+    stage: Option<AfterMergeStage>,
+    said: Said,
     done: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Says {
+    /// What the bar says, and how much of it is done.
+    title: String,
+    done: u32,
+    total: u32,
+    /// It does something once more that failed at first.
+    again: bool,
+    /// The command is about to end, as `title` says.
+    failed: bool,
+    /// For the chat, once the command has ended well.
+    tell: String,
+}
+
+/// What a command said for its end.
+#[derive(Default, Clone)]
+struct Said {
+    failed: Option<String>,
+    tell: Option<String>,
 }
 
 /// When a line first came, as milliseconds into its run.
@@ -264,17 +293,25 @@ impl Now {
             about,
             started: Instant::now(),
             started_ms,
-            printed: Printed::of(SHOWN_LINES),
+            printed: Printed::of(SHOWN_LINES).setting_aside(SAYS),
             before,
             pace,
             marks: Vec::new(),
             seen: HashSet::new(),
+            stage: None,
+            said: Said::default(),
             done: false,
         }
     }
 
     fn hears(&mut self, err: bool, bytes: &[u8]) {
         let new = self.printed.add(err, bytes);
+        for says in self.printed.take_aside() {
+            match serde_json::from_str(&says) {
+                Ok(says) => self.says(says),
+                Err(err) => tracing::warn!("a command after a merge said what is no JSON: {err}"),
+            }
+        }
         let at = ms(self.started.elapsed());
         for line in self.printed.newest(new) {
             let line = without_numbers(line);
@@ -290,6 +327,25 @@ impl Now {
                     self.marks = thinned(std::mem::take(&mut self.marks));
                 }
             }
+        }
+    }
+
+    fn says(&mut self, says: Says) {
+        let title: String = says.title.trim().chars().take(LONGEST_ABOUT).collect();
+        if !title.is_empty() {
+            if says.failed {
+                self.said.failed = Some(title);
+            } else {
+                self.stage = Some(AfterMergeStage {
+                    title,
+                    done: says.done,
+                    total: says.total,
+                    again: says.again,
+                });
+            }
+        }
+        if !says.tell.trim().is_empty() {
+            self.said.tell = Some(says.tell.trim().chars().take(TOLD_CHARS).collect());
         }
     }
 
@@ -313,6 +369,7 @@ impl Now {
             // The run before had nothing to do, so it says nothing of this one.
             pace: self.pace.filter(|it| ran / IDLE_RUN <= it.whole_ms),
             last: self.printed.newest(1).next().cloned(),
+            stage: self.stage.clone(),
             done: self.done,
         }
     }
@@ -381,26 +438,44 @@ pub(super) fn runs_for(core: &Core, session: &SessionId) -> Option<Landing> {
         let its = running.iter().filter(|((_, its), _)| *its == job);
         let mut of = its.flat_map(|(_, it)| it.of.iter().rev().map(move |of| (it, of)));
         let (it, (_, pull)) = of.find(|(_, (of, _))| of == session)?;
-        let step = match job {
-            Job::Command => AfterMergeStep::Runs,
-            Job::Install => AfterMergeStep::Installs,
-        };
-        Some(Landing {
-            run: it.now.as_ref().map(Now::shown),
-            ..shown_after(session, *pull, step)
-        })
+        Some(shown_of(it, session, *pull, job))
     })
 }
 
-/// What the bar of the session can open; nothing once the command has ended.
-pub(crate) fn output(core: &Core, session: &SessionId) -> Vec<String> {
+fn shown_of(it: &Running, session: &SessionId, pull: Option<u32>, job: Job) -> Landing {
+    let step = match job {
+        Job::Command => AfterMergeStep::Runs,
+        Job::Install => AfterMergeStep::Installs,
+    };
+    Landing {
+        run: it.now.as_ref().map(Now::shown),
+        ..shown_after(session, pull, step)
+    }
+}
+
+/// The command that ended last, which a bar can still show.
+pub(super) struct Printout {
+    of: Vec<SessionId>,
+    started_ms: i64,
+    lines: Vec<String>,
+}
+
+/// What the bar of the session can open.
+pub(crate) fn output(core: &Core, params: &LandingOutputParams) -> Vec<String> {
+    let is_it = |started_ms| params.started_ms.is_none_or(|it| it == started_ms);
     let running = lock(&core.landings.running);
     let printed = JOBS.into_iter().find_map(|job| {
-        let mut its = running.iter().filter(|((_, its), _)| *its == job);
-        let (_, it) = its.find(|(_, it)| it.of.iter().any(|(of, _)| of == session))?;
-        it.now.as_ref()
+        let its = running.iter().filter(|((_, its), _)| *its == job);
+        let mut its = its.filter(|(_, it)| it.of.iter().any(|(of, _)| *of == params.session_id));
+        its.find_map(|(_, it)| it.now.as_ref().filter(|now| is_it(now.started_ms)))
     });
-    printed.map(|now| now.printed.lines()).unwrap_or_default()
+    if let Some(now) = printed {
+        return now.printed.lines();
+    }
+    let ended = lock(&core.landings.ended);
+    let its = ended.as_ref().filter(|it| is_it(it.started_ms));
+    let its = its.filter(|it| it.of.contains(&params.session_id));
+    its.map(|it| it.lines.clone()).unwrap_or_default()
 }
 
 /// Those something runs for, or whose app waits for the iPhone.
@@ -440,8 +515,11 @@ pub(crate) async fn stop(core: &Arc<Core>, session: SessionId) -> Result<Empty, 
 }
 
 enum Ended {
-    /// How long it took.
-    Done(String),
+    Done {
+        took: String,
+        /// What the command wants the chat to know.
+        tell: Option<String>,
+    },
     Stopped,
     /// What the chat is told.
     Failed(String),
@@ -559,17 +637,24 @@ impl Runs {
         let mut told = None;
         match ended {
             None => {}
-            Some(Ended::Done(took)) => {
+            Some(Ended::Done { took, tell }) => {
                 let text = format!("What runs after a merge is done ({took})");
                 if let Some(newest) = merged.last() {
                     self.say_to_each(std::slice::from_ref(newest), &text).await;
+                }
+                if let Some(tell) = tell {
+                    let text = format!("{tell}\n\n{FINISH_AGAIN}");
+                    told = self.tell_one(&merged, &text).await;
                 }
             }
             Some(Ended::Stopped) => {
                 let text = "You stopped what runs after a merge before it had ended";
                 self.say_to_each(&merged, text).await;
             }
-            Some(Ended::Failed(why)) => told = self.tell_one(&merged, &why).await,
+            Some(Ended::Failed(why)) => {
+                told = self.tell_one(&merged, &why).await;
+                self.shows_failed(told.as_ref()).await;
+            }
         }
         self.did(&merged, told).await?;
         self.shows(Vec::new(), None, &merged).await;
@@ -654,12 +739,48 @@ impl Runs {
             End::Stopped => Ended::Stopped,
             End::Code(0) => {
                 let took = started.elapsed().as_secs();
-                Ended::Done(match took / 60 {
+                let took = match took / 60 {
                     0 => format!("{took}s"),
                     minutes => format!("{minutes}m {}s", took % 60),
-                })
+                };
+                Ended::Done {
+                    took,
+                    tell: ran.tell,
+                }
             }
             _ => Ended::Failed(ran.failed("runs after a merge", project, command)),
+        }
+    }
+
+    /// Shows the session that was `told` that the job failed, before the bar goes.
+    pub(super) async fn shows_failed(&self, told: Option<&SessionId>) {
+        let Some(session) = told.cloned() else { return };
+        let failed = {
+            let running = lock(&self.core.landings.running);
+            running
+                .get(&(self.project.clone(), self.job))
+                .and_then(|it| {
+                    let (_, pull) = it.of.iter().rev().find(|(of, _)| *of == session)?;
+                    let said = it.now.as_ref().and_then(|now| now.said.failed.clone());
+                    let otherwise = match self.job {
+                        Job::Command => "The command failed",
+                        Job::Install => "iPhone app not installed",
+                    };
+                    Some(Landing {
+                        failed: Some(said.unwrap_or_else(|| otherwise.into())),
+                        ..shown_of(it, &session, *pull, self.job)
+                    })
+                })
+        };
+        let showed = self.core.commit(move |_, out| {
+            let (session_id, now) = (session, failed);
+            if now.is_some() {
+                out.broadcast::<OnLandingChanged>(&LandingChanged { session_id, now });
+            }
+            Ok(())
+        });
+        if let Err(err) = showed.await {
+            tracing::error!("showing that a command after a merge failed: {err:#}");
         }
     }
 
@@ -804,12 +925,27 @@ impl Runs {
         if matches!(end, End::Code(0)) {
             self.went_well().await;
         }
+        let mut tell = None;
+        {
+            let running = lock(&self.core.landings.running);
+            if let Some(it) = running.get(&(self.project.clone(), self.job))
+                && let Some(now) = &it.now
+            {
+                tell.clone_from(&now.said.tell);
+                let of = it.of.iter().map(|(session, _)| session.clone());
+                *lock(&self.core.landings.ended) = Some(Printout {
+                    of: of.collect(),
+                    started_ms: now.started_ms,
+                    lines: now.printed.lines(),
+                });
+            }
+        }
         let log = self.core.config.data_dir.join("after-merge");
         let log = log.join(match self.job {
             Job::Command => format!("{}.log", self.project.0),
             Job::Install => format!("{}-app.log", self.project.0),
         });
-        let text = String::from_utf8_lossy(&printed).into_owned();
+        let text = without_says(&String::from_utf8_lossy(&printed));
         let wrote = {
             let (log, text) = (log.clone(), text.clone());
             tokio::task::spawn_blocking(move || write(&log, &text)).await
@@ -817,7 +953,12 @@ impl Runs {
         if let Ok(Err(err)) = wrote {
             tracing::warn!("cannot write {}: {err}", log.display());
         }
-        Ran { end, text, log }
+        Ran {
+            end,
+            text,
+            log,
+            tell,
+        }
     }
 }
 
@@ -833,6 +974,7 @@ pub(super) struct Ran {
     /// What it printed, or the end of that.
     pub(super) text: String,
     log: PathBuf,
+    tell: Option<String>,
 }
 
 impl Ran {
@@ -844,7 +986,7 @@ impl Ran {
             End::Failed(how) => how.clone(),
         };
         format!(
-            "the command that {what} in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner. The session is not shown as safe to remove before you call finish_session again.",
+            "the command that {what} in {} {how}.\n\nThe command:\n{command}\n\nThe end of what it printed, all of which is in {}:\n{}\n\nFind the cause. If this work is it, fix it and hand that over with merge_when_passed, which runs the command again. If the command itself is wrong, suggest another with propose_after_merge. Otherwise tell the owner. {FINISH_AGAIN}",
             project.name,
             self.log.display(),
             tail(&self.text)
@@ -874,6 +1016,11 @@ fn write(log: &Path, text: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     std::fs::write(log, text)
+}
+
+fn without_says(printed: &str) -> String {
+    let lines = printed.split_inclusive('\n');
+    lines.filter(|line| !line.starts_with(SAYS)).collect()
 }
 
 fn tail(text: &str) -> &str {
@@ -981,6 +1128,37 @@ mod tests {
         let kept = thinned(marks.collect());
         assert!(kept.len() <= MOST_MARKS);
         assert!(kept.last().unwrap().at > 4_900);
+    }
+
+    #[test]
+    fn a_command_tells_the_bar_what_it_is_at() {
+        let says = [
+            "Building",
+            r#"::feresa {"title":" GitHub\u2019s checks ","done":18,"total":25}"#,
+            "::feresa what is this",
+            r#"::feresa {"title":"Second try: lint","done":24,"total":25,"again":true}"#,
+            &format!(r#"::feresa {{"tell":"{}"}}"#, "lint failed ".repeat(50)),
+            "",
+        ]
+        .join("\n");
+        let mut now = ran(None, &says);
+        let shown = now.shown();
+        assert_eq!(shown.last.as_deref(), Some("Building"));
+        assert_eq!(now.printed.lines(), ["Building"]);
+        assert_eq!(now.marks.len(), 1);
+        let stage = shown.stage.unwrap();
+        assert_eq!(
+            (stage.title.as_str(), stage.done, stage.total, stage.again),
+            ("Second try: lint", 24, 25, true)
+        );
+        assert_eq!(now.said.tell.as_ref().unwrap().len(), 599);
+        now.hears(
+            false,
+            b"::feresa {\"title\":\"Failed: lint\",\"failed\":true}\n",
+        );
+        assert_eq!(now.said.failed.as_deref(), Some("Failed: lint"));
+        assert_eq!(now.shown().stage.unwrap().title, "Second try: lint");
+        assert_eq!(without_says(&format!("{says}end")), "Building\nend");
     }
 
     #[test]

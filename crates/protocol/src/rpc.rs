@@ -22,24 +22,24 @@ use crate::{
     GithubProjectParams, GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams,
     GithubStatus, GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
     GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Landing, LandingAnswer,
-    LandingAskParams, LandingCancelParams, LandingChanged, Load, LocalFiles, LocalIssueChanged,
-    LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams,
-    LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move, MoveCheck, OutsideAllowParams,
-    OutsideOpinion, OutsideTextParams, OwnerAsked, PageAnswer, PageLook, PageLookOver, PageSeen,
-    PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
-    PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview,
-    ProgramStopParams, ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project,
-    ProjectCheck, ProjectCreateParams, ProjectId, ProjectProposal, ProjectProposalParams,
-    ProjectProposeParams, ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId,
-    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
-    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
-    SkillIdParams, SkillLockSetParams, SkillLockState, SkillProposal, SkillProposeParams,
-    SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
-    SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, Trip, TripFixedParams,
-    TripFixing, TripIdParams, TripInstalled, TripsByItself, WebImageParams, WorkThrough,
-    WorkThroughChanged, WorkThroughParams, WorkThroughPickParams, WorkThroughStartParams,
-    WorkThroughStartPickedParams, WrittenIssue,
+    LandingAskParams, LandingCancelParams, LandingChanged, LandingOutputParams, Load, LocalFiles,
+    LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
+    LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move,
+    MoveCheck, OutsideAllowParams, OutsideOpinion, OutsideTextParams, OwnerAsked, PageAnswer,
+    PageLook, PageLookOver, PageSeen, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
+    PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
+    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectCreateParams, ProjectId,
+    ProjectProposal, ProjectProposalParams, ProjectProposeParams, ReadMark, ScreenAsked,
+    ScreenUseParams, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
+    SkillFileParams, SkillFileShown, SkillIdParams, SkillLockSetParams, SkillLockState,
+    SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
+    SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
+    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
+    ThreadId, ThreadMeta, Trip, TripFixedParams, TripFixing, TripIdParams, TripInstalled,
+    TripsByItself, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    WorkThroughPickParams, WorkThroughStartParams, WorkThroughStartPickedParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -999,7 +999,7 @@ methods! {
     /// Stops the command that runs after the merge of the session's work.
     LandingStop = "landing.stop": LandingCancelParams => Empty;
     /// The last lines that command printed.
-    LandingOutput = "landing.output": LandingCancelParams => Vec<String>;
+    LandingOutput = "landing.output": LandingOutputParams => Vec<String>;
     /// Takes the place of the project's open suggestion before it.
     AfterMergePropose = "after_merge.propose": AfterMergeProposeParams => AfterMerge;
     AfterMergeGet = "after_merge.get": AfterMergeParams => AfterMerge;

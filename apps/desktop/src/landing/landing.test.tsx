@@ -39,7 +39,7 @@ describe("the bar of a pull request that merges by itself", () => {
     expect(bar()!.textContent).toContain("Waiting for the checks to start");
     conn.emit("landing.changed", { session_id: "toast", now: landing() });
     await settle();
-    expect(bar()!.querySelector(".landing-time")!.textContent).toBe("18 of 23 checks");
+    expect(bar()!.querySelector(".landing-time")!.textContent).toBe("18 of 23");
     expect(mergeShare(landing({ done: 0, total: 0 }))).toBeUndefined();
     expect(mergeShare(landing())).toBeCloseTo(18 / 23);
     expect(mergeShare(landing({ done: 23 }))).toBe(0.99);
@@ -66,6 +66,96 @@ describe("the bar of a pull request that merges by itself", () => {
     }
   });
 
+  it("opens the checks with a click on the row, and names the one on its second try", async () => {
+    const checks: Landing["checks"] = [
+      { name: "lint", state: "success" },
+      { name: "window", state: "pending" },
+      { name: "rust (core)", state: "pending", again: true },
+      { name: "docs", state: "neutral" },
+    ];
+    await open({ landings: [landing({ checks })] });
+    expect(bar()!.querySelector("strong")!.textContent).toBe("Second try: rust (core)");
+    expect(bar()!.dataset.tone).toBe("again");
+    const row = within(bar()!).getByRole("button", { name: "The checks" });
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(row);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    const list = document.getElementById(row.getAttribute("aria-controls")!)!;
+    expect([...list.querySelectorAll("li")].map((it) => it.textContent)).toEqual([
+      "rust (core)Second try",
+      "windowRunning",
+      "lintPassed",
+      "docsSkipped",
+    ]);
+  });
+
+  it("keeps what failed to be seen for a while, and less long when something follows", async () => {
+    const { conn } = await open({ landings: [landing()] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const fails = () => {
+        conn.emit("landing.changed", { session_id: "toast", now: landing({ failed: "Failed: rust (core)" }) });
+        conn.emit("landing.changed", { session_id: "toast" });
+      };
+      fails();
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(bar()!.querySelector("strong")!.textContent).toBe("Failed: rust (core)");
+      expect(bar()!.querySelector(".landing-time")!.textContent).toBe("Claude fixes it");
+      expect(bar()!.dataset.tone).toBe("failed");
+      expect(bar()!.querySelector(".landing-mark .icon")!.classList).toContain("issue-mark-checks-failure");
+      expect(within(bar()!).queryByRole("button", { name: "Cancel" })).toBeNull();
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(bar()).toBeNull();
+      fails();
+      conn.emit("landing.changed", { session_id: "toast", now: landing() });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(bar()!.dataset.tone).toBe("failed");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(bar()!.querySelector("strong")!.textContent).toBe("Merges #521 when checks pass");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a failure that comes while the merge is still to be seen", async () => {
+    const { conn } = await open({ landings: [landing()] });
+    const title = () => bar()!.querySelector("strong")!.textContent;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      conn.emit("landing.changed", { session_id: "toast", now: landing({ merged: true }) });
+      conn.emit("landing.changed", { session_id: "toast", now: running({}) });
+      conn.emit("landing.changed", { session_id: "toast", now: { ...running({}), failed: "The command failed" } });
+      conn.emit("landing.changed", { session_id: "toast" });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(title()).toBe("Merged #521");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(title()).toBe("The command failed");
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(title()).toBe("The command failed");
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(bar()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says what the command says it is at, until it has failed or is done", async () => {
+    const stage = { title: "Second try: rust (core)", done: 24, total: 25, again: true };
+    const about = "Builds the new version";
+    const { conn } = await open({ landings: [running({ about, stage })] });
+    const shown = () => [bar()!.querySelector("strong")!.textContent, bar()!.querySelector(".landing-time")!.textContent, bar()!.dataset.tone];
+    expect(shown()).toEqual(["Second try: rust (core)", "24 of 25", "again"]);
+    expect(shareOf({ ...command, stage }, 0)).toBe(0.96);
+    conn.emit("landing.changed", { session_id: "toast", now: { ...running({ about, stage }), failed: "Failed: rust (core)" } });
+    await settle();
+    expect(shown()).toEqual(["Failed: rust (core)", "Claude fixes it", "failed"]);
+    expect(within(bar()!).queryByRole("button", { name: "Stop" })).toBeNull();
+    within(bar()!).getByRole("button", { name: "The command and its output" });
+    cleanup();
+    await open({ landings: [running({ about, stage: { title: "New version is ready", done: 0, total: 0, again: false }, done: true })] });
+    expect(shown()).toEqual(["New version is ready", "Done", "plain"]);
+  });
+
   it("goes once it is merged", async () => {
     const { conn } = await open({ landings: [landing()] });
     conn.emit("landing.changed", { session_id: "toast" });
@@ -77,7 +167,8 @@ describe("the bar of a pull request that merges by itself", () => {
   it("says why GitHub cannot be asked, until it can", async () => {
     const trouble = "gh is signed out. Run gh auth login.";
     const { conn } = await open({ landings: [landing({ trouble })] });
-    expect(within(bar()!).getByRole("status").textContent).toBe(`Can’t merge yet: ${trouble}`);
+    expect(within(bar()!).getByRole("status").textContent).toBe(trouble);
+    expect(bar()!.dataset.tone).toBe("again");
     conn.emit("landing.changed", { session_id: "toast", now: landing() });
     await settle();
     expect(within(bar()!).queryByRole("status")).toBeNull();
@@ -158,10 +249,8 @@ describe("the bar of a pull request that merges by itself", () => {
     const needs = "Unlock the iPhone and keep it on the Mac's Wi-Fi";
     conn.emit("landing.changed", { session_id: "toast", now: landing({ after: "away", needs, done: 0, total: 0 }) });
     await settle();
-    expect(bar()!.textContent).toContain("The app waits for the iPhone");
-    const said = within(bar()!).getByRole("status");
-    within(said).getByText(needs);
-    within(said).getByText("Feresa tries again by itself.");
+    expect(bar()!.querySelector(".landing-time")!.textContent).toBe("Waiting");
+    expect(within(bar()!).getByRole("status").textContent).toBe(needs);
     fireEvent.click(within(bar()!).getByRole("button", { name: "Stop" }));
     await settle();
     expect(called(conn, "landing.stop").map((c) => c.params)).toEqual([{ session_id: "toast" }]);
@@ -188,7 +277,7 @@ describe("the bar of a pull request that merges by itself", () => {
 
 describe("how far the command after a merge is", () => {
   const pace = { whole_ms: 600_000, reached_ms: 240_000, since_ms: 200_000, next_ms: 360_000 };
-  const said = (run: Partial<AfterMergeRun>, now: number) => paceWords({ ...command, ...run }, now).join(" · ");
+  const said = (run: Partial<AfterMergeRun>, now: number) => paceWords({ ...command, ...run }, now).filter(Boolean).join(" · ");
 
   it("is told by the run before, and no percentage is made up without one", () => {
     expect(said({}, 45_000)).toBe("First run · 45s");
@@ -206,7 +295,7 @@ describe("how far the command after a merge is", () => {
   it("is never full before it is done", () => {
     const end = { ...pace, reached_ms: 590_000, next_ms: 600_000 };
     expect(said({ pace: end }, 212_000)).toBe("99% · less than 1m left");
-    expect(said({ pace: end, done: true }, 540_000)).toBe("Done · 9m 0s");
+    expect(said({ pace: end, done: true }, 540_000)).toBe("Done");
     expect(shareOf({ ...command, pace: end, done: true }, 540_000)).toBe(1);
   });
 

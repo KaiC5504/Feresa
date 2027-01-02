@@ -344,6 +344,7 @@ pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
         }
         Tried::Failed(why) => {
             told = runs.tell_one(&of, &why).await;
+            runs.shows_failed(told.as_ref()).await;
             (state.commit, Some((How::Failed, String::new())))
         }
     };

@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use feresa_protocol::{
     AfterMergeStep, CheckState, Empty, ErrorCode, FinishCard, GithubRepo, GithubState, ItemBody,
-    Landing, LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged, NoticeKind,
-    OnLandingChanged, OnSessionChanged, ProjectId, RpcError, Session, SessionId, StepStatus,
+    Landing, LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged, LandingCheck,
+    NoticeKind, OnLandingChanged, OnSessionChanged, ProjectId, RpcError, Session, SessionId,
+    StepStatus,
 };
 use rusqlite::Connection;
 use tokio::sync::Notify;
@@ -79,6 +80,12 @@ pub(crate) struct Landings {
     installing: tokio::sync::Mutex<()>,
     /// The rows GitHub could not be asked about the last time.
     troubles: Mutex<HashMap<i64, Trouble>>,
+    /// What GitHub last said of each row's checks.
+    checks: Mutex<HashMap<i64, Vec<LandingCheck>>>,
+    /// The checks that failed for a session, by name, and the commit they failed on.
+    failed: Mutex<HashMap<SessionId, (String, Vec<String>)>>,
+    /// The command that ended last.
+    ended: Mutex<Option<after::Printout>>,
     /// The rows whose session Feresa checks by itself right now.
     checking: Mutex<HashSet<i64>>,
 }
@@ -103,7 +110,7 @@ fn millis(time: Duration) -> i64 {
     i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn shown(kept: &Kept) -> Option<Landing> {
+fn shown(core: &Core, kept: &Kept) -> Option<Landing> {
     let Step::Checks { done, total, .. } = kept.step else {
         return None;
     };
@@ -111,8 +118,13 @@ fn shown(kept: &Kept) -> Option<Landing> {
         session_id: kept.session.clone(),
         pull: Some(kept.pull?),
         merged: false,
+        failed: None,
         done,
         total,
+        checks: lock(&core.landings.checks)
+            .get(&kept.id)
+            .cloned()
+            .unwrap_or_default(),
         after: None,
         trouble: None,
         needs: None,
@@ -126,8 +138,10 @@ fn shown_after(session: &SessionId, pull: Option<u32>, after: AfterMergeStep) ->
         session_id: session.clone(),
         pull,
         merged: false,
+        failed: None,
         done: 0,
         total: 0,
+        checks: Vec::new(),
         after: Some(after),
         trouble: None,
         needs: None,
@@ -149,7 +163,7 @@ fn now(core: &Core, session: &SessionId, kept: &[Kept]) -> Option<Landing> {
         let trouble = trouble(core, kept.id);
         Some(Landing {
             trouble,
-            ..shown(kept)?
+            ..shown(core, kept)?
         })
     });
     let due = || {
@@ -528,7 +542,9 @@ pub(crate) async fn keep_going(core: Arc<Core>) {
         });
         match read.await {
             Ok((all, mut stuck)) => {
-                lock(&core.landings.troubles).retain(|id, _| all.iter().any(|it| it.id == *id));
+                let is_kept = |id: &i64| all.iter().any(|it| it.id == *id);
+                lock(&core.landings.troubles).retain(|id, _| is_kept(id));
+                lock(&core.landings.checks).retain(|id, _| is_kept(id));
                 stuck.extend(
                     all.iter()
                         .map(|it| it.id)
@@ -556,7 +572,7 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
     };
     let id = kept.session.clone();
     let Some(session) = core.store.call(move |db| sessions::get(db, &id)).await? else {
-        return end(core, &kept, None, false).await.map(drop);
+        return end(core, &kept, None, Way::Quiet).await.map(drop);
     };
     if not_here(&session.place).is_some() {
         return Ok(());
@@ -569,7 +585,7 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
         Ok(now) => now,
         Err(err) if err.code == ErrorCode::NotFound => {
             let why = format!("#{number} is not on GitHub any more.");
-            return give_back(core, &kept, &why).await;
+            return give_back(core, &kept, &why, Way::Quiet).await;
         }
         Err(err) => return Err(said(err)),
     };
@@ -581,7 +597,7 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
         }
         _ => {
             let why = format!("#{number} was closed without being merged.");
-            return give_back(core, &kept, &why).await;
+            return give_back(core, &kept, &why, Way::Quiet).await;
         }
     }
     if now.head != kept.head {
@@ -592,7 +608,7 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
         let why = format!(
             "#{number} was not merged: it has newer commits than the one you handed over. If they belong in it, call merge_when_passed again."
         );
-        return give_back(core, &kept, &why).await;
+        return give_back(core, &kept, &why, Way::not_merged(number)).await;
     }
     let Some(kept) = count(core, kept, &now).await? else {
         return Ok(());
@@ -600,11 +616,15 @@ async fn look(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
     let age = now_ms() - since_ms;
     match verdict(core, &repo, &now, &session, age).await? {
         Verdict::Wait => Ok(()),
-        Verdict::Failed(names) => {
+        Verdict::Failed(failed) => {
+            let names = failed.join(", ");
+            let first = failed.first().map_or("a check", String::as_str);
+            let way = Way::Failed(format!("Failed: {}", own_name(first)));
+            lock(&core.landings.failed).insert(kept.session.clone(), (now.head.clone(), failed));
             let why = format!(
                 "#{number} was not merged, as these checks failed: {names}. Read their logs and fix the cause, push, and call merge_when_passed again. Only when the change cannot be the cause, have the failed jobs run again first."
             );
-            give_back(core, &kept, &why).await
+            give_back(core, &kept, &why, way).await
         }
         Verdict::Passed => merge(core, &repo, kept, &session).await,
     }
@@ -624,15 +644,41 @@ fn note(core: &Core, row: i64, failed: Option<String>) -> bool {
     before != trouble(core, row)
 }
 
+/// A check is listed with its workflow's name before its own.
+fn own_name(name: &str) -> &str {
+    name.split_once(" / ").map_or(name, |(_, its)| its)
+}
+
+/// Keeps what GitHub says of the checks, and answers whether that is new.
+fn note_checks(core: &Core, kept: &Kept, now: &PullNow) -> bool {
+    let failed = lock(&core.landings.failed).get(&kept.session).cloned();
+    let failed = failed.filter(|(head, _)| *head == now.head);
+    let failed = failed.map(|(_, names)| names).unwrap_or_default();
+    let mut checks: Vec<_> = now.checks.checks.iter().collect();
+    checks.sort_by_key(|it| {
+        let at = failed.iter().position(|name| *name == it.name);
+        at.unwrap_or(failed.len())
+    });
+    let checks = checks.into_iter().map(|it| LandingCheck {
+        name: own_name(&it.name).to_owned(),
+        state: it.state,
+        again: it.state == CheckState::Pending && failed.contains(&it.name),
+    });
+    let checks: Vec<LandingCheck> = checks.collect();
+    let before = lock(&core.landings.checks).insert(kept.id, checks.clone());
+    before.unwrap_or_default() != checks
+}
+
 /// Keeps how far the checks are; `None` when it does not wait any more.
 async fn count(core: &Arc<Core>, mut kept: Kept, now: &PullNow) -> anyhow::Result<Option<Kept>> {
     let checks = &now.checks.checks;
     let ended = checks.iter().filter(|it| it.state != CheckState::Pending);
     let counted = (ended.count() as u32, checks.len() as u32);
+    let told = note_checks(core, &kept, now);
     let Step::Checks { done, total, .. } = &mut kept.step else {
         return Ok(None);
     };
-    let is_new = (*done, *total) != counted;
+    let is_new = told || (*done, *total) != counted;
     (*done, *total) = counted;
     let of = core.clone();
     core.commit(move |db, out| {
@@ -650,8 +696,8 @@ async fn count(core: &Arc<Core>, mut kept: Kept, now: &PullNow) -> anyhow::Resul
 enum Verdict {
     Wait,
     Passed,
-    /// The names of the checks.
-    Failed(String),
+    /// The names of the checks, the first to end first: one that sums up the others ends last.
+    Failed(Vec<String>),
 }
 
 async fn verdict(
@@ -663,7 +709,9 @@ async fn verdict(
 ) -> anyhow::Result<Verdict> {
     let named = now.checks.checks.iter();
     let named = named.filter(|check| check.state == CheckState::Failure);
-    let named: Vec<&str> = named.map(|check| check.name.as_str()).collect();
+    let mut named: Vec<_> = named.collect();
+    named.sort_by_key(|check| check.completed_ms.unwrap_or(i64::MAX));
+    let named: Vec<String> = named.iter().map(|check| check.name.clone()).collect();
     let summary = now.checks.summary.as_ref();
     let failed = !named.is_empty() || summary.is_some_and(|all| all.failed > 0);
     let pending = now
@@ -686,8 +734,8 @@ async fn verdict(
         let old = age_ms < millis(times.old_failures);
         return Ok(match old {
             true => Verdict::Wait,
-            false if named.is_empty() => Verdict::Failed(runs.failed.join(", ")),
-            false => Verdict::Failed(named.join(", ")),
+            false if named.is_empty() => Verdict::Failed(runs.failed),
+            false => Verdict::Failed(named),
         });
     }
     let may_come = runs.count == 0 && github::has_workflows(Path::new(session.folder()));
@@ -742,19 +790,35 @@ async fn merge(
     let why = format!(
         "#{number} was not merged, as GitHub refused it. {why} Put that right, push, and call merge_when_passed again."
     );
-    give_back(core, &kept, &why).await
+    give_back(core, &kept, &why, Way::not_merged(number)).await
 }
 
-/// Nothing is left to wait for, as `is_merged` or for another reason. `next` is what it is kept as
-/// from now on. `false` when it was not kept any more.
-async fn end(
-    core: &Arc<Core>,
-    kept: &Kept,
-    next: Option<Step>,
-    is_merged: bool,
-) -> anyhow::Result<bool> {
+/// What the bar shows of an end before it goes.
+enum Way {
+    Merged,
+    /// In these words.
+    Failed(String),
+    Quiet,
+}
+
+impl Way {
+    fn not_merged(number: u32) -> Way {
+        Way::Failed(format!("#{number} not merged"))
+    }
+}
+
+/// Nothing is left to wait for. `next` is what it is kept as from now on. `false` when it was not
+/// kept any more.
+async fn end(core: &Arc<Core>, kept: &Kept, next: Option<Step>, way: Way) -> anyhow::Result<bool> {
     let (of, mut kept) = (core.clone(), kept.clone());
-    let merged = shown(&kept).filter(|_| is_merged);
+    let last = shown(core, &kept).and_then(|it| match way {
+        Way::Merged => Some(Landing { merged: true, ..it }),
+        Way::Failed(said) => Some(Landing {
+            failed: Some(said),
+            ..it
+        }),
+        Way::Quiet => None,
+    });
     core.commit(move |db, out| {
         let was = match next {
             Some(next) => {
@@ -764,9 +828,8 @@ async fn end(
             None => store::remove(db, kept.id)?,
         };
         if was {
-            if let Some(it) = merged {
-                let now = Some(Landing { merged: true, ..it });
-                out.broadcast::<OnLandingChanged>(&changed(&kept, now));
+            if last.is_some() {
+                out.broadcast::<OnLandingChanged>(&changed(&kept, last));
             }
             tell_windows(&of, db, out, &kept.session)?;
         }
@@ -800,11 +863,11 @@ async fn merged(
             "#{number} is merged. Call finish_session now, with completed and how_to_test."
         );
         let told = tell(core, &kept, &text).await;
-        end(core, &kept, due, true).await?;
+        end(core, &kept, due, Way::Merged).await?;
         settle_fix(core, session).await;
         return told.map_err(said);
     }
-    if !end(core, &kept, Some(due.unwrap_or(Step::Ended)), true).await? {
+    if !end(core, &kept, Some(due.unwrap_or(Step::Ended)), Way::Merged).await? {
         return Ok(());
     }
     settle_fix(core, session).await;
@@ -903,14 +966,15 @@ async fn check(core: &Arc<Core>, kept: Kept) -> anyhow::Result<()> {
     let text = format!(
         "The merge is done, but this session is not safe to remove yet:\n- {why}\nSort that out and call finish_session again."
     );
-    give_back(core, &kept, &text).await
+    give_back(core, &kept, &text, Way::Quiet).await
 }
 
 /// Wakes the chat with what is in the way. It is told first, as a core that stops in between tells
 /// it twice then and not never.
-async fn give_back(core: &Arc<Core>, kept: &Kept, why: &str) -> anyhow::Result<()> {
+async fn give_back(core: &Arc<Core>, kept: &Kept, why: &str, way: Way) -> anyhow::Result<()> {
     let told = tell(core, kept, why).await;
-    end(core, kept, None, false).await?;
+    let way = if told.is_ok() { way } else { Way::Quiet };
+    end(core, kept, None, way).await?;
     told.map_err(said)
 }
 

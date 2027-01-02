@@ -32,7 +32,7 @@ function createLandings(conn: Connection) {
     cancel: (session: SessionId) => conn.request("landing.cancel", { session_id: session }),
     /** Ends the command that runs after the merge. */
     stop: (session: SessionId) => conn.request("landing.stop", { session_id: session }),
-    /** The lines that command printed; none once it has ended. */
-    output: (session: SessionId) => conn.request("landing.output", { session_id: session }),
+    /** The lines that the run that started then printed; none any more once another one has ended too. */
+    output: (session: SessionId, started_ms: number | undefined) => conn.request("landing.output", { session_id: session, started_ms }),
   };
 }

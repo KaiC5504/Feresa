@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ProjectId, SessionId, ThreadId};
+use crate::{CheckState, ProjectId, SessionId, ThreadId};
 
 pub const AFTER_MERGE_TOOL: &str = "mcp__feresa__propose_after_merge";
 
@@ -40,6 +40,17 @@ pub enum AfterMergeStep {
     Away,
 }
 
+/// One of GitHub's checks of a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LandingCheck {
+    pub name: String,
+    pub state: CheckState,
+    /// It failed before on the same commits, and runs once more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub again: bool,
+}
+
 /// A pull request that waits for its checks, or the command that runs after its merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Landing {
@@ -52,9 +63,18 @@ pub struct Landing {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub merged: bool,
+    /// It was not merged, or the command failed, and its Claude was told: what the bar says of
+    /// that. What follows comes right after, as with `merged`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failed: Option<String>,
     /// The checks that have ended, out of `total`; both are 0 until GitHub lists some.
     pub done: u32,
     pub total: u32,
+    /// Those of the pull request. Empty until GitHub was asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<LandingCheck>>", optional)]
+    pub checks: Vec<LandingCheck>,
     /// Once it is merged: how far the project's command is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -90,9 +110,27 @@ pub struct AfterMergeRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last: Option<String>,
+    /// What it says of itself, in place of `about` and `pace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stage: Option<AfterMergeStage>,
     /// It has ended well.
     #[serde(default)]
     pub done: bool,
+}
+
+/// What a command is at, by its own words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AfterMergeStage {
+    pub title: String,
+    /// How much of `total` is done; both are 0 when it did not say.
+    #[serde(default)]
+    pub done: u32,
+    #[serde(default)]
+    pub total: u32,
+    /// It does something once more that failed at first.
+    #[serde(default)]
+    pub again: bool,
 }
 
 /// Where a command is in the run before, found by the lines both printed.
@@ -137,6 +175,16 @@ pub struct LandingAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct LandingCancelParams {
     pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LandingOutputParams {
+    pub session_id: SessionId,
+    /// Which run, as `AfterMergeRun` has it: a bar can still show one that ended while the next
+    /// runs. Absent for the one that runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

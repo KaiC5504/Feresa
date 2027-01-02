@@ -90,7 +90,18 @@ export function withLanding(seed: Seed): Seed {
     ...seed,
     snapshots,
     landings: [
-      { session_id: "toast", pull: 521, done: 18, total: 23 },
+      {
+        session_id: "toast",
+        pull: 521,
+        done: 3,
+        total: 4,
+        checks: [
+          { name: "lint", state: "success" },
+          { name: "window", state: "success" },
+          { name: "rust (core)", state: "pending", again: true },
+          { name: "rust (crates)", state: "success" },
+        ],
+      },
       {
         session_id: "worktree-cleanup",
         pull: 519,
