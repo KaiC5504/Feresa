@@ -126,6 +126,14 @@ pub(super) fn lex(code: &str, language: Language) -> Vec<Segment> {
             '=' if !matches!(next, '=' | '>') && !"=!<>+-*/%|&^:".contains(before) => {
                 assign(frame, language, false);
             }
+            '=' if matches!(before, '=' | '!') => {
+                frame.end_word();
+                frame.after_sub = false;
+                if let Some(Item::Word(word)) = frame.now.items.last_mut() {
+                    word.compared = true;
+                }
+                frame.compares = true;
+            }
             ':' if is_python || is_js => {
                 frame.end_word();
                 if let Some(end) = annotation(&chars, at, frame) {
@@ -462,7 +470,7 @@ fn literal(chars: &[char], at: usize, frame: &mut Frame, texts: &mut Texts) -> u
     let mut is_format = is_prefix && prefix.contains('f');
     if is_prefix {
         if let Some(word) = frame.word.take() {
-            frame.after_sub = word.glued;
+            (frame.after_sub, frame.compares) = (word.glued, word.compared);
         }
     } else {
         frame.end_word();

@@ -46,6 +46,16 @@ pub(super) enum Starts {
     Shell,
 }
 
+/// What a function looks for, so that what it gives back does not hold it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Asks {
+    Nothing,
+    /// It gives back parts of the other text, as `re.search(pattern, text)` does.
+    ForFirst,
+    /// It gives back a number, or yes or no.
+    Whether,
+}
+
 /// Programs that hand what they are given on to a program in their arguments.
 const PASSERS: [&str; 24] = [
     "uv",
@@ -310,6 +320,42 @@ impl Study {
         Some(self.function(&(object + &word.text)))
     }
 
+    /// What the function looks for that the bracket at `at` belongs to.
+    pub(super) fn asks(&self, command: &Command, at: usize) -> Asks {
+        let function = match at.checked_sub(1) {
+            Some(before) if self.in_script => self.function_at(command, before),
+            _ => None,
+        };
+        let Some((object, method)) = function.as_deref().and_then(|it| it.rsplit_once('.')) else {
+            return Asks::Nothing;
+        };
+        match method {
+            "startswith" | "endswith" | "find" | "rfind" | "index" | "rindex" | "indexof"
+            | "lastindexof" | "includes" | "count" | "equals" | "compare" => Asks::Whether,
+            "search" | "match" | "fullmatch" | "finditer" | "findall" if object == "re" => {
+                Asks::ForFirst
+            }
+            // These split their first text itself.
+            "split" | "rsplit" | "partition" | "rpartition"
+                if !matches!(object, "shlex" | "str" | "bytes") =>
+            {
+                Asks::ForFirst
+            }
+            _ => Asks::Nothing,
+        }
+    }
+
+    /// Whether a script compares the word at `at` or looks for it, and hands it on to nothing.
+    pub(super) fn only_asks(&self, command: &Command, at: usize, word: &Word) -> bool {
+        let is_sought = || {
+            let mut joined = command.items.iter().take(at + 1).skip(1);
+            self.looks_for && joined.all(is_glued)
+        };
+        let next = text_at(&command.words, at + 1);
+        let is_in = || next == "in" || (next == "not" && text_at(&command.words, at + 2) == "in");
+        self.in_script && (word.compared || is_sought() || (word.quoted && is_in()))
+    }
+
     /// Whether the word at `at` calls, with `sub`, a function that fetches.
     pub(super) fn goes_online(&self, command: &Command, at: usize, sub: Option<&Sub>) -> bool {
         let Some(function) = self.function_at(command, at) else {
@@ -535,28 +581,45 @@ impl Study {
             self.found.add(flow.holds);
         }
 
-        let runs = self.starts_itself(command, at, &words) == Some(Starts::Shell)
-            || matches!(
-                name,
-                "runinthiscontext" | "runinnewcontext" | "runincontext"
-            )
-            || (matches!(name, "function" | "script")
-                && at > 0
-                && text_at(&command.words, at - 1) == "new");
+        let starts_itself = self.starts_itself(command, at, &words);
+        let evaluates = matches!(
+            name,
+            "runinthiscontext" | "runinnewcontext" | "runincontext"
+        ) || (matches!(name, "function" | "script")
+            && at > 0
+            && text_at(&command.words, at - 1) == "new");
+        let runs = starts_itself == Some(Starts::Shell) || evaluates;
+        // Nobody needs escapes to write how a command or a script starts.
+        let is_spelled = |word: &&Word| {
+            let start = word.text.split_whitespace().next().unwrap_or("");
+            word.quoted && super::has_escapes(start)
+        };
+        self.found.hides |= (starts_itself.is_some() && first.as_ref().is_some_and(is_spelled))
+            || (evaluates && words.iter().any(is_spelled));
         // In `'git tag ' + text` and `['curl', address]` the script itself says what runs.
         let runs_code = |word: &Word| {
             let program = first_name(word);
             word.quoted && (SHELLS.contains(&program) || INTERPRETERS.contains(&program))
         };
         let names_program = first.is_some_and(|word| word.quoted && !runs_code(word));
+        // `['python', 'a.py']` gets data.
+        let reads_code = |words: &[&Word]| {
+            let given = words[1..].iter().take_while(|word| word.quoted);
+            let given: Vec<Option<&Word>> = given.map(|word| Some(*word)).collect();
+            words[0].text.contains(char::is_whitespace)
+                || super::takes_code(first_name(words[0]), &given)
+        };
         let feeds = match name {
             "run" | "check_output" | "check_call" | "execfilesync" | "spawnsync" => {
-                first.is_some_and(runs_code) && words.iter().any(|word| word.text == "input")
+                first.is_some_and(runs_code)
+                    && reads_code(&words)
+                    && words.iter().any(|word| word.text == "input")
             }
             "communicate" => {
                 let mut before = Vec::new();
                 flatten(&command.items[..at], &mut before);
-                before.into_iter().any(runs_code)
+                let started = before.iter().position(|word| runs_code(word));
+                started.is_some_and(|at| reads_code(&before[at..]))
             }
             _ => false,
         };
