@@ -41,7 +41,7 @@ CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into
 - A new test file or crate is picked up by itself. One that starts the fake claude belongs in a shard with `fakeClaude: true`: add it to that shard's `claims`, or CI builds the fake a second time.
 - A renamed or deleted test file that a shard names must be changed there too. A new shard must also go into `rust-shards` in `.github/workflows/ci.yml`.
 - A program (`[[bin]]`) whose `required-features` are off is left out by the script, which says so in its log. A test file like that fails, as it would never run.
-- The Rust tests run below normal Windows priority on GitHub, as what a chat starts does everywhere: beside tests at normal it gets no CPU until they end. Only the core's window tests (`programs::`) run at normal. So a test that looks at a priority sets it itself.
+- The Rust tests run below normal Windows priority on GitHub, as what a chat starts does everywhere: beside tests at normal it gets no CPU until they end. Only the core's window tests (`programs::`) and the `terminals` shard run at normal, as what they start does in the app. So a test that looks at a priority sets it itself.
 - Commit `Cargo.lock` with every dependency change: CI builds with `--locked`.
 - New dependencies make a pull request's CI slower (several minutes more) until it is merged, since only `main` writes the caches. That is no fault to fix.
 

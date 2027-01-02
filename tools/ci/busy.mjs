@@ -1,16 +1,15 @@
 // Keeps part of the machine busy, so that tests meet the delays that show which of them count on speed.
 import { spawn } from "node:child_process";
-import { constants, setPriority } from "node:os";
+import { setPriority } from "node:os";
 
 // Half of the runner's four cores. With more, tests time out that never do in CI.
 const PROGRAMS = 2;
 
-/** Until this process ends. */
-export function makeBusy() {
+/** Until this process ends. `priority` is that of the tests, or it would leave them too much or too little. */
+export function makeBusy(priority) {
   const programs = Array.from({ length: PROGRAMS }, () => {
     const child = spawn(process.execPath, ["-e", "for(;;);"], { stdio: "ignore" });
-    // As the tests: at normal it would leave them far less than a busy machine does.
-    setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
+    setPriority(child.pid, priority);
     // Or it would keep this process from ending.
     child.unref();
     return child;

@@ -1,12 +1,14 @@
 // Builds and runs one share of the workspace's Rust tests: node tools/ci/rust-tests.mjs <shard>
 // `<shard> --repeat` runs only the tests named in $REPEAT, over and over beside the shard's others, and
 // `changed <commit>` prints the jobs that do so for the tests new or edited since that commit.
+// `<shard> --busy` keeps half of the machine's cores busy beside them.
 // Every test target belongs to exactly one shard, and one no shard names falls to its package's
 // `*` shard or to `*`, so a new test file or crate can't be left out.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import path from "node:path";
+import { makeBusy } from "./busy.mjs";
 import { cargo } from "./cargo.mjs";
 import { changedTests } from "./changed-tests.mjs";
 
@@ -16,6 +18,9 @@ const CHATS = ["threads", "work_through", "works_in", "rewind", "device_files"].
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
 // tests that write databases wait on one disk, so their programs are spread over the shards.
 // Shards with the same claims share its tests out, each taking the `part` it names.
+// The tests run below normal priority, as what a chat starts does: beside tests at normal that gets no
+// CPU until they end. `normal` is for terminals, which are at normal in the app too: below it, on a
+// busy machine, PowerShell writes ten lines a second into one.
 // `optimised` are the packages some tests mostly compute in; overflow checks and debug assertions stay on.
 const SHARDS = {
   window: { claims: ["feresa-shell:*"], threads: 8 },
@@ -23,7 +28,7 @@ const SHARDS = {
   "chats-1": { claims: CHATS, part: "1/2", fakeClaude: true, threads: 8 },
   "chats-2": { claims: CHATS, part: "2/2", fakeClaude: true, threads: 8 },
   // `outside` starts Git all the time, which the window tests in `core` are too slow beside.
-  terminals: { claims: ["feresa-core:terminals", "feresa-core:outside"], threads: 8 },
+  terminals: { claims: ["feresa-core:terminals", "feresa-core:outside"], threads: 8, normal: true },
   server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point", "feresa-core:runs"], threads: 8 },
   reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes", "feresa-core:made"], fakeClaude: true, threads: 8 },
   moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest", "feresa-core:kept_rules"], fakeClaude: true, threads: 8 },
@@ -122,12 +127,13 @@ if (shard.fakeClaude) {
   env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
 }
 if (shard.threads) env.RUST_TEST_THREADS = String(shard.threads);
-// GitHub starts a job's steps below normal priority, which those of `APART` would take over.
+// GitHub starts a job's steps below normal priority, which the tests at normal would take over.
 const given = getPriority();
 setPriority(constants.priority.PRIORITY_NORMAL);
 console.log(`rust-tests: priority ${given}, now ${getPriority()}`);
 // The first start of a new program can take many seconds on a runner, longer than some tests wait.
 if (shard.fakeClaude) execFileSync(env.FERESA_TEST_FAKE_CLAUDE, ["--version"]);
+if (flags.includes("--busy")) makeBusy(shard.normal ? constants.priority.PRIORITY_NORMAL : constants.priority.PRIORITY_BELOW_NORMAL);
 const running = Date.now();
 const results = repeated ? await repeat() : await runAll(tests, documented.size ? [runDoctests] : []);
 try {
@@ -207,7 +213,7 @@ function keepCrowded() {
   const start = () => {
     const { test, which } = others[next++ % others.length];
     const child = spawn(test.exe, which, { cwd: test.dir, env: envOf(test), stdio: "ignore" });
-    setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
+    giveWay(child);
     children.add(child);
     child.on("exit", () => {
       children.delete(child);
@@ -385,9 +391,7 @@ function run(label, exe, args, cwd, childEnv, { summaries = 1, yields = true } =
   const files = logs.map((it) => openSync(it, "w"));
   const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", ...files] });
   files.forEach(closeSync);
-  // Feresa puts what a chat starts below normal priority, where it would get no CPU beside tests that
-  // fill every core at normal.
-  if (yields && child.pid) setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
+  if (yields) giveWay(child);
   return new Promise((resolve) => {
     let sizes = null;
     const limit = setTimeout(() => {
@@ -454,6 +458,10 @@ function eventOf(text) {
   } catch {
     return null;
   }
+}
+
+function giveWay(child) {
+  if (child.pid && !shard.normal) setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
 }
 
 /** With the programs its tests started, which would keep the runner busy. */
