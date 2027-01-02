@@ -141,31 +141,3 @@ struct WaitLine: View {
         }
     }
 }
-
-/// A compaction under way: the count falls and the bar fills as it runs.
-struct CompactingCard: View {
-    let compacting: Compacting
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { now in
-            let elapsed = max(0, Int64(now.date.timeIntervalSince1970 * 1000) - compacting.startedMs)
-            let progress = compactProgress(compacting: compacting, elapsedMs: elapsed)
-            VStack(spacing: 14) {
-                HStack {
-                    Text("Compacting").type(16, .semibold).foregroundStyle(Color.text1)
-                    Spacer()
-                    Text([progress.tokens.map { shortTokens(tokens: $0) + " tokens" }, clock(ms: UInt64(elapsed))]
-                        .compactMap(\.self).joined(separator: " · "))
-                        .type(14)
-                        .monospacedDigit()
-                        .foregroundStyle(Color.text3)
-                }
-                MoveBar(fraction: progress.fraction)
-            }
-        }
-        .padding(16)
-        .surface()
-        .accessibilityElement()
-        .accessibilityLabel("Compacting the conversation")
-    }
-}

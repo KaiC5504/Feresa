@@ -10,7 +10,7 @@ const MIN_EXPECTED_MS = 3_000;
 const MAX_EXPECTED_MS = 600_000;
 /** With no start count there is no size to go by. */
 const UNKNOWN_EXPECTED_MS = 30_000;
-/** Only Claude Code's own word that it is done fills the bar. */
+/** Only Claude Code's own word that it is done ends it. */
 const CAP = 0.95;
 /** A compaction that did not shrink the context must not make the next count stand still or rise. */
 const MAX_END_RATIO = 0.95;
@@ -42,7 +42,7 @@ export function endRatio(compacting: Compacting): number {
 }
 
 /**
- * How far along a compaction looks `elapsed` ms in: the bar's fraction, and the token count falling on the
+ * How far along a compaction looks `elapsed` ms in: the fraction done, and the token count falling on the
  * same curve from the start toward the estimated end size. Claude Code reports no progress; this eases
  * toward 95 % over the time the last compaction predicts for this size.
  */

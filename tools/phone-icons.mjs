@@ -34,7 +34,6 @@ const ICONS = {
   file: "chat.file",
   find: "ui.find",
   flow: "chat.flow",
-  fold: "chat.fold",
   folder: "ui.folder",
   forward: "ui.forward",
   globe: "ui.globe",

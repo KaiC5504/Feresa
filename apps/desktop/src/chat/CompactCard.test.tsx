@@ -1,11 +1,12 @@
 import { cleanup } from "@solidjs/testing-library";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CHAT_THREAD_ID } from "../dev/chatFixtures";
 import type { Item } from "../protocol/Item";
-import { makeItem, renderChat, settle, stubLayout } from "./testing";
+import { makeItem, nextFrame, renderChat, settle, stubLayout } from "./testing";
 
 beforeAll(stubLayout);
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   localStorage.clear();
 });
@@ -17,6 +18,14 @@ const items: Item[] = [
 
 const rowIds = (root: HTMLElement) =>
   [...root.querySelectorAll<HTMLElement>(".chat-row")].map((row) => row.dataset.rowId);
+
+/** Stands the page's clock still, so that a slow machine finds the ending where it began. */
+const holdClock = () => vi.spyOn(performance, "now").mockReturnValue(performance.now());
+
+/** Looks again on every frame until `done` holds. */
+async function until(done: () => boolean) {
+  while (!done()) await nextFrame();
+}
 
 /** The seconds on the card, which go up while a slow machine gets here. */
 function expectCounting(card: Element, started_ms: number) {
@@ -77,6 +86,7 @@ describe("compacting", () => {
     expect(queue.slice(0, 2)).toEqual(["a", "u"]);
     expect(queue.at(-1)).toBe("live:queue");
 
+    const clock = holdClock();
     view.emit({
       type: "upsert",
       item: makeItem("n", {
@@ -91,17 +101,18 @@ describe("compacting", () => {
     expect(rowIds(view.container)).toEqual(["a", "u", "turn:u", "n", "live:queue"]);
     expect(view.container.querySelector(".compact-live")).toBeNull();
     const done = view.container.querySelector('[data-item-id="n"] .compact-done')!;
-    // The card still showed about 522k, so the figure eases down to the real end.
-    const first = Number.parseInt(done.querySelectorAll("b")[1]!.textContent!, 10);
-    expect(first).toBeGreaterThan(35);
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    await settle();
+    const row = view.container.querySelector('[data-item-id="n"]')!;
     expect(done.textContent).toBe("Compacted 522k → 35k tokens · 14s");
-    expect(done.querySelector(".compact-bar")).toBeNull();
-    // Played once: the store no longer holds a count to ease from.
-    expect(view.store().local('n', "compactLanded", undefined)[0]()).toEqual({});
+    // The card still showed about 522k, so its count falls from there to the real end, over the line.
+    expect(Number.parseInt(row.querySelector(".compact-count")!.textContent!, 10)).toBeGreaterThan(35);
+    expect(row.querySelector(".compact-ending")!.getAttribute("aria-hidden")).toBe("true");
+    clock.mockRestore();
+    await until(() => row.querySelector(".compact-ending") === null);
+    expect((done as HTMLElement).style.opacity).toBe("");
+    // Played once: the store no longer holds how the card stood.
+    expect(view.store().local("n", "compactLanded", undefined)[0]()).toEqual({});
     // It keeps the card's height; one more line arriving later is notice height.
-    expect(done.classList.contains("compact-landed")).toBe(true);
+    expect(row.querySelector(".compact-landed")).not.toBeNull();
     view.emit({
       type: "upsert",
       item: makeItem("n2", {
@@ -112,9 +123,30 @@ describe("compacting", () => {
       }),
     });
     await settle();
-    expect(view.container.querySelector('[data-item-id="n2"] .compact-done')!.classList.contains("compact-landed")).toBe(
-      false,
-    );
+    expect(view.container.querySelector('[data-item-id="n2"] .compact-done')).not.toBeNull();
+    expect(view.container.querySelector('[data-item-id="n2"] .compact-landed')).toBeNull();
+  });
+
+  it("with_reduced_motion_the_finished_line_is_there_at_once", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const view = renderChat({ items });
+    await settle();
+    const meta = view.store().meta();
+    view.emit({ type: "meta", meta: { ...meta, compacting: { started_ms: Date.now(), from_tokens: 522_564 } } });
+    await settle();
+    view.emit({
+      type: "upsert",
+      item: makeItem("n", {
+        type: "notice",
+        kind: "compaction",
+        text: "The conversation was compacted from 522564 to 35670 tokens.",
+        compacted: { before: 522_564, after: 35_670, duration_ms: 14_200 },
+      }),
+    });
+    view.emit({ type: "meta", meta });
+    await settle();
+    expect(view.container.querySelector(".compact-ending")).toBeNull();
+    expect(view.container.querySelector<HTMLElement>(".compact-landed > .compact-done")!.style.opacity).toBe("");
   });
 
   it("a_real_end_above_the_shown_count_rises_to_it_instead_of_jumping", async () => {
@@ -125,6 +157,7 @@ describe("compacting", () => {
     view.emit({ type: "meta", meta: { ...meta, compacting: { started_ms: Date.now() - 600_000, from_tokens: 51_000 } } });
     await settle();
     expect(view.container.querySelector(".compact-count")!.textContent).toBe("17k");
+    const clock = holdClock();
     view.emit({
       type: "upsert",
       item: makeItem("n", {
@@ -136,13 +169,17 @@ describe("compacting", () => {
     });
     view.emit({ type: "meta", meta });
     await settle();
-    const after = () => view.container.querySelectorAll('[data-item-id="n"] .compact-done b')[1]!.textContent!;
-    const first = Number.parseInt(after(), 10);
-    expect(first).toBeGreaterThanOrEqual(17);
-    expect(first).toBeLessThan(35);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await settle();
-    expect(after()).toBe("35k");
+    const count = () => view.container.querySelector('[data-item-id="n"] .compact-count')?.textContent;
+    const shown = [Number.parseInt(count()!, 10)];
+    clock.mockRestore();
+    await until(() => {
+      const now = count();
+      if (now != null) shown.push(Number.parseInt(now, 10));
+      return now === undefined;
+    });
+    expect(shown[0]).toBeGreaterThanOrEqual(17);
+    expect(shown[0]).toBeLessThan(35);
+    expect(shown.every((n, i) => i === 0 || n >= shown[i - 1]!)).toBe(true);
     expect(view.container.querySelector('[data-item-id="n"] .compact-done')!.textContent).toBe(
       "Compacted 51k → 35k tokens · 21s",
     );
@@ -197,7 +234,7 @@ describe("compacting", () => {
     await settle();
     const done = view.container.querySelector('[data-item-id="n"] .compact-done')!;
     expect(done.textContent).toBe("Compacted 522k → 35k tokens · 14s");
-    expect(done.classList.contains("compact-landed")).toBe(false);
+    expect(view.container.querySelector(".compact-landed, .compact-ending")).toBeNull();
   });
 
   it("the_live_card_has_one_steady_status_for_screen_readers", async () => {
@@ -205,8 +242,8 @@ describe("compacting", () => {
     await settle();
     const card = view.container.querySelector(".compact-live")!;
     expect(view.getByRole("status").textContent).toBe("Compacting the conversation");
-    expect(card.querySelector(".compact-count")!.getAttribute("aria-hidden")).toBe("true");
-    expect(card.querySelector(".compact-side")!.getAttribute("aria-hidden")).toBe("true");
+    expect(card.querySelector(".compact-count")!.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(card.querySelector(".compact-side")!.closest('[aria-hidden="true"]')).not.toBeNull();
   });
 
   it("an_old_compaction_notice_without_figures_shows_its_text", async () => {

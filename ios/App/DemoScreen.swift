@@ -72,6 +72,14 @@ enum DemoScreen: String {
             if self == .diff, let file = demo.files.first { model.path.append(.file(thread: thread, path: file.path)) }
         case .chat, .held, .heldfine, .helddont, .heldunsure, .heldfailed, .unsent, .cards, .proposals, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind, .select:
             model.path = [.chat(thread: thread)]
+            // `-Ends 4` has the compaction done after 4 seconds.
+            let ends = UserDefaults.standard.double(forKey: "Ends")
+            if self == .compacting, ends > 0 {
+                Task {
+                    try? await Task.sleep(for: .seconds(ends))
+                    await model.endCompaction(in: thread)
+                }
+            }
         case .videos:
             model.path = [.chat(thread: thread)]
             model.showVideos(in: thread)

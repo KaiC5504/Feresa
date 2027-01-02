@@ -72,8 +72,7 @@ private struct RowView: View {
         case .ask(let ask):
             if let answers = ask.answerLine { AnsweredRow(ask: ask, answers: answers) } else { AskCard(ask: ask) }
         case .notice(_, _, .compaction, let compacted?):
-            Label(compactedWords(compacted: compacted), icon: .fold, size: 18)
-                .type(15).monospacedDigit().foregroundStyle(Color.text3)
+            CompactedLine(compacted: compacted, at: row.atMs, thread: thread)
         case .notice(let text, let error, _, _):
             Text(text).type(15).foregroundStyle(error ? Color.failed : .text3)
         case .card(let card): PcCardView(card: card, item: row.id, thread: thread)

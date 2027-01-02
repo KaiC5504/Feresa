@@ -12,7 +12,7 @@ const END_RATIO: f64 = 0.3;
 const MAX_END_RATIO: f64 = 0.95;
 /// With no start count there is no size to go by.
 const UNKNOWN_MS: f64 = 30_000.0;
-/// Only Claude Code's own word that it is done fills the bar.
+/// Only Claude Code's own word that it is done ends it.
 const CAP: f64 = 0.95;
 const EASE: f64 = 2.6;
 
