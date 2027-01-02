@@ -21,10 +21,6 @@ use feresa_testing::until;
 
 use pair::{Device, pair};
 
-/// Held by each test that fills the recycle bin: Windows makes a drive's bin on its first use, and
-/// two first uses at once can fail.
-static RECYCLE_BIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 fn git(folder: &Path, args: &[&str]) -> String {
     let settings = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
     let mut git = Command::new("git");
@@ -251,7 +247,7 @@ fn take_from_recycle_bin(folder: &Path) -> Vec<String> {
 #[tokio::test]
 async fn a_projects_local_files_are_brought_up_to_date() {
     use LocalFileState::{Both, Different, New, Newer, Older};
-    let _bin = RECYCLE_BIN.lock().await;
+    let _bin = feresa_testing::recycle_bin().await;
     let mut two = two(plenty).await;
     let (here, there) = (two.here.clone(), two.there.clone());
     write(&here, ".env", "one");
@@ -483,7 +479,7 @@ async fn a_project_that_is_not_there_says_so_whatever_it_has_to_send() {
 #[tokio::test]
 async fn a_key_goes_only_once_it_was_picked() {
     use LocalFileState::{New, Newer, NotCompared};
-    let _bin = RECYCLE_BIN.lock().await;
+    let _bin = feresa_testing::recycle_bin().await;
     let mut two = two(plenty).await;
     write(&two.here, "app.key", "secret");
     write(&two.here, "other.key", "secret");

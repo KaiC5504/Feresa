@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
 use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ};
 
-use crate::load::{open_process, tree};
+use crate::load::{Process, open_process, tree};
 use crate::worktrees::path_key;
 
 /// These run for as long as a build or test does, also between two test programs.
@@ -20,27 +20,30 @@ const BUILDERS: [&str; 4] = ["cargo.exe", "cargo-nextest.exe", "rustc.exe", "rus
 /// Whether a program in `target` runs, or a build or test of `worktree`.
 pub fn any_of(worktree: &Path, target: &Path) -> io::Result<bool> {
     let (worktree, target) = (path_key(worktree), path_key(target));
-    Ok(ids()?.into_iter().any(|id| {
-        let Some(process) = open_process(id, PROCESS_QUERY_LIMITED_INFORMATION) else {
+    let mut all = ids()?.into_iter().filter_map(Process::open);
+    Ok(all.any(|process| {
+        let Some(program) = process.file() else {
             return false;
         };
-        let Ok(program) = tree::file(&process) else {
-            return false;
-        };
-        if is_in(&as_key(&program.to_string_lossy()), &target) {
-            return true;
-        }
-        let builds = program.file_name().is_some_and(|name| {
+        let builds = Path::new(&program).file_name().is_some_and(|name| {
             BUILDERS
                 .iter()
                 .any(|builder| name.eq_ignore_ascii_case(builder))
         });
-        // One that does not tell where it works may work here.
-        builds
-            && started_with(id).is_none_or(|(folder, command)| {
-                is_in(&path_key(&folder), &worktree) || as_key(&command).contains(&worktree)
-            })
+        is_in(&as_key(&program), &target) || builds && may_work_in(&process, &worktree)
     }))
+}
+
+/// `worktree` is its key.
+pub fn may_work_in(process: &Process, worktree: &str) -> bool {
+    match started_with(process.id) {
+        Some((folder, command)) => {
+            is_in(&path_key(&folder), worktree) || as_key(&command).contains(worktree)
+        }
+        // One that does not tell may work here, but for one that has ended: Windows lists it for a
+        // while after its memory is gone, and those of other projects end all the time.
+        None => process.end_time().is_none(),
+    }
 }
 
 /// `true` too when Windows does not tell.

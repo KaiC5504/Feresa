@@ -1673,7 +1673,8 @@ impl Fake {
             let matcher = hook["matcher"].as_str().unwrap_or_default();
             matcher.split('|').any(|tool| tool == "Bash")
         })?;
-        let limit = Duration::from_secs(hook["timeout"].as_u64().unwrap_or(60));
+        // Claude Code waits only that long, but the host may run on a machine busy with other tests.
+        let limit = Duration::from_secs(hook["timeout"].as_u64().unwrap_or(60) * 6);
         let callback_id = hook["hookCallbackIds"][0].clone();
         let request_id = self.id("hook");
         emit(&json!({

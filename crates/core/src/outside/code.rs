@@ -19,6 +19,7 @@ use super::{commits, listed, merged, repo_key, risky};
 use crate::commands::Shell;
 use crate::git::{self, Hooks};
 use crate::guard::{self, By, Code, Named, Runs, Taken, github_repo, repo_at};
+use crate::patience::at_most;
 use crate::store::outside::{self as store, Coming, How, Printed, Pull, Whose};
 use crate::worktrees::{PullHead, path_key};
 use crate::{Core, github};
@@ -58,9 +59,9 @@ const BUILD_ENDINGS: [&str; 12] = [
 const HOOK_FOLDERS: [&str; 4] = [".husky", ".githooks", ".git-hooks", "githooks"];
 
 /// Claude Code waits 30 s for a word on a command, and runs none that got none.
-pub(crate) const LOOK_UP: Duration = Duration::from_secs(14);
+pub(crate) const LOOK_UP: Duration = at_most(14);
 /// The same for who pushed what is in the folder, which is asked after that.
-pub(crate) const LOOK_AROUND: Duration = Duration::from_secs(8);
+pub(crate) const LOOK_AROUND: Duration = at_most(8);
 const MOST_NAMED: usize = 6;
 const LONGEST_NAME: usize = 80;
 /// How much of what a session read one card names.

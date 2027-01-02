@@ -617,27 +617,18 @@ async fn ctrl_c_stops_what_runs_even_when_the_core_ignores_it() {
     client
         .type_line(
             &terminal.id,
-            "1..100000 | ForEach-Object { \"tick $_\"; Start-Sleep -Milliseconds 50 }",
+            "1..100000 | ForEach-Object { $_; Start-Sleep -Milliseconds 50 }",
         )
         .await;
+    // Ctrl+C before the loop has begun is typing to the console, which stops nothing.
     client
         .wait_until("the loop running", |client| {
-            number_after(&client.screen(&terminal.id), "tick ").is_some()
+            numbers(client.raw(&terminal.id)).contains(&2)
         })
         .await;
-    client
-        .call::<TerminalInput>(TerminalInputParams {
-            terminal_id: terminal.id.clone(),
-            data: "".into(),
-        })
-        .await
-        .unwrap();
-    client.drain(Duration::from_millis(1500)).await;
+    interrupt(&mut client, &terminal.id).await;
     client.type_line(&terminal.id, "'after' + '-stop'").await;
-    // A loop that ignored Ctrl+C prints on, and its output keeps the wait from ever timing out.
-    tokio::time::timeout(TIMEOUT, client.wait_for_text(&terminal.id, "after-stop"))
-        .await
-        .expect("the loop stopped and the prompt came back");
+    client.wait_for_text(&terminal.id, "after-stop").await;
     core.stop().await;
 }
 

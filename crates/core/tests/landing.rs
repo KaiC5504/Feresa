@@ -447,6 +447,21 @@ impl Work {
         sessions.find(|it| it.id == self.session.id).unwrap()
     }
 
+    /// Only once the core has heard that the turn ended.
+    async fn until_it_waits_for(&mut self, what: &str) {
+        let started = Instant::now();
+        loop {
+            let session = self.now().await;
+            let waits = session.waiting.and_then(|it| it.what);
+            if waits.as_deref() == Some(what) {
+                return;
+            }
+            let status = session.status;
+            assert!(started.elapsed() < TIMEOUT, "{status:?}, for {waits:?}");
+            feresa_testing::look_again().await;
+        }
+    }
+
     /// GitHub has the work on its main branch, for the next fetch.
     fn is_on_github(&self) {
         let github = self.lab.github();
@@ -805,8 +820,7 @@ async fn a_session_is_safe_to_remove_only_once_the_merge_and_its_command_are_don
     assert!(report.text().starts_with("Not safe to remove yet"));
     work.ends_turn().await;
     assert!(!work.is_safe().await);
-    let waits = work.now().await.waiting.and_then(|it| it.what);
-    assert_eq!(waits.as_deref(), Some("the checks of #12"));
+    work.until_it_waits_for("the checks of #12").await;
 
     work.is_on_github();
     pull_is("OPEN", &work.head, &[PASSED]);

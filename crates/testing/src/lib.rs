@@ -4,6 +4,7 @@
 
 mod folders;
 
+use std::fs::{File, TryLockError};
 use std::time::{Duration, Instant};
 
 pub use folders::{TempDir, delete_at_exit, tempdir};
@@ -55,6 +56,19 @@ pub async fn pause(how_long: Duration, _why: &str) {
 /// [`pause`] for a test without a runtime.
 pub fn pause_blocking(how_long: Duration, _why: &str) {
     std::thread::sleep(how_long);
+}
+
+/// Held by each test that fills the recycle bin: Windows makes a drive's bin on its first use, and
+/// two first uses at once can fail. It counts for every test program on the PC.
+pub async fn recycle_bin() -> File {
+    let bin = File::create(std::env::temp_dir().join("feresa-test-recycle-bin")).unwrap();
+    until("the recycle bin to be free", || match bin.try_lock() {
+        Ok(()) => true,
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(err)) => panic!("{err}"),
+    })
+    .await;
+    bin
 }
 
 #[cfg(test)]

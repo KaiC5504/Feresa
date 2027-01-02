@@ -20,10 +20,10 @@ jobs:
       max-parallel: 8
       matrix:
         # The shards of tools/ci/rust-tests.mjs, which fails when one is missing here.
-        rust-shards: [window, github, chats-1, chats-2, terminals, server, reattach, moves, carry-1, carry-2, carry-3, landing, core, crates]
+        rust-shards: [window, github, chats, terminals-1, terminals-2, server, reattach, moves, carry-1, carry-2, carry-3, landing, core, crates]
         # These build just what another one does, and GitHub drops the oldest caches past 10 GB.
         include:
-          - { rust-shards: chats-2, cache: chats-1 }
+          - { rust-shards: terminals-2, cache: terminals-1 }
           - { rust-shards: carry-2, cache: carry-1 }
           - { rust-shards: carry-3, cache: carry-1 }
     steps:

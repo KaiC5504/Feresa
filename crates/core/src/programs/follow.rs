@@ -1032,7 +1032,7 @@ mod tests {
     use super::*;
     use crate::load::open_process;
     use crate::load::tree::tests::{Agent, in_time, wait_until};
-    use crate::programs::behind::tests::only_one_asking;
+    use crate::programs::behind::tests::{nobody_on_screen, only_one_asking};
 
     const NESTED: &str = "ping -n 600 127.0.0.1";
 
@@ -1263,6 +1263,7 @@ mod tests {
                 command.is_some()
             });
             let command = Process::open(command.unwrap().pid.unwrap()).unwrap();
+            let _screen = heard_late.then(nobody_on_screen);
             // Windows' word on an end waits for this.
             let state = heard_late.then(|| follower.state());
             agent.step();
@@ -1427,6 +1428,7 @@ mod tests {
 
     #[test]
     fn a_program_that_ended_before_it_was_looked_at_may_have_asked_windows() {
+        let _screen = nobody_on_screen();
         let _asking = only_one_asking();
         let (mut agent, follower) = followed(&format!("cmd /d /c exit & cmd /d /c {NESTED}"));
         let (mut other, others) = followed(NESTED);

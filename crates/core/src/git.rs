@@ -11,11 +11,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 
 use crate::meanwhile::{Moment, reached};
+use crate::patience::at_most;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// A busy machine takes longer than that over a test.
-pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 10 });
+pub(crate) const GIT_TIMEOUT: Duration = at_most(10);
 
 pub(crate) fn is_repo(folder: &Path) -> bool {
     folder.join(".git").exists()

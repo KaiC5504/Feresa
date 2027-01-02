@@ -10,7 +10,7 @@ use feresa_agents::{AgentProcess, Install, Output, Spawn, find_claude};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = crate::patience::at_most(20);
 
 pub trait ClaudeHome: Send + Sync {
     fn status(&self) -> BoxFuture<'static, anyhow::Result<HomeStatus>>;

@@ -11,10 +11,11 @@ use tokio::process::Command;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::made::holds;
+use crate::patience::at_most;
 use crate::worktrees::path_key;
 use crate::{Core, git};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = at_most(30);
 
 /// `None` when Git is there without it.
 pub(crate) async fn find() -> anyhow::Result<Option<PathBuf>> {

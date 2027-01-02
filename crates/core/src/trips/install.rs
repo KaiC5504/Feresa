@@ -12,10 +12,12 @@ use feresa_protocol::TripKind;
 use futures_util::future::{BoxFuture, join_all};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+use crate::patience::at_most;
+
 /// An installer still at work after this goes on by itself.
 const INSTALL_MAX: Duration = Duration::from_secs(10 * 60);
 /// How long a look at what is on the device may keep the list waiting.
-pub(super) const LOOK_MAX: Duration = Duration::from_secs(10);
+pub(super) const LOOK_MAX: Duration = at_most(10);
 const FIND_LIBRARIES: &str = "import importlib.util, sys
 for name in sys.argv[1:]:
     if importlib.util.find_spec(name): print(name)";

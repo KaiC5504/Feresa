@@ -277,9 +277,15 @@ fn tap(window: HWND) {
     }
 }
 
+/// Waits until no test needs the screen, and keeps it so. Also for a test that holds a chat's state:
+/// the guard asks every chat, and sees no window while it waits for one. Before `only_one_asking`.
+pub(in crate::programs) fn nobody_on_screen() -> MutexGuard<'static, ()> {
+    static SCREEN: Mutex<()> = Mutex::new(());
+    SCREEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The screen, for one test at a time; `None` when the test must not run here.
 fn screen(test: &str) -> Option<MutexGuard<'static, ()>> {
-    static SCREEN: Mutex<()> = Mutex::new(());
     if std::env::var_os(MAY_SHOW).is_none() {
         assert!(std::env::var_os("CI").is_none(), "CI has to set {MAY_SHOW}");
         // Past the capture, which hides the words of a test that passes.
@@ -287,7 +293,7 @@ fn screen(test: &str) -> Option<MutexGuard<'static, ()>> {
         writeln!(io::stderr(), "{said}").unwrap();
         return None;
     }
-    Some(SCREEN.lock().unwrap_or_else(PoisonError::into_inner))
+    Some(nobody_on_screen())
 }
 
 #[test]
@@ -462,7 +468,8 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
             Duration::from_millis(500),
             "without the guard the windows stay up, however long it takes",
         );
-        assert!(is_front(owners_window));
+        // Terminal can bring one up again just now.
+        until_blocking("the owner's window in front", || is_front(owners_window));
         end(chat.family());
         owners.take_front();
     }
@@ -814,30 +821,40 @@ fn terminal_shows_the_tab_again_that_was_shown_before() {
         return;
     };
     let before = all_shown();
+    let named = clock();
     let open_tab = || {
         let mut shell = Shell::start();
-        // One that a run before left open is not this one.
-        let name = format!("feresa-test-{}", std::process::id());
+        // One that a run before left open is not this one, and Windows gives its process id out again.
+        let name = format!("feresa-test-{named}");
         shell.run(&format!("wt -w {name} new-tab cmd /d /k rem"));
         shell
     };
     let _first = open_tab();
     let tabs = Tabs::new().unwrap();
     let mut window = ptr::null_mut();
-    until_blocking("a tab of Terminal's", || {
+    until_blocking("the window of Terminal's", || {
         let mut new = all_shown().into_iter().filter(|it| !before.contains(it));
         window = new.find(|it| class_of(*it) == TERMINAL).unwrap_or(window);
-        !window.is_null() && tabs.shown_in(window).is_ok()
+        !window.is_null()
     });
-    let first = tabs.shown_in(window).unwrap();
+    // A busy Terminal does not always answer in time, and shows no tab while it goes to another.
+    let tab_shown = || {
+        let mut tab = None;
+        until_blocking("a tab of Terminal's", || {
+            tab = tabs.shown_in(window).ok();
+            tab.is_some()
+        });
+        tab.unwrap()
+    };
+    let first = tab_shown();
     let _second = open_tab();
     until_blocking("the second tab instead", || {
         first.is_shown().is_ok_and(|it| !it)
     });
-    let second = tabs.shown_in(window).unwrap();
-    first.show().unwrap();
+    let second = tab_shown();
+    until_blocking("the first tab to be asked for", || first.show().is_ok());
     until_blocking("the first tab again", || {
-        first.is_shown().unwrap() && !second.is_shown().unwrap()
+        first.is_shown().is_ok_and(|it| it) && second.is_shown().is_ok_and(|it| !it)
     });
 }
 

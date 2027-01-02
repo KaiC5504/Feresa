@@ -5,6 +5,7 @@ use feresa_protocol::SessionPlace;
 use feresa_testing::until_blocking;
 
 use super::*;
+use crate::load::Process;
 use crate::store::projects::NewProject;
 use crate::store::sessions::Place;
 use crate::{CoreConfig, Stop, base_router};
@@ -241,6 +242,16 @@ fn a_program_or_a_test_run_of_the_worktree_counts_as_busy() {
     assert!(!busy(builder, outside, "x"));
     assert!(!busy(outside.join("other.exe"), &app, "x"));
     assert!(!programs::any_of(&app, &target).unwrap());
+
+    let mut build = Command::new(outside.join("cargo.exe"));
+    build.arg("x").current_dir(&app).stdin(Stdio::piped());
+    let mut build = start(&mut build);
+    let process = Process::open(build.id()).unwrap();
+    assert!(programs::may_work_in(&process, &path_key(&app)));
+    drop(build.stdin.take());
+    build.wait().unwrap();
+    // It no longer tells where it worked.
+    assert!(!programs::may_work_in(&process, &path_key(&app)));
 }
 
 #[tokio::test]

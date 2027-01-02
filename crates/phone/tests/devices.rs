@@ -511,7 +511,11 @@ async fn goes_on(chat: &str) {
         removed: Vec::new(),
     });
     let laptop_id = laptop.endpoint.id().to_string();
-    until("Home says so", || phone.home().on["one"] == laptop_id).await;
+    // It is on neither once the PC has told and the laptop has not.
+    until("Home says so", || {
+        phone.home().on.get("one") == Some(&laptop_id)
+    })
+    .await;
     soon(phone.open_chat(chat.into())).await.unwrap();
     assert_eq!(phone.device_of(chat.into()).unwrap().name, "Laptop");
     assert_eq!(phone.row_texts(chat), ["one", "on the laptop"]);

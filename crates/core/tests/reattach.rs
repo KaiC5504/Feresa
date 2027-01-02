@@ -869,8 +869,7 @@ async fn a_command_that_keeps_a_port_open_is_a_server_also_after_an_update() {
     let (lab, first, mut a) = Lab::with(policy).await;
     let open = lab.folders.path().join("open");
     let script = lab.folders.path().join("app.ps1");
-    // Without a cmdlet, whose module takes PowerShell long to load. Feresa puts the command below
-    // normal, so beside the other tests it gets hardly any CPU.
+    // Without a cmdlet, whose module takes PowerShell long to load.
     let lines = "param($open)
         while (-not [IO.File]::Exists($open)) { [Threading.Thread]::Sleep(50) }
         $it = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)

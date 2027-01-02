@@ -16,10 +16,11 @@ use crate::copied;
 use crate::git::{self, Hooks};
 use crate::meanwhile::{Moment, reached};
 use crate::moves::exchange::gone;
+use crate::patience::at_most;
 use crate::router::{conflict, unavailable};
 use crate::starts::Start;
 
-const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+const FETCH_TIMEOUT: Duration = at_most(20);
 /// A pull request's head can be far from anything fetched before.
 const PULL_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Checking out a big repository takes long while files are copied for another session.
@@ -32,7 +33,7 @@ const RETRY_PAUSE: Duration = Duration::from_millis(200);
 /// How long to wait before each new try at what git could not read.
 const LOOK_AGAIN: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(1)];
 /// A look that failed by running into its time limits is not worth several more as long.
-const LOOK_AGAIN_WITHIN: Duration = Duration::from_secs(15);
+const LOOK_AGAIN_WITHIN: Duration = at_most(15);
 const WORKTREES: &str = ".feresa-worktrees";
 /// Starts the name of a deleted session's folder until its files are gone. No branch can start
 /// with a dot, so no worktree has such a name.

@@ -40,6 +40,7 @@ pub mod next;
 mod once;
 pub mod outside;
 pub mod paths;
+mod patience;
 mod phone;
 mod prefs;
 mod programs;
