@@ -924,6 +924,28 @@ impl Mapper {
         }
     }
 
+    /// The turn's end lists them all, but a turn that is stopped has no such end.
+    fn wake_ups_changed(&mut self, tool_use_id: &str, tool: &ToolUse, made: &Value) {
+        let wake_ups = &mut self.meta.wake_ups;
+        let (id, at, repeats) = match tool.name.as_str() {
+            "CronDelete" => return wake_ups.retain(|it| tool.input["id"] != it.id.as_str()),
+            "ScheduleWakeup" if tool.input["stop"] == true => {
+                return wake_ups.retain(|it| it.repeats);
+            }
+            "ScheduleWakeup" => (Some(tool_use_id), &made["scheduledFor"], false),
+            "CronCreate" if made["durable"] != true => {
+                let repeats = made["recurring"] == true;
+                (made["id"].as_str(), &made["nextFireAt"], repeats)
+            }
+            _ => return,
+        };
+        let (Some(id), Some(at)) = (id, at.as_f64()) else {
+            return;
+        };
+        wake_ups.push(wake_up(id, &tool.input, at, repeats));
+        wake_ups.sort_by_key(|it| it.at_ms);
+    }
+
     fn tool_result(
         &mut self,
         tool_use_id: &str,
@@ -941,14 +963,7 @@ impl Mapper {
             return;
         }
         if !is_error {
-            let wake_ups = &mut self.meta.wake_ups;
-            match tool.name.as_str() {
-                "CronDelete" => wake_ups.retain(|it| tool.input["id"] != it.id.as_str()),
-                "ScheduleWakeup" if tool.input["stop"] == true => {
-                    wake_ups.retain(|it| it.repeats);
-                }
-                _ => {}
-            }
+            self.wake_ups_changed(tool_use_id, &tool, structured);
         }
         let done = |ok: bool| {
             if ok {
@@ -1940,19 +1955,24 @@ fn wake_ups(input: &Value) -> Option<Vec<WakeUp>> {
     let listed = input["session_crons"].as_array()?.iter();
     let mut wake_ups: Vec<WakeUp> = listed
         .filter_map(|it| {
-            let prompt = it["prompt"].as_str().unwrap_or_default();
-            let prompt = prompt.lines().find(|line| !line.trim().is_empty());
-            Some(WakeUp {
-                id: it["id"].as_str()?.to_owned(),
-                prompt: shortened(prompt.unwrap_or_default().trim(), WAKE_UP_PROMPT),
-                // It can have a fraction.
-                at_ms: it["next_fire_at"].as_f64()? as i64,
-                repeats: it["recurring"] == true,
-            })
+            let (id, at) = (it["id"].as_str()?, it["next_fire_at"].as_f64()?);
+            Some(wake_up(id, it, at, it["recurring"] == true))
         })
         .collect();
     wake_ups.sort_by_key(|it| it.at_ms);
     Some(wake_ups)
+}
+
+/// `of` has its `prompt`; the time `at` can have a fraction.
+fn wake_up(id: &str, of: &Value, at: f64, repeats: bool) -> WakeUp {
+    let prompt = of["prompt"].as_str().unwrap_or_default();
+    let prompt = prompt.lines().find(|line| !line.trim().is_empty());
+    WakeUp {
+        id: id.to_owned(),
+        prompt: shortened(prompt.unwrap_or_default().trim(), WAKE_UP_PROMPT),
+        at_ms: at as i64,
+        repeats,
+    }
 }
 
 fn works_in_background(item: &Item) -> bool {

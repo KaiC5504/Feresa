@@ -389,15 +389,17 @@ fn is_server(name: &str, rest: &[&str]) -> bool {
         }
         _ => (name, false),
     };
-    let given = rest.iter().filter(|it| !it.starts_with('-')).count();
+    // A watcher is given folders, a wait the number or the id of a thing.
+    let names_one = rest.iter().any(|it| {
+        it.contains(|c: char| c.is_ascii_digit()) && !it.contains(['/', '\\', '*', '.', '='])
+    });
     let mut plain = rest.iter().copied().filter(|it| !it.starts_with('-'));
     let verb = plain.next().unwrap_or_default();
     let has = |option: &str| rest.contains(&option);
     // `testflight.py watch 123` waits for that one, and `run-tests.mjs server` tests the server.
     let ends = is_script
         && match (name, verb) {
-            ("watch", _) => given > 0,
-            (_, "watch") => given > 1,
+            ("watch", _) | (_, "watch") => names_one,
             (_, "server") => is_finish(name),
             _ => false,
         };
@@ -528,6 +530,9 @@ mod tests {
             "node build.mjs watch",
             "node app.js server",
             "python watch.py",
+            "python watch.py ./src",
+            "node build.mjs watch src",
+            "node build.mjs watch --port=3000",
         ];
         let missed = lines.iter().filter(|it| !runs_for_good(it));
         assert_eq!(missed.collect::<Vec<_>>(), Vec::<&&str>::new());

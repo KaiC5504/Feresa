@@ -447,7 +447,9 @@ impl Model {
                     };
                     (status, thread.background_agents)
                 }));
-                (status, newest(&is_at_work).or_else(|| newest(&|_| true))?)
+                let in_a_turn = |thread: &Thread| UNDER_WAY.contains(&thread.status);
+                let at_work = newest(&in_a_turn).or_else(|| newest(&is_at_work));
+                (status, at_work.or_else(|| newest(&|_| true))?)
             }
         };
         let unread = threads.iter().any(|thread| thread.unread);
@@ -457,7 +459,9 @@ impl Model {
             SessionStatus::Failed if unread => (Group::Unread, Mark::Failed),
             SessionStatus::Failed => (Group::Quiet, Mark::Failed),
             // Its merge is still to come.
-            SessionStatus::Idle if session.waiting.is_some() => (Group::Working, Mark::Running),
+            SessionStatus::Idle if session.waiting.is_some() && !session.archived => {
+                (Group::Working, Mark::Running)
+            }
             SessionStatus::Idle if unread => (Group::Unread, Mark::Finished),
             SessionStatus::Idle => (Group::Quiet, Mark::Idle),
         };
@@ -468,11 +472,7 @@ impl Model {
             let ending = self.endings.get(&thread.id).cloned();
             Some(ending.unwrap_or_else(|| otherwise.to_owned()))
         };
-        let waits = match status {
-            SessionStatus::Running => thread.waiting.as_ref(),
-            SessionStatus::Idle => session.waiting.as_ref(),
-            _ => None,
-        };
+        let waits = session.waiting.as_ref().filter(|_| mark == Mark::Running);
         let line = match mark {
             Mark::Running if status == SessionStatus::Idle => {
                 let what = waits.and_then(|waits| waits.what.as_ref());

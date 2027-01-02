@@ -22,8 +22,7 @@
 //! previews in the first and several answers allowed in the second. `say` and a text is answered with that text.
 //! `start <command>` really runs the command in `cmd`, in the background, and leaves it to end by itself; its task ends
 //! with it, but not before `FAKE_CLAUDE_TASK_MS`, and a command the host holds asks for permission first.
-//! `wake in N` sets a wake-up that starts a turn by itself N seconds later; the one of `forget to wake in N`
-//! is listed the same but never comes.
+//! `wake in N` sets a wake-up that starts a turn by itself N seconds later.
 //! `let an agent run <command>` starts a background agent that asks to run it, is cut off by a message
 //! meanwhile and asks again. The turn ends with that asked, and the agent with the answer; the command never runs. Any other message is answered
 //! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
@@ -76,7 +75,6 @@ const START_PROMPT: &str = "start ";
 const STARTED: &str = "Start it";
 const AGENT_PROMPT: &str = "let an agent run ";
 const WAKE_PROMPT: &str = "wake in ";
-const FORGET_PROMPT: &str = "forget to wake in ";
 const WOKEN: &str = "Look again";
 const CUT_OFF: &str = "This call has not run, because a message for you came first.";
 /// How soon a command that still runs is looked at again.
@@ -544,13 +542,9 @@ fn count_to(text: &str) -> Option<(u64, Option<PathBuf>)> {
     Some((n, until))
 }
 
-/// The seconds of `wake in 5`, and whether it is one that never comes.
-fn wake_in(text: &str) -> Option<(u64, bool)> {
-    let (seconds, forgotten) = match text.trim().strip_prefix(FORGET_PROMPT) {
-        Some(seconds) => (seconds, true),
-        None => (text.trim().strip_prefix(WAKE_PROMPT)?, false),
-    };
-    Some((seconds.parse().ok()?, forgotten))
+/// The seconds of `wake in 5`.
+fn wake_in(text: &str) -> Option<u64> {
+    text.trim().strip_prefix(WAKE_PROMPT)?.parse().ok()
 }
 
 fn now_ms() -> i64 {
@@ -678,8 +672,6 @@ struct WakeUp {
     id: String,
     at: Instant,
     at_ms: i64,
-    /// It never comes.
-    forgotten: bool,
 }
 
 /// A compaction under way. Past `ends` it still waits for the file `until`.
@@ -836,8 +828,8 @@ impl Fake {
         let compact = self.compact.as_ref().map(|compact| compact.ends);
         let hook = self.count.as_ref().and_then(|c| c.ask.until());
         let long = self.long.as_ref().map(|long| long.ends);
-        let wakes = self.wake_ups.iter().filter(|it| !it.forgotten);
-        let wakes = wakes.filter(|_| !self.in_a_turn()).map(|it| it.at);
+        let wakes = self.wake_ups.iter().map(|it| it.at);
+        let wakes = wakes.filter(|_| !self.in_a_turn());
         let times = tick
             .into_iter()
             .chain(task)
@@ -1142,14 +1134,13 @@ impl Fake {
                     None => self.start(&turn, tool_use_id, &command),
                 }
             }
-            None if let Some((seconds, forgotten)) = wake_in(&message.text) => {
+            None if let Some(seconds) = wake_in(&message.text) => {
                 let wait = Duration::from_secs(seconds);
                 let id = self.id("cron");
                 self.wake_ups.push(WakeUp {
                     id,
                     at: Instant::now() + wait,
                     at_ms: now_ms() + wait.as_millis() as i64,
-                    forgotten,
                 });
                 self.delta("Set.");
                 self.end_turn(&turn, "Set.", false);
@@ -1359,7 +1350,7 @@ impl Fake {
             }));
             self.tasks_changed();
         }
-        let is_due = |it: &WakeUp| it.at <= now && !it.forgotten;
+        let is_due = |it: &WakeUp| it.at <= now;
         if !self.in_a_turn()
             && let Some(at) = self.wake_ups.iter().position(is_due)
         {

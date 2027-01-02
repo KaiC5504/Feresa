@@ -23,9 +23,9 @@ use feresa_protocol::{
     AgentKind, AlertKind, BackgroundTask, Compacted, ContextReport, Decision, Empty,
     FileAttachment, ImageInput, Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged,
     OnThreadAlert, OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId,
-    SlashCommand, StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta,
-    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolResult, ToolStep,
-    TurnId, TurnOutcome, UPDATING, WakeUp,
+    SlashCommand, StepStatus, TaskKind, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId,
+    ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolResult,
+    ToolStep, TurnId, TurnOutcome, UPDATING, WakeUp,
 };
 use rusqlite::Connection;
 use tokio::runtime::Handle;
@@ -65,6 +65,8 @@ use crate::{Core, areas, guard, made, moves, outside, runs, trips};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
+/// Claude Code drops a repeating wake-up by itself after as long.
+const REPEATS_FOR: Duration = Duration::from_hours(30 * 24);
 /// How long a killed agent gets to report its exit; the driver waits for its whole tree first.
 const KILL_WAIT: Duration = Duration::from_secs(5);
 /// How long after background work has ended the agent may still start the turn that reports it.
@@ -2435,7 +2437,7 @@ impl ThreadTask {
         if self.waits() != waits_before {
             self.waits_changed().await;
             // What no longer waits is idle only from now on.
-            self.set_idle(self.state.meta.waits_for() == 0);
+            self.set_idle(!self.is_held());
         }
         let running = self.tasks_running().count();
         if running < running_before && self.agent.is_some() {
@@ -2537,6 +2539,16 @@ impl ThreadTask {
         }
     }
 
+    /// It waits for something that is known to end or to come. Of a task of a kind Feresa does not
+    /// know nobody can tell, so that one has the limit of a server.
+    fn is_held(&self) -> bool {
+        let meta = &self.state.meta;
+        let mut known = meta.commands_waited_for();
+        meta.background_agents > 0
+            || !meta.wake_ups.is_empty()
+            || known.any(|task| task.kind != TaskKind::Other)
+    }
+
     fn waits(&self) -> Waits {
         let meta = &self.state.meta;
         let all = meta.waits_for();
@@ -2548,10 +2560,12 @@ impl ThreadTask {
     }
 
     /// Claude Code says nothing of a wake-up that did not come, so one is only waited for until
-    /// `wake_up_grace` after its time.
+    /// `wake_up_grace` after its time. One that repeats is kept: its time is an old one after a turn
+    /// that was stopped, and the next turn to end brings the new one.
     fn drop_missed(&mut self, meta: &mut ThreadMeta) {
-        let grace = self.core.config.policy.wake_up_grace;
+        let once = self.core.config.policy.wake_up_grace;
         let left = |it: &WakeUp| {
+            let grace = if it.repeats { REPEATS_FOR } else { once };
             let left = u64::try_from(it.at_ms - now_ms()).unwrap_or_default();
             let late = u64::try_from(now_ms() - it.at_ms).unwrap_or_default();
             (grace + Duration::from_millis(left)).saturating_sub(Duration::from_millis(late))
@@ -2871,7 +2885,7 @@ impl ThreadTask {
             && self.agent.is_some()
             && !self.busy()
             && !self.holds_messages()
-            && self.state.meta.waits_for() == 0;
+            && !self.is_held();
         let since = idle.then(Instant::now);
         if since.is_none() && self.idle_since.is_none() {
             return;

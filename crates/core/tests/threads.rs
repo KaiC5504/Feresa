@@ -2034,10 +2034,10 @@ async fn a_chat_that_waits_is_closed_by_no_limit() {
 
 #[tokio::test]
 async fn a_wake_up_that_does_not_come_is_given_up() {
-    let mut h =
-        Harness::with(|config| config.policy.wake_up_grace = Duration::from_millis(300)).await;
+    let mut h = Harness::with(|config| config.policy.wake_up_grace = Duration::from_secs(5)).await;
     let mut a = h.client().await;
-    let _agent = rests_with(&mut h, &mut a, wakes_in(1_000)).await;
+    let agent = rests_with(&mut h, &mut a, background(0)).await;
+    agent.emit(wakes_in(0)).await;
     let given_up = |session: &Session| session.status == SessionStatus::Idle;
     a.event_where::<OnSessionChanged>(|it| {
         it.status == SessionStatus::Running

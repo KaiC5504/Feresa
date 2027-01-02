@@ -1141,7 +1141,20 @@ fn a_turns_end_tells_which_wake_ups_are_set() {
     let left: Vec<_> = replay.state.meta.wake_ups.iter().map(|it| &it.id).collect();
     assert_eq!(left, ["a3"]);
 
-    feed(&mut mapper, &mut replay, stop(json!([])), 4);
+    let sets = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m2",
+        "role": "assistant", "content": [{"type": "tool_use", "id": "d2", "name": "CronCreate",
+            "input": {"cron": "7 * * * *", "prompt": "say two", "recurring": true}}]}});
+    let set = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "d2", "content": "Scheduled"}]},
+        "tool_use_result": {"id": "b2", "recurring": true, "durable": false,
+            "nextFireAt": 1_798_885_818_776.383_3}});
+    feed(&mut mapper, &mut replay, sets, 4);
+    feed(&mut mapper, &mut replay, set, 5);
+    let left = &replay.state.meta.wake_ups;
+    let left: Vec<_> = left.iter().map(|it| (it.id.as_str(), it.repeats)).collect();
+    assert_eq!(left, [("a3", false), ("b2", true)]);
+
+    feed(&mut mapper, &mut replay, stop(json!([])), 6);
     assert!(replay.state.meta.wake_ups.is_empty());
 }
 
