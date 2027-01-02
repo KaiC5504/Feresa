@@ -22,6 +22,8 @@
 //! previews in the first and several answers allowed in the second. `say` and a text is answered with that text.
 //! `start <command>` really runs the command in `cmd`, in the background, and leaves it to end by itself; its task ends
 //! with it, but not before `FAKE_CLAUDE_TASK_MS`, and a command the host holds asks for permission first.
+//! `wake in N` sets a wake-up that starts a turn by itself N seconds later; the one of `forget to wake in N`
+//! is listed the same but never comes.
 //! `let an agent run <command>` starts a background agent that asks to run it, is cut off by a message
 //! meanwhile and asks again. The turn ends with that asked, and the agent with the answer; the command never runs. Any other message is answered
 //! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
@@ -56,7 +58,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use feresa_agents::claude::folder_name;
 use feresa_protocol::{
@@ -73,6 +75,9 @@ const LONG_COMMAND: &str = "Build everything";
 const START_PROMPT: &str = "start ";
 const STARTED: &str = "Start it";
 const AGENT_PROMPT: &str = "let an agent run ";
+const WAKE_PROMPT: &str = "wake in ";
+const FORGET_PROMPT: &str = "forget to wake in ";
+const WOKEN: &str = "Look again";
 const CUT_OFF: &str = "This call has not run, because a message for you came first.";
 /// How soon a command that still runs is looked at again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
@@ -539,6 +544,20 @@ fn count_to(text: &str) -> Option<(u64, Option<PathBuf>)> {
     Some((n, until))
 }
 
+/// The seconds of `wake in 5`, and whether it is one that never comes.
+fn wake_in(text: &str) -> Option<(u64, bool)> {
+    let (seconds, forgotten) = match text.trim().strip_prefix(FORGET_PROMPT) {
+        Some(seconds) => (seconds, true),
+        None => (text.trim().strip_prefix(WAKE_PROMPT)?, false),
+    };
+    Some((seconds.parse().ok()?, forgotten))
+}
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as i64)
+}
+
 /// What `move to Mac mini stop` calls `move_session` with.
 fn move_to(text: &str) -> Option<Value> {
     let (asked, rest) = text.trim().split_at_checked("move to ".len())?;
@@ -628,6 +647,7 @@ struct Fake {
     queued: VecDeque<Message>,
     /// Background tasks still running, with when each ends.
     tasks: Vec<Task>,
+    wake_ups: Vec<WakeUp>,
     mcp: Option<(String, Vec<String>)>,
     /// The hooks registered in `initialize`.
     hooks: Value,
@@ -652,6 +672,14 @@ struct Task {
     /// Otherwise a command.
     agent: bool,
     description: &'static str,
+}
+
+struct WakeUp {
+    id: String,
+    at: Instant,
+    at_ms: i64,
+    /// It never comes.
+    forgotten: bool,
 }
 
 /// A compaction under way. Past `ends` it still waits for the file `until`.
@@ -769,6 +797,7 @@ impl Fake {
             agent_asks: None,
             queued: VecDeque::new(),
             tasks: Vec::new(),
+            wake_ups: Vec::new(),
             mcp: feresa_server(args),
             hooks: Value::Null,
         }
@@ -807,12 +836,15 @@ impl Fake {
         let compact = self.compact.as_ref().map(|compact| compact.ends);
         let hook = self.count.as_ref().and_then(|c| c.ask.until());
         let long = self.long.as_ref().map(|long| long.ends);
+        let wakes = self.wake_ups.iter().filter(|it| !it.forgotten);
+        let wakes = wakes.filter(|_| !self.in_a_turn()).map(|it| it.at);
         let times = tick
             .into_iter()
             .chain(task)
             .chain(compact)
             .chain(hook)
-            .chain(long);
+            .chain(long)
+            .chain(wakes);
         times.min()
     }
 
@@ -1110,6 +1142,18 @@ impl Fake {
                     None => self.start(&turn, tool_use_id, &command),
                 }
             }
+            None if let Some((seconds, forgotten)) = wake_in(&message.text) => {
+                let wait = Duration::from_secs(seconds);
+                let id = self.id("cron");
+                self.wake_ups.push(WakeUp {
+                    id,
+                    at: Instant::now() + wait,
+                    at_ms: now_ms() + wait.as_millis() as i64,
+                    forgotten,
+                });
+                self.delta("Set.");
+                self.end_turn(&turn, "Set.", false);
+            }
             None if message.text.starts_with(AGENT_PROMPT) => {
                 let command = message.text[AGENT_PROMPT.len()..].trim().to_string();
                 self.start_agent(turn, command);
@@ -1314,6 +1358,16 @@ impl Fake {
                 "session_id": self.session,
             }));
             self.tasks_changed();
+        }
+        let is_due = |it: &WakeUp| it.at <= now && !it.forgotten;
+        if !self.in_a_turn()
+            && let Some(at) = self.wake_ups.iter().position(is_due)
+        {
+            self.wake_ups.remove(at);
+            self.begin(Message {
+                uuid: uuid::Uuid::now_v7().to_string(),
+                text: format!("say {WOKEN}"),
+            });
         }
         let waited = self.count.as_ref().and_then(|c| c.ask.until());
         if waited.is_some_and(|until| until <= now) {
@@ -1809,6 +1863,44 @@ impl Fake {
         self.end_turn(&count.turn, &count.text, true);
     }
 
+    /// It lists the wake-ups still to come. Nothing waits for its answer.
+    fn stop_hook(&mut self) {
+        let callback_id = self.hooks["Stop"][0]["hookCallbackIds"][0].clone();
+        if callback_id.is_null() {
+            return;
+        }
+        let wake_ups: Vec<Value> = self
+            .wake_ups
+            .iter()
+            .map(|it| {
+                json!({
+                    "id": it.id,
+                    "schedule": "* * * * *",
+                    "recurring": false,
+                    "prompt": WOKEN,
+                    "next_fire_at": it.at_ms,
+                })
+            })
+            .collect();
+        let request_id = self.id("hook");
+        emit(&json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {
+                "subtype": "hook_callback",
+                "callback_id": callback_id,
+                "input": {
+                    "hook_event_name": "Stop",
+                    "session_id": self.session,
+                    "cwd": std::env::current_dir().unwrap_or_default(),
+                    "stop_hook_active": false,
+                    "background_tasks": [],
+                    "session_crons": wake_ups,
+                },
+            },
+        }));
+    }
+
     fn end_turn(&mut self, turn: &Turn, text: &str, stopped: bool) {
         let output_tokens = text.lines().count() as u64 + 1;
         if !text.is_empty() {
@@ -1834,6 +1926,10 @@ impl Fake {
             "usage": usage(output_tokens),
         })));
         emit(&self.stream(json!({"type": "message_stop"})));
+        // Claude Code runs none for a turn that was stopped.
+        if !stopped {
+            self.stop_hook();
+        }
         let ms = turn.started.elapsed().as_millis() as u64;
         let (subtype, terminal_reason) = if stopped {
             ("error_during_execution", "aborted_streaming")

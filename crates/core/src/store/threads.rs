@@ -1,7 +1,7 @@
 use anyhow::Context;
 use feresa_protocol::{
     AgentKind, Item, ItemBody, OnSessionChanged, OnThreadChanged, ProjectId, ReadMark, Session,
-    SessionId, Thread, ThreadId, ThreadStatus,
+    SessionId, Thread, ThreadId, ThreadStatus, Waiting,
 };
 use rusqlite::{Connection, Row, Transaction, params};
 
@@ -14,14 +14,23 @@ const SELECT: &str =
     "SELECT id, session_id, agent, title, status, unread, agent_session_id, created_ms, updated_ms,
     coalesce((SELECT waits FROM temp.thread_background b WHERE b.thread_id = threads.id), 0),
     read_ms, read_after,
-    coalesce((SELECT commands FROM temp.thread_background b WHERE b.thread_id = threads.id), 0)
+    coalesce((SELECT commands FROM temp.thread_background b WHERE b.thread_id = threads.id), 0),
+    (SELECT shown FROM temp.thread_background b WHERE b.thread_id = threads.id)
     FROM threads";
 
 /// What runs in the background lives in the agent's process, which never outlives the core, so
 /// how much a thread waits for lives only as long as the connection.
 pub(super) const OWN_TABLE: &str =
     "CREATE TEMP TABLE thread_background (thread_id TEXT PRIMARY KEY, waits INTEGER NOT NULL,
-        commands INTEGER NOT NULL)";
+        commands INTEGER NOT NULL, shown TEXT)";
+
+/// What a chat waits for in the background: how much, how much of it is no agent, and in words.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Waits {
+    pub all: u32,
+    pub commands: u32,
+    pub shown: Option<Waiting>,
+}
 
 /// The statuses of a thread whose turn is under way. No agent outlives the core, so a thread
 /// stored with one of them when the core starts was cut off by the last stop.
@@ -279,18 +288,15 @@ pub fn set_status(
     )
 }
 
-/// `None` when the thread already had that many, or there is no such thread.
+/// `None` when there is no such thread.
 pub fn set_background(
     db: &mut Connection,
     id: &ThreadId,
-    waits: u32,
-    commands: u32,
+    waits: &Waits,
 ) -> anyhow::Result<Option<ThreadChange>> {
-    let differs = |thread: &Thread| {
-        (thread.background_agents, thread.background_commands) != (waits, commands)
-    };
-    change(db, id, differs, |tx, _| {
-        write_background(tx, id, waits, commands)?;
+    let any = |_: &Thread| true;
+    change(db, id, any, |tx, _| {
+        write_background(tx, id, waits)?;
         Ok(false)
     })
 }
@@ -300,11 +306,10 @@ pub fn set_background(
 pub fn restore_background(
     db: &mut Connection,
     id: &ThreadId,
-    waits: u32,
-    commands: u32,
+    waits: &Waits,
 ) -> anyhow::Result<Option<ThreadChange>> {
     let tx = db.transaction()?;
-    write_background(&tx, id, waits, commands)?;
+    write_background(&tx, id, waits)?;
     let Some(thread) = get(&tx, id)? else {
         return Ok(None);
     };
@@ -313,19 +318,19 @@ pub fn restore_background(
     Ok(Some(ThreadChange { thread, session }))
 }
 
-fn write_background(
-    db: &Connection,
-    id: &ThreadId,
-    waits: u32,
-    commands: u32,
-) -> anyhow::Result<()> {
-    if waits == 0 {
+fn write_background(db: &Connection, id: &ThreadId, waits: &Waits) -> anyhow::Result<()> {
+    if waits.all == 0 {
         let sql = "DELETE FROM temp.thread_background WHERE thread_id = ?1";
         return exec(db, sql, [&id.0]);
     }
-    let sql = "INSERT INTO temp.thread_background (thread_id, waits, commands) VALUES (?1, ?2, ?3)
-             ON CONFLICT (thread_id) DO UPDATE SET waits = ?2, commands = ?3";
-    exec(db, sql, params![id.0, waits, commands])
+    let shown = waits
+        .shown
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let sql = "INSERT OR REPLACE INTO temp.thread_background (thread_id, waits, commands, shown)
+             VALUES (?1, ?2, ?3, ?4)";
+    exec(db, sql, params![id.0, waits.all, waits.commands, shown])
 }
 
 /// `None` when the thread already was so, or there is no such thread.
@@ -445,8 +450,9 @@ impl ThreadChange {
     }
 }
 
-/// Commits, reporting the session too when it was `touched` or its derived status or unread
-/// mark is not what it was in `before`; when those put it in another group, it goes first there.
+/// Commits, reporting the session too when it was `touched` or its derived status, its unread
+/// mark or what it waits for is not what it was in `before`; when those put it in another group,
+/// it goes first there.
 fn finish(
     tx: Transaction,
     thread: Thread,
@@ -456,7 +462,8 @@ fn finish(
     let mut after = sessions::get(&tx, &before.id)?.context("a thread's session vanished")?;
     sessions::lift_if_regrouped(&tx, before, &mut after, now_ms())?;
     tx.commit()?;
-    let moved = after.status != before.status || after.unread != before.unread;
+    let moved = (after.status, after.unread, &after.waiting)
+        != (before.status, before.unread, &before.waiting);
     let session = (touched || moved).then_some(after);
     Ok(ThreadChange { thread, session })
 }
@@ -469,16 +476,20 @@ fn from_row(row: &Row) -> rusqlite::Result<Thread> {
     let agent: String = row.get(2)?;
     let status: String = row.get(4)?;
     let after: String = row.get(11)?;
+    let status: ThreadStatus = from_sql_name(4, &status)?;
+    let waiting: Option<String> = row.get(13)?;
+    let waiting = waiting.filter(|_| !UNDER_WAY.contains(&status));
     Ok(Thread {
         id: ThreadId(row.get(0)?),
         session_id: SessionId(row.get(1)?),
         agent: from_sql_name(2, &agent)?,
         title: row.get(3)?,
-        status: from_sql_name(4, &status)?,
+        status,
         unread: row.get(5)?,
         agent_session_id: row.get(6)?,
         background_agents: row.get(9)?,
         background_commands: row.get(12)?,
+        waiting: waiting.map(|json| from_sql_json(13, &json)).transpose()?,
         read: Some(ReadMark {
             to_ms: row.get(10)?,
             after: from_sql_json(11, &after)?,

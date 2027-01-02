@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
@@ -33,6 +34,47 @@ pub fn get(db: &Connection, id: &ProjectId) -> anyhow::Result<Option<Project>> {
 pub fn path(db: &Connection, id: &ProjectId) -> anyhow::Result<Option<String>> {
     let sql = "SELECT path FROM projects WHERE id = ?1";
     row(db, sql, [&id.0], |row| row.get(0))
+}
+
+/// A project's own icon, as PNG.
+pub struct Icon {
+    pub id: String,
+    pub picture: Vec<u8>,
+    /// A small one as a `data:` address.
+    pub small: String,
+}
+
+/// The id of each project's icon.
+pub fn icons(db: &Connection) -> anyhow::Result<HashMap<ProjectId, String>> {
+    let sql = "SELECT project_id, id FROM project_icons";
+    let found = rows(db, sql, [], |row| Ok((ProjectId(row.get(0)?), row.get(1)?)))?;
+    Ok(found.into_iter().collect())
+}
+
+pub fn icon_picture(db: &Connection, icon: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let sql = "SELECT picture FROM project_icons WHERE id = ?1 LIMIT 1";
+    row(db, sql, [icon], |row| row.get(0))
+}
+
+/// `None` when there is no such project any more.
+pub fn set_icon(
+    db: &Connection,
+    id: &ProjectId,
+    icon: Option<&Icon>,
+) -> anyhow::Result<Option<Project>> {
+    match icon {
+        Some(icon) => {
+            let sql = "INSERT OR REPLACE INTO project_icons (project_id, id, picture, small)
+                SELECT id, ?2, ?3, ?4 FROM projects WHERE id = ?1";
+            exec(db, sql, params![id.0, icon.id, icon.picture, icon.small])?;
+        }
+        None => exec(
+            db,
+            "DELETE FROM project_icons WHERE project_id = ?1",
+            [&id.0],
+        )?,
+    }
+    get(db, id)
 }
 
 /// The project that holds the chats without one.

@@ -6,10 +6,11 @@ use std::io;
 use std::path::Path;
 
 use feresa_agents::{Exit, claude};
-use feresa_protocol::AgentKind;
+use feresa_protocol::{AgentKind, WakeUp};
 
 use super::Lifted;
 use super::runtime::Cut;
+use crate::store::now_ms;
 
 /// The most of the agent's own error output a notice quotes.
 const QUOTE_CHARS: usize = 160;
@@ -180,6 +181,12 @@ pub(super) fn why_cut_off(name: &str, cut: Cut<'_>) -> String {
 
 pub(super) fn why_let_go(name: &str) -> String {
     format!("Feresa ended {name}, which had been idle for hours")
+}
+
+/// A wake-up among what ends with the agent.
+pub(super) fn wake_up(it: &WakeUp) -> String {
+    let minutes = (it.at_ms - now_ms()).max(0) / 60_000;
+    format!("A wake-up due in {minutes} min, to: {}", it.prompt)
 }
 
 /// What the agent is told of the background work that was `lost`.

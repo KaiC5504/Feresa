@@ -1,24 +1,30 @@
-//! Each project's own app icon, looked up in its folder, for phones to show beside its sessions.
+//! Each project's own app icon, looked up in its folder, for the window and phones to show. The
+//! database keeps them, so a core that has just started knows them at once.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_protocol::ProjectId;
+use base64::prelude::{BASE64_STANDARD as BASE64, Engine as _};
+use feresa_protocol::{OnProjectChanged, Project, ProjectId};
 use ignore::WalkBuilder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
+use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, watch};
+use tokio::time::MissedTickBehavior;
 
-use crate::store::projects;
-use crate::{Core, lock};
+use crate::Core;
+use crate::store::projects::{self, Icon};
 
 /// The largest it is drawn is 46 points, on a screen with 3 pixels to each.
 const SIDE: u32 = 144;
+/// The window draws it at 16 points.
+const SMALL_SIDE: u32 = 64;
 const LEAST_SIDE: u32 = 48;
 const MOST_SIDE: u32 = 4096;
 const MOST_BYTES: u64 = 8 << 20;
@@ -43,67 +49,97 @@ const OTHERS: [&str; 9] = [
 ];
 
 /// The id of each project's icon.
-pub(super) type Known = HashMap<ProjectId, String>;
+pub(crate) type Known = HashMap<ProjectId, String>;
 
 #[derive(Default)]
-pub(super) struct Icons {
-    known: watch::Sender<Known>,
-    /// By id, as PNG.
-    pictures: Mutex<HashMap<String, Arc<[u8]>>>,
+pub(crate) struct Icons {
+    /// Told after the database, with all that it then has.
+    changed: watch::Sender<Known>,
     look: Notify,
 }
 
 impl Icons {
-    pub fn known(&self) -> watch::Receiver<Known> {
-        self.known.subscribe()
+    pub fn changes(&self) -> watch::Receiver<Known> {
+        self.changed.subscribe()
     }
 
-    pub fn picture(&self, id: &str) -> Option<Arc<[u8]>> {
-        lock(&self.pictures).get(id).cloned()
-    }
-
-    /// There is a new project.
+    /// There may be a new project.
     pub fn look_again(&self) {
         self.look.notify_one();
     }
 }
 
-pub(super) async fn keep(core: Arc<Core>) {
+pub(crate) async fn keep(core: Arc<Core>) {
+    let mut seen = HashSet::new();
+    let mut all_again = tokio::time::interval(AGAIN);
+    all_again.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        look(&core).await;
         tokio::select! {
-            () = tokio::time::sleep(AGAIN) => {}
-            () = core.phones.icons.look.notified() => {}
+            _ = all_again.tick() => seen.clear(),
+            () = core.icons.look.notified() => {}
         }
+        look(&core, &mut seen).await;
     }
 }
 
-async fn look(core: &Arc<Core>) {
-    let projects = match core.store.call(|db| projects::list(db)).await {
-        Ok(projects) => projects,
+/// Looks in the folders of the projects not `seen` yet.
+async fn look(core: &Arc<Core>, seen: &mut HashSet<ProjectId>) {
+    let read = |db: &mut Connection| Ok((projects::list(db)?, projects::icons(db)?));
+    let (projects, known) = match core.store.call(read).await {
+        Ok(read) => read,
         Err(err) => {
             return tracing::error!("reading the projects to look for their icons failed: {err:#}");
         }
     };
-    let icons = &core.phones.icons;
-    let mut known = Known::new();
-    for project in projects.into_iter().filter(|project| !project.chats) {
-        let folder = PathBuf::from(&project.path);
-        let found = tokio::task::spawn_blocking(move || find(&folder)).await;
-        if let Ok(Some(picture)) = found {
-            let id = id_of(&picture);
-            lock(&icons.pictures).insert(id.clone(), picture.into());
-            known.insert(project.id, id);
+    for project in projects {
+        if project.chats || !seen.insert(project.id.clone()) {
+            continue;
+        }
+        let (folder, before) = (
+            PathBuf::from(&project.path),
+            known.get(&project.id).cloned(),
+        );
+        let look = tokio::task::spawn_blocking(move || {
+            // One that cannot be reached now, as on a drive that is away, keeps its icon.
+            if !folder.is_dir() {
+                return None;
+            }
+            let found = find(&folder).map(|picture| (id_of(&picture), picture));
+            if found.as_ref().map(|(id, _)| id) == before.as_ref() {
+                return None;
+            }
+            Some(found.and_then(|(id, picture)| {
+                let small = small(&picture)?;
+                Some(Icon { id, picture, small })
+            }))
+        });
+        if let Ok(Some(icon)) = look.await
+            && let Err(err) = keep_icon(core, project, icon).await
+        {
+            tracing::error!("keeping a project's icon failed: {err:#}");
         }
     }
-    let used: HashSet<String> = known.values().cloned().collect();
-    // All at once: a phone keeps only the pictures of the icons it is told.
-    icons.known.send_if_modified(|before| {
-        let is_new = *before != known;
-        *before = known;
-        is_new
-    });
-    lock(&icons.pictures).retain(|id, _| used.contains(id));
+}
+
+async fn keep_icon(core: &Arc<Core>, project: Project, icon: Option<Icon>) -> anyhow::Result<()> {
+    let of = core.clone();
+    core.commit(move |db, out| {
+        if let Some(project) = projects::set_icon(db, &project.id, icon.as_ref())? {
+            out.broadcast::<OnProjectChanged>(&project);
+        }
+        of.icons.changed.send_replace(projects::icons(db)?);
+        Ok(())
+    })
+    .await
+}
+
+fn small(picture: &[u8]) -> Option<String> {
+    let picture = image::load_from_memory(picture).ok()?;
+    let small = picture.resize_exact(SMALL_SIDE, SMALL_SIDE, FilterType::Lanczos3);
+    let mut png = Cursor::new(Vec::new());
+    small.write_to(&mut png, ImageFormat::Png).ok()?;
+    let data = BASE64.encode(png.into_inner());
+    Some(format!("data:image/png;base64,{data}"))
 }
 
 fn id_of(picture: &[u8]) -> String {

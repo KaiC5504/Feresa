@@ -99,7 +99,7 @@ const RUNNERS: [&str; 11] = [
 ];
 const PACKAGES: [&str; 6] = ["npm", "pnpm", "yarn", "bun", "uv", "poetry"];
 /// What tests, builds and the like are called by.
-const FINISH: [&str; 16] = [
+const FINISH: [&str; 17] = [
     "test",
     "tests",
     "e2e",
@@ -115,6 +115,7 @@ const FINISH: [&str; 16] = [
     "check",
     "checks",
     "bench",
+    "measure",
     "install",
 ];
 /// They take their verb for a file, a branch or the like.
@@ -183,25 +184,29 @@ fn finishes(line: &Line) -> bool {
             || is_shell(&name);
         let script = rest.iter().find(|it| !it.text.starts_with('-'));
         let script = script.filter(|_| runs_script).map(program);
-        let is_named = |name: String| {
-            let mut parts = name.split(|c: char| !c.is_alphanumeric());
-            parts.any(|it| FINISH.contains(&it))
-        };
         let is_given = |word: &Word| {
             let text = word.text.to_lowercase();
             let option = text.split('=').next().unwrap_or_default();
             let mut parts = option.trim_start_matches('-').split(':');
             parts.any(|it| FINISH.contains(&it))
         };
-        is_named(name) || script.is_some_and(is_named) || rest.iter().any(is_given)
+        is_finish(&name) || script.is_some_and(|it| is_finish(&it)) || rest.iter().any(is_given)
     })
 }
 
+fn is_finish(name: &str) -> bool {
+    let mut parts = name.split(|c: char| !c.is_alphanumeric());
+    parts.any(|it| FINISH.contains(&it))
+}
+
 fn runs_for_good(line: &str) -> bool {
+    // A way to sleep: it ends with the command that reads from it.
+    let line = line.replace("<(tail -f /dev/null)", "/dev/null");
     // Which shell it was for is not kept. Read as PowerShell, a line for Bash loses its `&` and
     // its `timeout`; the other way round only the loops are lost.
-    let read = |shell| Line::new(line, shell, HashMap::new());
-    is_endless(&read(Shell::Bash)) || loops_on(&read(Shell::PowerShell))
+    let read = |shell| Line::new(&line, shell, HashMap::new());
+    // PowerShell has no `<<`.
+    is_endless(&read(Shell::Bash)) || !line.contains("<<") && loops_on(&read(Shell::PowerShell))
 }
 
 fn is_endless(line: &Line) -> bool {
@@ -378,13 +383,24 @@ fn serves(line: &Line, command: &Command) -> bool {
 
 fn is_server(name: &str, rest: &[&str]) -> bool {
     // A script or a module stands where a program would.
-    let name = name.rsplit_once('.').map_or(name, |(stem, end)| match end {
-        "cmd" | "js" | "mjs" | "cjs" | "ts" | "py" | "ps1" | "sh" | "bat" | "rb" => stem,
-        _ => name,
-    });
+    let (name, is_script) = match name.rsplit_once('.') {
+        Some((stem, "cmd" | "js" | "mjs" | "cjs" | "ts" | "py" | "ps1" | "sh" | "bat" | "rb")) => {
+            (stem, true)
+        }
+        _ => (name, false),
+    };
+    let given = rest.iter().filter(|it| !it.starts_with('-')).count();
     let mut plain = rest.iter().copied().filter(|it| !it.starts_with('-'));
     let verb = plain.next().unwrap_or_default();
     let has = |option: &str| rest.contains(&option);
+    // `testflight.py watch 123` waits for that one, and `run-tests.mjs server` tests the server.
+    let ends = is_script
+        && match (name, verb) {
+            ("watch", _) => given > 0,
+            (_, "watch") => given > 1,
+            (_, "server") => is_finish(name),
+            _ => false,
+        };
     match name {
         name if NO_VERBS.contains(&name) => false,
         "sleep" => verb == "infinity" || verb == "inf",
@@ -410,9 +426,9 @@ fn is_server(name: &str, rest: &[&str]) -> bool {
         name if watches(rest) => name != "gh",
         name if RUNNERS.contains(&name) => runs(rest),
         name if SERVERS.contains(&name) || VERBS.contains(&name) => {
-            !rest.iter().any(|it| ENDS.contains(it))
+            !ends && !rest.iter().any(|it| ENDS.contains(it))
         }
-        name => VERBS.contains(&verb) || PAIRS.contains(&(name, verb)),
+        name => !ends && (VERBS.contains(&verb) || PAIRS.contains(&(name, verb))),
     }
 }
 
@@ -509,6 +525,9 @@ mod tests {
             "python - <<'EOF'\nwhile True:\n    poll()\nEOF",
             "ssh -NL 8080:localhost:8080 mac",
             "gunicorn -t 30 app:app",
+            "node build.mjs watch",
+            "node app.js server",
+            "python watch.py",
         ];
         let missed = lines.iter().filter(|it| !runs_for_good(it));
         assert_eq!(missed.collect::<Vec<_>>(), Vec::<&&str>::new());
@@ -558,6 +577,12 @@ mod tests {
             "ssh -n mac make",
             "tail --pid=123 -f build.log",
             "docker compose -f dev.yml logs",
+            "python scripts/testflight.py watch 0199-build",
+            "node tools/ci/rust-tests.mjs server",
+            "node tools/ci/rust-tests.mjs server --repeat",
+            "python watch.py 100 > open.txt; cat open.txt",
+            "for i in 1 2 3; do gh pr checks 5; read -t 1 < <(tail -f /dev/null); done",
+            "cat > note.txt <<'EOF'\nwhile ($true) { Start-Sleep 5 }\nEOF",
         ];
         let wrong = lines.iter().filter(|it| runs_for_good(it));
         assert_eq!(wrong.collect::<Vec<_>>(), Vec::<&&str>::new());
@@ -585,6 +610,7 @@ mod tests {
             "npm run test:e2e",
             "npm run build-web",
             "npx playwright test",
+            "npm --prefix apps/desktop run measure",
             "uv run pytest",
             "node --test",
             "node tools/ci/rust-tests.mjs core",

@@ -22,7 +22,7 @@ use feresa_protocol::{
     RemoteControl, SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL,
     SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand,
     StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind,
-    ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL, Usage,
+    ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL, Usage, WakeUp,
     after_merge_id_in, asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in,
     project_proposal_id_in, skill_id_in,
 };
@@ -42,6 +42,8 @@ const MAX_RESULT: usize = 64 << 10;
 /// Longest string kept whole in a tool's input or an unknown message, which are sent again with
 /// every change of the item.
 const MAX_FIELD: usize = 4 << 10;
+/// The most of a wake-up's prompt that is kept.
+const WAKE_UP_PROMPT: usize = 200;
 /// Most diff lines kept for one file, the longest line, and the most bytes of lines.
 const MAX_DIFF_LINES: usize = 2000;
 const MAX_DIFF_LINE: usize = 2 << 10;
@@ -497,6 +499,10 @@ impl Mapper {
     /// Opens a turn, for a `message` the CLI has yet to start on or because the CLI is in one.
     pub(super) fn start_turn(&mut self, message: Option<String>) {
         self.turns += 1;
+        // The one that starts this turn is over. The turn's end tells which are left.
+        let now = self.at_ms;
+        let wake_ups = &mut self.meta.wake_ups;
+        wake_ups.retain(|it| it.repeats || it.at_ms > now);
         let id = TurnId(format!("{}-t{}", self.prefix, self.turns));
         self.out.push(Effect::Event(ThreadEvent::TurnStarted {
             turn_id: id.clone(),
@@ -933,6 +939,16 @@ impl Mapper {
                 self.todo_result(&tool, structured);
             }
             return;
+        }
+        if !is_error {
+            let wake_ups = &mut self.meta.wake_ups;
+            match tool.name.as_str() {
+                "CronDelete" => wake_ups.retain(|it| tool.input["id"] != it.id.as_str()),
+                "ScheduleWakeup" if tool.input["stop"] == true => {
+                    wake_ups.retain(|it| it.repeats);
+                }
+                _ => {}
+            }
         }
         let done = |ok: bool| {
             if ok {
@@ -1538,6 +1554,12 @@ impl Mapper {
     fn hook_request(&mut self, mut line: wire::ControlRequestLine) {
         let id = line.request_id;
         let point = line.request["callback_id"].as_str();
+        if point == Some(control::TURN_STOP) {
+            if let Some(wake_ups) = wake_ups(&line.request["input"]) {
+                self.meta.wake_ups = wake_ups;
+            }
+            return self.answer(&id, serde_json::json!({}));
+        }
         let Some(point) = point.and_then(control::hook_point) else {
             tracing::warn!("claude ran a hook this driver did not register");
             let error = "unknown hook callback";
@@ -1911,6 +1933,26 @@ fn issue_numbers(input: &Value) -> Vec<u64> {
         .filter_map(number_given)
         .filter(|n| *n > 0 && seen.insert(*n))
         .collect()
+}
+
+/// The wake-ups a `Stop` hook lists, soonest first; `None` from a Claude Code that lists none.
+fn wake_ups(input: &Value) -> Option<Vec<WakeUp>> {
+    let listed = input["session_crons"].as_array()?.iter();
+    let mut wake_ups: Vec<WakeUp> = listed
+        .filter_map(|it| {
+            let prompt = it["prompt"].as_str().unwrap_or_default();
+            let prompt = prompt.lines().find(|line| !line.trim().is_empty());
+            Some(WakeUp {
+                id: it["id"].as_str()?.to_owned(),
+                prompt: shortened(prompt.unwrap_or_default().trim(), WAKE_UP_PROMPT),
+                // It can have a fraction.
+                at_ms: it["next_fire_at"].as_f64()? as i64,
+                repeats: it["recurring"] == true,
+            })
+        })
+        .collect();
+    wake_ups.sort_by_key(|it| it.at_ms);
+    Some(wake_ups)
 }
 
 fn works_in_background(item: &Item) -> bool {

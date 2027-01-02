@@ -189,6 +189,20 @@ fn tell_windows(
     Ok(())
 }
 
+/// For what starts or ends the wait for a merge, as the session counts as working meanwhile.
+fn with_waits<T>(
+    db: &Connection,
+    out: &mut Outbox,
+    session: &SessionId,
+    act: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let (done, session) = sessions::with_waits(db, session, act)?;
+    if let Some(session) = session {
+        out.broadcast::<OnSessionChanged>(&session);
+    }
+    Ok(done)
+}
+
 async fn show_now(core: &Arc<Core>, session: &SessionId) -> anyhow::Result<()> {
     let (of, session) = (core.clone(), session.clone());
     core.commit(move |db, out| tell_windows(&of, db, out, &session))
@@ -330,7 +344,7 @@ async fn call_off(core: &Arc<Core>, session: &SessionId) -> Result<Option<Kept>,
     core.change(move |db, out| {
         let kept = store::waiting(db, &session)?;
         if let Some(kept) = &kept {
-            store::remove(db, kept.id)?;
+            with_waits(db, out, &session, || store::remove(db, kept.id))?;
             tell_windows(&of, db, out, &session)?;
         }
         Ok(kept)
@@ -484,10 +498,12 @@ async fn keep(core: &Arc<Core>, kept: Kept) -> Result<(), RpcError> {
     let _acting = core.landings.acting.lock().await;
     let of = core.clone();
     core.change(move |db, out| {
-        if let Some(before) = store::waiting(db, &kept.session)? {
-            store::remove(db, before.id)?;
-        }
-        store::add(db, &kept)?;
+        with_waits(db, out, &kept.session, || {
+            if let Some(before) = store::waiting(db, &kept.session)? {
+                store::remove(db, before.id)?;
+            }
+            store::add(db, &kept)
+        })?;
         // It may have been found safe before this.
         if let Some(session) = sessions::set_safe_to_remove(db, &kept.session, false)? {
             out.broadcast::<OnSessionChanged>(&session);
@@ -820,13 +836,13 @@ async fn end(core: &Arc<Core>, kept: &Kept, next: Option<Step>, way: Way) -> any
         Way::Quiet => None,
     });
     core.commit(move |db, out| {
-        let was = match next {
-            Some(next) => {
-                kept.step = next;
-                store::set(db, &kept)?
-            }
-            None => store::remove(db, kept.id)?,
-        };
+        if let Some(next) = &next {
+            kept.step = next.clone();
+        }
+        let was = with_waits(db, out, &kept.session, || match next {
+            Some(_) => store::set(db, &kept),
+            None => store::remove(db, kept.id),
+        })?;
         if was {
             if last.is_some() {
                 out.broadcast::<OnLandingChanged>(&changed(&kept, last));

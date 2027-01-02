@@ -140,6 +140,43 @@ async fn a_project_shows_its_own_icon() {
     let asking = phone.project_icon(None, "0000000000000000".into());
     let gone = within("an icon that changed", asking).await;
     assert!(matches!(gone, Err(PhoneError::Failed { .. })), "{gone:?}");
+
+    let projects = lab
+        .window
+        .call::<ProjectList>(ProjectListParams {})
+        .await
+        .unwrap();
+    let shown = |id: &ProjectId| {
+        let project = projects.iter().find(|project| project.id == *id);
+        project.unwrap().icon.clone()
+    };
+    assert!(shown(&project.id).is_some_and(|it| it.starts_with("data:image/png;base64,")));
+    assert_eq!(shown(&lab.project.id), None);
+}
+
+/// Else a phone would drop its icons at every start of the PC.
+#[tokio::test]
+async fn a_core_that_just_started_names_the_icons_in_its_first_home() {
+    let mut lab = Lab::new().await;
+    let folders = lab.folders.path().join("other");
+    std::fs::create_dir_all(folders.join("app")).unwrap();
+    let blue = image::RgbImage::from_pixel(200, 200, image::Rgb([0, 0, 255]));
+    blue.save(folders.join("app/icon.png")).unwrap();
+    let project = lab.window.add_project(&folders).await;
+    let found = |it: &Project| it.id == project.id && it.icon.is_some();
+    lab.window.event::<OnProjectChanged>(found).await;
+    lab.window.new_chat(&project.id, "With an icon").await;
+    let (mut phone, link) = lab.phone().await;
+    drop(link);
+
+    // The drive is away, so no search can find the icon again.
+    let away = lab.folders.path().join("away");
+    std::fs::rename(&folders, &away).unwrap();
+    let mut lab = lab.restart().await;
+    phone.moved_to(&lab.code().await);
+    let home = phone.link().await.watch_home().await;
+    assert!(home.iter().any(|it| it.icon.is_some()), "{home:?}");
+    lab.stop().await;
 }
 
 #[tokio::test]
