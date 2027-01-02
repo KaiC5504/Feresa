@@ -1124,12 +1124,76 @@ pub(crate) async fn holds_head(folder: &Path, base: &str) -> anyhow::Result<bool
             continue;
         }
         found = true;
-        if adds_nothing_to(folder, "HEAD", &base).await? {
+        if holds(folder, &base, "HEAD").await? {
             return Ok(true);
         }
     }
     anyhow::ensure!(found, "there is no branch {base}");
     Ok(false)
+}
+
+/// Whether all work up to the commit is in `base`, also by a squash or a rebase. That a merge would
+/// change nothing does not say so by itself: it also leaves out what the work took back after a part
+/// of it was squashed, and a merge driver of the project can leave out anything.
+async fn holds(folder: &Path, base: &str, commit: &str) -> anyhow::Result<bool> {
+    if is_ancestor(folder, commit, base).await? {
+        return Ok(true);
+    }
+    Ok(adds_nothing_to(folder, commit, base).await?
+        && (is_same_in(folder, base, commit).await?
+            || is_picked_into(folder, base, commit).await?))
+}
+
+/// Whether every file the work touched is in `base` as the work left it.
+async fn is_same_in(folder: &Path, base: &str, commit: &str) -> anyhow::Result<bool> {
+    let range = format!("{base}..{commit}");
+    let work = format!("{base}...{commit}");
+    // With `-c` a merge names only what it has from neither side.
+    let log = ["log", "--no-show-signature", "-c", "--format="];
+    let named = ["--name-only", "--no-renames", "-z", &range, "--"];
+    let mut touched = names(folder, &[&log[..], &named].concat()).await?;
+    let diff = ["diff", "--name-only", "--no-renames", "-z"];
+    touched.extend(names(folder, &[&diff[..], &[&work, "--"]].concat()).await?);
+    let differ = names(folder, &[&diff[..], &[base, commit, "--"]].concat()).await?;
+    Ok(touched.is_disjoint(&differ))
+}
+
+async fn names(folder: &Path, args: &[&str]) -> anyhow::Result<HashSet<Vec<u8>>> {
+    let printed = git::run(folder, args).await?;
+    let names = printed
+        .split(|byte| *byte == 0)
+        .map(<[u8]>::trim_ascii_start);
+    Ok(names
+        .filter(|name| !name.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// Whether `base` has a commit with the same changes as the whole work, or one for each of its
+/// commits.
+async fn is_picked_into(folder: &Path, base: &str, commit: &str) -> anyhow::Result<bool> {
+    let from = git::text(folder, &["merge-base", base, commit]).await?;
+    let tree = format!("{commit}^{{tree}}");
+    let who = [
+        "-c",
+        "user.name=Feresa",
+        "-c",
+        "user.email=feresa@localhost",
+    ];
+    let squash = ["commit-tree", &tree, "-p", &from, "-m", "squashed"];
+    let squashed = git::text(folder, &[&who[..], &squash].concat()).await?;
+    if all_picked(folder, base, &squashed).await? {
+        return Ok(true);
+    }
+    // `git cherry` leaves merges out, and with them what was changed in one.
+    let range = format!("{base}..{commit}");
+    let merges = commits(folder, &["--min-parents=2", &range]).await?;
+    Ok(merges.is_empty() && all_picked(folder, base, commit).await?)
+}
+
+async fn all_picked(folder: &Path, base: &str, commit: &str) -> anyhow::Result<bool> {
+    let marked = git::text(folder, &["cherry", base, commit]).await?;
+    Ok(!marked.is_empty() && marked.lines().all(|line| line.starts_with('-')))
 }
 
 /// Whether merging the commit into `base` would change nothing.
@@ -1155,12 +1219,12 @@ pub(crate) async fn is_work_in(repo: &Path, commit: &str, branch: &str) -> anyho
     }
     let work = format!("{branch}...{commit}");
     let changes = git::output(repo, &["diff", "--quiet", &work]).await?;
-    Ok(changes.status.code() == Some(1) && adds_nothing_to(repo, commit, &branch).await?)
+    Ok(changes.status.code() == Some(1) && holds(repo, &branch, commit).await?)
 }
 
 /// Whether the project has no GitHub, where work counts as merged once it is in the main branch on
 /// this PC, and has this branch there.
-async fn is_in_main_here(repo: &Path, branch: &str) -> anyhow::Result<bool> {
+pub(crate) async fn is_in_main_here(repo: &Path, branch: &str) -> anyhow::Result<bool> {
     if git::github_origin(repo).await.is_some() {
         return Ok(false);
     }
@@ -2542,6 +2606,79 @@ mod tests {
     }
 
     /// A process sitting in the folder, as an agent or shell that is still ending does.
+    #[tokio::test]
+    async fn work_is_in_main_only_with_all_it_changed_and_took_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = project_in(temp.path());
+        let repo = Path::new(&repo.path);
+        let git = |args: &[&str]| git_in(repo, args);
+        let lines = |first: &str, last: &str| {
+            let between: String = (0..20).map(|n| format!("{n}\n")).collect();
+            format!("{first}\n{between}{last}\n")
+        };
+        let commits = |file: &str, text: Option<&str>| {
+            match text {
+                Some(text) => std::fs::write(repo.join(file), text).unwrap(),
+                None => std::fs::remove_file(repo.join(file)).unwrap(),
+            }
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", file]);
+        };
+        let is_in = async || is_work_in(repo, "work", "main").await.unwrap();
+        let squashes = || {
+            git(&["switch", "-q", "main"]);
+            git(&["merge", "-q", "--squash", "work"]);
+            git(&["commit", "-q", "-m", "squashed"]);
+        };
+        git(&["branch", "-M", "main"]);
+        commits("f", Some(&lines("a", "b")));
+        commits("notes", Some("none\n"));
+        let begins = |from: &str| {
+            git(&["switch", "-q", "main"]);
+            git(&["reset", "-q", "--hard", from]);
+            git(&["switch", "-q", "-C", "work"]);
+        };
+        let goes_on = lines("A", "B").replace("\n10\n", "\nmain went on\n");
+        let start = git(&["rev-parse", "main"]);
+        let works = || {
+            begins(&start);
+            commits("f", Some(&lines("A", "B")));
+            commits("extra", Some("extra\n"));
+        };
+
+        works();
+        assert!(!is_in().await, "not merged at all");
+        squashes();
+        assert!(is_in().await, "squashed");
+        commits("f", Some(&goes_on));
+        assert!(is_in().await, "main went on in the same file");
+
+        git(&["switch", "-q", "work"]);
+        commits("f", Some(&lines("A", "b")));
+        assert!(!is_in().await, "half of a file was put back after that");
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        commits("extra", None);
+        assert!(!is_in().await, "a file was deleted after that");
+
+        works();
+        git(&["switch", "-q", "main"]);
+        commits("other", Some("main\n"));
+        git(&["cherry-pick", "main..work"]);
+        commits("f", Some(&goes_on));
+        assert!(is_in().await, "rebased, and main went on");
+
+        begins(&start);
+        commits("notes", Some("the work's\n"));
+        commits("kept", Some("kept\n"));
+        git(&["switch", "-q", "main"]);
+        commits("kept", Some("kept\n"));
+        commits("notes", Some("main's\n"));
+        commits(".gitattributes", Some("notes merge=ours\n"));
+        git(&["config", "merge.ours.driver", "true"]);
+        assert!(adds_nothing_to(repo, "work", "main").await.unwrap());
+        assert!(!is_in().await, "a merge driver keeps main's notes");
+    }
+
     fn sit_in(folder: &Path) -> std::process::Child {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;

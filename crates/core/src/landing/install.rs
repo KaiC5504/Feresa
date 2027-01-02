@@ -47,19 +47,15 @@ const SCRIPT: &str = "scripts/mac.py";
 const NAMES: &str = "# Feresa installs this app after a merge that changes:";
 const COMMAND: &str = "python scripts/mac.py phone";
 
-/// The install that holds: the owner's own, else the one the code names in the first of `commits`
-/// that does, unless the owner turned it off.
+/// The install that holds at this commit: the owner's own, else the one the code names, unless the
+/// owner turned it off.
 async fn holds(
     project: &Project,
     settings: &start_settings::Kept,
-    commits: &[&str],
+    commit: &str,
 ) -> anyhow::Result<Option<AppInstall>> {
     if settings.leaves_install_to_code() {
-        for commit in commits {
-            if let Some(named) = named_in(Path::new(&project.path), commit).await? {
-                return Ok(Some(named));
-            }
-        }
+        return named_in(Path::new(&project.path), commit).await;
     }
     Ok(settings.app_install.clone())
 }
@@ -76,17 +72,59 @@ pub(crate) async fn known(
     if !settings.leaves_install_to_code() || !git::is_repo(repo) {
         return Ok(settings.app_install.clone());
     }
+    let main = main_known(core, project).await?;
+    let Some(head) = head else {
+        return named_in(repo, &main).await;
+    };
+    let named = named_in(repo, head).await?;
+    if named.is_some() || !worktrees::commit_exists(repo, &main).await? {
+        return Ok(named);
+    }
+    // Where the two parted says whether the work took the line out or main got it since.
+    let parted = git::output(repo, &["merge-base", head, &main]).await?;
+    let parted = String::from_utf8_lossy(&parted.stdout).trim().to_owned();
+    if !parted.is_empty() && named_in(repo, &parted).await?.is_some() {
+        return Ok(None);
+    }
+    named_in(repo, &main).await
+}
+
+/// Whether only GitHub can tell if the merge of `head` is to be installed: the project has the
+/// script, and the line may have come into it there.
+pub(super) async fn may_be_named(
+    core: &Core,
+    project: &Project,
+    settings: &start_settings::Kept,
+    head: &str,
+) -> anyhow::Result<bool> {
+    if project.github.is_none() || !settings.leaves_install_to_code() {
+        return Ok(false);
+    }
+    let repo = Path::new(&project.path);
+    for commit in [head, &main_known(core, project).await?] {
+        if worktrees::commit_exists(repo, commit).await? {
+            let listed = git::run(repo, &["ls-tree", "--name-only", commit, "--", SCRIPT]).await?;
+            if !listed.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The newest the main branch is known as here.
+async fn main_known(core: &Core, project: &Project) -> anyhow::Result<String> {
+    let repo = Path::new(&project.path);
     let main = match (&project.github, core.pull_lookups.default_of(&project.id)) {
-        (None, _) => format!("refs/heads/{}", worktrees::main_here(repo).await?),
+        (None, _) => return Ok(format!("refs/heads/{}", worktrees::main_here(repo).await?)),
         (Some(_), Some(main)) => format!("refs/remotes/origin/{main}"),
         (Some(_), None) => "refs/remotes/origin/HEAD".into(),
     };
-    let mut commits: Vec<&str> = head.into_iter().chain([&*main]).collect();
-    if project.github.is_some() {
-        // An install fetches without moving `origin/main`, so this can be the newer one.
-        commits.push(FETCHED);
-    }
-    holds(project, settings, &commits).await
+    // An install fetches without moving `origin/main`.
+    let is_newer = worktrees::commit_exists(repo, FETCHED).await?
+        && (!worktrees::commit_exists(repo, &main).await?
+            || worktrees::is_ancestor(repo, &main, FETCHED).await?);
+    Ok(if is_newer { FETCHED.into() } else { main })
 }
 
 /// Read with git, as a script that is run or imported to ask it could do anything.
@@ -492,7 +530,7 @@ async fn due(
         return Ok(None);
     }
     let now = newest(core, project).await?;
-    let Some(install) = holds(project, settings, &[&now]).await? else {
+    let Some(install) = holds(project, settings, &now).await? else {
         return Ok(None);
     };
     let is_changed = is_changed(project, &install, installed, &now).await;

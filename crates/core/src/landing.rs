@@ -463,7 +463,9 @@ async fn hand_over(
         ));
     }
     let Some(follows) = follows else {
-        return Ok("This work is on the main branch already, and nothing runs after a merge in this project.".into());
+        return Ok(format!(
+            "This work is on the main branch already, and nothing runs after a merge in this project.{beside}"
+        ));
     };
     keep(core, kept).await?;
     Ok(format!(
@@ -918,8 +920,18 @@ async fn merged(
         tracing::error!("whether the merge is to be installed cannot be told: {err:#}");
         None
     });
-    let due = follows(&settings, install.as_ref());
-    let due = due.map(|_| Step::merged(now_ms(), install.is_some()));
+    let installs = match &project {
+        Some(project) if install.is_none() => {
+            let asked = install::may_be_named(core, project, &settings, &kept.head).await;
+            asked.unwrap_or_else(|err| {
+                tracing::error!("whether the project has an iPhone app cannot be told: {err:#}");
+                false
+            })
+        }
+        _ => install.is_some(),
+    };
+    let is_due = installs || settings.after_merge.is_some();
+    let due = is_due.then(|| Step::merged(now_ms(), installs));
     if by_itself && !finished {
         // Told while it still counts as waiting, or it would be asked to go on in between.
         github::link_session_pull_or_log(core, &session.id).await;

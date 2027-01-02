@@ -431,7 +431,6 @@ pub(crate) async fn own_place(
         Ok(survey) => survey.map(|survey| survey.check),
         Err(err) => return Ok(Err(vec![err.message])),
     };
-    let base = worktree.base.trim_start_matches("origin/");
     let Some(check) = check else {
         return Ok(Ok("All work is committed".into()));
     };
@@ -471,7 +470,15 @@ pub(crate) async fn own_place(
     {
         "All work is committed".into()
     } else {
-        format!("All work is committed and merged into {base}")
+        let repo = Path::new(&session.workdir);
+        let is_in_main = worktrees::is_in_main_here(repo, &worktree.branch).await;
+        let main = match is_in_main.unwrap_or(false) {
+            true => worktrees::main_here(repo).await.ok(),
+            false => None,
+        };
+        let base = worktree.base.trim_start_matches("origin/");
+        let into = main.as_deref().unwrap_or(base);
+        format!("All work is committed and merged into {into}")
     }))
 }
 
