@@ -1,6 +1,6 @@
 import XCTest
 
-/// `ios/App/LiveRules.swift`, without the app.
+/// `ios/App/LiveRules.swift` and `ios/Shared/IconMemory.swift`, without the app.
 final class RulesCheck: XCTestCase {
     func testQuietKeepsTheOwnersOrder() {
         var order = QuietOrder()
@@ -17,6 +17,51 @@ final class RulesCheck: XCTestCase {
         order.put(sessions: ["3", "2"], of: "a", all: ["2", "3"])
         XCTAssertEqual(order.sessions["a"], ["3", "2"], "a deleted one is kept")
         XCTAssertNil(order.sessions["b"])
+    }
+
+    func testAnIconStaysWithoutItsDevice() throws {
+        var here: Set<String> = ["a1", "b1"]
+        var memory = IconMemory()
+        func icon(_ sent: String?, _ project: String, on device: String?) -> String? {
+            memory.icon(sent, of: project, on: device) { here.contains($0) }
+        }
+        XCTAssertNil(icon(nil, "Harbor", on: "pc"))
+        XCTAssertEqual(icon("a1", "Harbor", on: "pc"), "a1")
+        memory.keep("a1", of: "Harbor", on: "pc")
+        memory.keep("b1", of: "Harbor", on: "laptop")
+        XCTAssertEqual(icon(nil, "Harbor", on: "pc"), "a1", "a device that names none yet loses its icon")
+        XCTAssertEqual(icon(nil, "Harbor", on: "laptop"), "b1", "it takes another device's before its own")
+        XCTAssertEqual(icon(nil, "Harbor", on: "mac"), "b1", "one that never had it does not take another's")
+        XCTAssertEqual(icon(nil, "Harbor", on: nil), "b1")
+        XCTAssertNil(icon(nil, "Lighthouse", on: "pc"), "another project's icon")
+        XCTAssertEqual(icon("a2", "Harbor", on: "pc"), "a1", "the old one goes before the new one is here")
+        here.insert("a2")
+        XCTAssertEqual(icon("a2", "Harbor", on: "pc"), "a2")
+        memory.keep("a2", of: "Harbor", on: "pc")
+        XCTAssertEqual(memory.all, ["a2", "b1"])
+
+        memory = try JSONDecoder().decode(IconMemory.self, from: JSONEncoder().encode(memory))
+        XCTAssertEqual(icon(nil, "Harbor", on: "pc"), "a2", "gone after a restart")
+        memory.keep(only: ["laptop"])
+        XCTAssertEqual(memory.all, ["b1"], "a device that is no longer paired is remembered")
+        memory.keep("b1", of: "", on: "laptop")
+        XCTAssertNil(icon(nil, "", on: "laptop"), "sessions without a project have an icon")
+    }
+
+    func testWhatASessionWaitsFor() throws {
+        let calendar = Calendar.current
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2027, month: 1, day: 4, hour: 9)))
+        func until(_ days: Int) throws -> (line: String, at: Date) {
+            let day = try XCTUnwrap(calendar.date(byAdding: .day, value: days, to: now))
+            let at = try XCTUnwrap(calendar.date(bySettingHour: 14, minute: 30, second: 0, of: day))
+            return (WaitedFor.words(what: nil, untilMs: Int64(at.timeIntervalSince1970 * 1000), now: now), at)
+        }
+        let time = try until(0).at.formatted(date: .omitted, time: .shortened)
+        XCTAssertEqual(WaitedFor.words(what: "2 agents", untilMs: nil, now: now), "Waits for 2 agents")
+        XCTAssertEqual(try until(0).line, "Waits until \(time)")
+        XCTAssertEqual(try until(1).line, "Waits until tomorrow, \(time)")
+        XCTAssertEqual(try until(3).line, "Waits until \(try until(3).at.formatted(.dateTime.weekday(.wide))), \(time)")
+        XCTAssertEqual(try until(7).line, "Waits until \(try until(7).at.formatted(.dateTime.day().month(.abbreviated))), \(time)")
     }
 
     func testAHeldRowStaysAmongTheOthers() {

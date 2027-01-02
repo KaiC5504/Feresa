@@ -6,10 +6,11 @@ use std::io;
 use std::path::Path;
 
 use feresa_agents::{Exit, claude};
-use feresa_protocol::AgentKind;
+use feresa_protocol::{AgentKind, WakeUp};
 
 use super::Lifted;
 use super::runtime::Cut;
+use crate::store::now_ms;
 
 /// The most of the agent's own error output a notice quotes.
 const QUOTE_CHARS: usize = 160;
@@ -182,12 +183,25 @@ pub(super) fn why_let_go(name: &str) -> String {
     format!("Feresa ended {name}, which had been idle for hours")
 }
 
+const WAKE_UP: &str = "A wake-up";
+
+/// A wake-up among what ends with the agent.
+pub(super) fn wake_up(it: &WakeUp) -> String {
+    let minutes = (it.at_ms - now_ms()).max(0) / 60_000;
+    format!("{WAKE_UP} due in {minutes} min, to: {}", it.prompt)
+}
+
 /// What the agent is told of the background work that was `lost`.
 pub(super) fn cut_off(why: &str, lost: &[String]) -> String {
+    // Claude Code may bring them back with the conversation.
+    let again = match lost.iter().any(|name| name.starts_with(WAKE_UP)) {
+        true => " Look at CronList before you set a wake-up again, as it may still be there.",
+        false => "",
+    };
     let lost: Vec<_> = lost.iter().map(|name| format!("- {name}")).collect();
     let lost = lost.join("\n");
     format!(
-        "[From Feresa] {why} while this still ran in the background, so it was cut off and gives no result:\n{lost}\n\nIf your work waits for it, start it again and carry on. If nothing does, as with a server or a watcher, leave it off and say so in one line."
+        "[From Feresa] {why} while this still ran in the background, so it was cut off and gives no result:\n{lost}\n\nIf your work waits for it, start it again and carry on. If nothing does, as with a server or a watcher, leave it off and say so in one line.{again}"
     )
 }
 

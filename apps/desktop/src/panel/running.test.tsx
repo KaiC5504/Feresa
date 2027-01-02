@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
+import { dayTime } from "../chat/clock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadStore } from "../chat/threadStore";
 import { type Connection, ConnectionContext, RpcFailure } from "../client/connection";
@@ -47,10 +48,12 @@ describe("what the running card shows", () => {
         task("m1", { kind: "monitor", by_subagent: true }),
         task("w1", { kind: "workflow", by_subagent: true }),
         task("o1", { kind: "other" }),
+        task("o2", { kind: "other", by_subagent: true }),
+        task("o3", { kind: "other", for_good: true }),
       ],
       NOW,
     );
-    expect(tasks.map((t) => t.id)).toEqual(["a1", "a2"]);
+    expect(tasks.map((t) => t.id)).toEqual(["a1", "a2", "o1"]);
   });
 
   it("an_ended_task_stays_while_it_shows_how_it_ended_and_fades", () => {
@@ -107,7 +110,7 @@ function stubStore(tasks: BackgroundTask[], items: Item[] = []) {
     children: () => () => [],
     meta,
   } as unknown as ThreadStore;
-  return { store, setTasks: (list: BackgroundTask[]) => setMeta({ ...baseMeta, background_tasks: list }) };
+  return { store, setMeta, setTasks: (list: BackgroundTask[]) => setMeta({ ...baseMeta, background_tasks: list }) };
 }
 
 const subagent = (id: string, parent?: string): Item => ({
@@ -164,6 +167,27 @@ describe("the running card", () => {
     expect(row.classList.contains("panel-task-gone")).toBe(true);
     vi.advanceTimersByTime(FADE_MS + 1_000);
     expect(view.queryByRole("region", { name: "Running" })).toBeNull();
+  });
+
+  it("lists_when_claude_wakes_by_itself_without_counting_it_as_running", () => {
+    const { store, setMeta } = stubStore([]);
+    const view = render(() => <PanelCards store={store} />);
+    expect(view.queryByRole("region", { name: "Running" })).toBeNull();
+    const at_ms = NOW + 20 * 60_000;
+    const wake_ups = [
+      { id: "w1", prompt: "See whether the run is through", at_ms },
+      { id: "w2", prompt: "Look at the queue", at_ms, repeats: true },
+    ];
+    setMeta({ ...baseMeta, wake_ups });
+    const card = within(view.getByRole("region", { name: "Running" }));
+    const at = dayTime(at_ms, NOW);
+    expect(card.getAllByRole("listitem").map((r) => r.textContent)).toEqual([
+      `See whether the run is throughWakes ${at}`,
+      `Look at the queueNext ${at}`,
+    ]);
+    expect(view.container.querySelector(".panel-count")).toBeNull();
+    setMeta({ ...baseMeta, wake_ups, background_tasks: [task("c1")] });
+    expect(card.getByText("1", { selector: ".panel-count" })).toBeTruthy();
   });
 
   it("no_card_when_nothing_runs", () => {

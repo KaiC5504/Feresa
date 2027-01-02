@@ -320,6 +320,26 @@ describe("chat tabs", () => {
     expect(row.getByRole("img", { name: "Running" })).toBeTruthy();
   });
 
+  it("a_chat_that_waits_has_the_hollow_stars_and_its_row_says_for_what", async () => {
+    const waiting = { what: "Test what changed" };
+    const seed = {
+      ...fixtures,
+      sessions: fixtures.sessions.map((s) => ({ ...s, status: "running" as const, waiting })),
+      threads: fixtures.threads.map((t) => ({ ...t, status: "idle" as const, background_agents: 1, waiting })),
+    };
+    const view = render(() => (
+      <ConnectionContext.Provider value={createFakeConnection(seed)}>
+        <App />
+      </ConnectionContext.Provider>
+    ));
+    await view.findByRole("region", { name: "Chat" });
+    const tab = within(view.getByRole("tablist").querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!);
+    expect(tab.getByRole("img", { name: "Waiting" }).classList.contains("status-mark-waiting")).toBe(true);
+    const row = within(view.getByRole("option", { selected: true }));
+    expect(row.getByRole("img", { name: "Waiting" })).toBeTruthy();
+    expect(row.getByText("Waits for Test what changed").title).toBe("Waits for Test what changed");
+  });
+
   it("a_session_with_an_unread_chat_says_so_in_its_one_mark", () => {
     const view = render(() => (
       <Sidebar

@@ -75,7 +75,6 @@ const MARKS = {
 /** Those only the phone has, some of them drawn over one of the PC's. */
 const OWN = {
   choose: { path: "M8 9.5l4-4 4 4M8 14.5l4 4 4-4" },
-  grip: { path: "M5 9.5h14M5 14.5h14" },
   // The phone without its button, crossed out.
   phoneOff: { on: "ui.phone", firstLine: true, path: "M2.5 5.5l19 13" },
   question: { on: "chat.circle", path: "M9.7 9.9a2.3 2.3 0 1 1 3.5 2c-.8.5-1.2.9-1.2 1.6M12 16.3v.01" },

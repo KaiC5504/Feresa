@@ -10,7 +10,7 @@ import { StatusMark } from "../ui/StatusMark";
 import { menuPoint } from "./menuPoint";
 import "./TabStrip.css";
 
-export type TabStatus = "running" | "needs_you" | "failed";
+export type TabStatus = "running" | "waiting" | "needs_you" | "failed";
 
 export function TabStrip(props: {
   tabs: {

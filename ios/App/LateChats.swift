@@ -46,7 +46,7 @@ import SwiftUI
             return HomeSession(
                 sessionId: id, threadId: id, title: id, project: "Lighthouse", icon: nil, group: .quiet,
                 mark: read.contains(id) ? .idle : .finished, line: nil, asks: [], atMs: now - Int64(at) * 60_000,
-                branch: nil, issues: [], pull: nil, plan: nil, movedTo: nil, epoch: nil, safeToRemove: false)
+                branch: nil, issues: [], pull: nil, plan: nil, movedTo: nil, epoch: nil, waits: nil, safeToRemove: false)
         }
         return HomeView(
             sessions: sessions, on: [:], devices: [], link: .connected(path: .sameNetwork), pcName: "Studio", seenMs: now, current: true,

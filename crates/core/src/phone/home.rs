@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_phone_protocol::{Ask, AskState, Group, HomeSession, Mark, PlanProgress};
+use feresa_phone_protocol::{Ask, AskState, Group, HomeSession, Mark, PlanProgress, Waits};
 use feresa_protocol::{
     AlertKind, Item, ItemBody, ItemId, Project, ProjectId, RpcError, Session, SessionId,
     SessionPlace, SessionStatus, Thread, ThreadEvent, ThreadEventData, ThreadId, ThreadStatus,
@@ -18,15 +18,14 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use super::chat::place_of;
-use super::icons;
 use super::pulls::{self, Checks};
 use super::rows;
 use super::{Client, GATHER, Heard};
-use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
 use crate::store::threads::UNDER_WAY;
 use crate::store::{items, projects, sessions, threads};
 use crate::threads::{Command, Watched as Snapshot};
+use crate::{Core, project_icons};
 
 /// `None` until it is first known, and while no phone is paired.
 pub(crate) type Home = Option<Arc<Known>>;
@@ -61,6 +60,7 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
     let (frames, mut queue) = mpsc::channel(OUTBOUND_QUEUE);
     let client = Client::open(core, frames);
     let (events, conn) = (core.events.clone(), client.conn.clone());
+    let mut icons = core.icons.changes();
     // The database is held meanwhile, so no change falls between the reading and the listening.
     let mut model = core
         .store
@@ -71,8 +71,6 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
         .await?;
     let mut checks = core.phones.pulls.checks();
     model.checks.clone_from(&checks.borrow_and_update());
-    let mut icons = core.phones.icons.known();
-    model.icons.clone_from(&icons.borrow_and_update());
     let mut asked = FuturesUnordered::<BoxFuture<Answer>>::new();
     let mut again = FuturesUnordered::<BoxFuture<(ThreadId, u64)>>::new();
     let mut watches = 0;
@@ -106,9 +104,6 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
                 let Some(heard) = message.as_ref().and_then(Heard::parse) else { continue };
                 if model.is_new_pull(&heard) {
                     core.phones.pulls.look_again();
-                }
-                if model.is_new_project(&heard) {
-                    core.phones.icons.look_again();
                 }
                 let Some(changed) = model.hear(heard) else { continue };
                 for id in changed {
@@ -175,7 +170,7 @@ struct Model {
     /// How chats that stopped ended, as far as it is known.
     endings: HashMap<ThreadId, String>,
     checks: Checks,
-    icons: icons::Known,
+    icons: project_icons::Known,
 }
 
 /// What a chat at work asks and does, from its own events.
@@ -273,7 +268,7 @@ impl Model {
             watched: HashMap::new(),
             endings,
             checks: Checks::new(),
-            icons: icons::Known::new(),
+            icons: projects::icons(db)?,
         })
     }
 
@@ -297,10 +292,6 @@ impl Model {
         let number = |session: &Session| session.pull.as_ref().map(|pull| pull.number);
         let known = self.sessions.get(&session.id).and_then(number);
         number(session).is_some_and(|number| known != Some(number))
-    }
-
-    fn is_new_project(&self, heard: &Heard) -> bool {
-        matches!(heard, Heard::Project(project) if !self.projects.contains_key(&project.id))
     }
 
     /// `None` when nothing on Home can have changed; else the chats that may have begun or
@@ -456,7 +447,9 @@ impl Model {
                     };
                     (status, thread.background_agents)
                 }));
-                (status, newest(&is_at_work).or_else(|| newest(&|_| true))?)
+                let in_a_turn = |thread: &Thread| UNDER_WAY.contains(&thread.status);
+                let at_work = newest(&in_a_turn).or_else(|| newest(&is_at_work));
+                (status, at_work.or_else(|| newest(&|_| true))?)
             }
         };
         let unread = threads.iter().any(|thread| thread.unread);
@@ -465,6 +458,10 @@ impl Model {
             SessionStatus::Running => (Group::Working, Mark::Running),
             SessionStatus::Failed if unread => (Group::Unread, Mark::Failed),
             SessionStatus::Failed => (Group::Quiet, Mark::Failed),
+            // Its merge is still to come.
+            SessionStatus::Idle if session.waiting.is_some() && !session.archived => {
+                (Group::Working, Mark::Running)
+            }
             SessionStatus::Idle if unread => (Group::Unread, Mark::Finished),
             SessionStatus::Idle => (Group::Quiet, Mark::Idle),
         };
@@ -475,7 +472,12 @@ impl Model {
             let ending = self.endings.get(&thread.id).cloned();
             Some(ending.unwrap_or_else(|| otherwise.to_owned()))
         };
+        let waits = session.waiting.as_ref().filter(|_| mark == Mark::Running);
         let line = match mark {
+            Mark::Running if status == SessionStatus::Idle => {
+                let what = waits.and_then(|waits| waits.what.as_ref());
+                what.map(|what| format!("Waits for {what}"))
+            }
             Mark::NeedsYou | Mark::Idle => None,
             Mark::Running => Some(self.doing(thread)),
             Mark::Failed => ending("Failed"),
@@ -491,6 +493,10 @@ impl Model {
                 Mark::Running => self.watched.get(&thread.id).and_then(|w| w.plan),
                 _ => None,
             },
+            waits: waits.map(|waits| Waits {
+                what: waits.what.clone(),
+                until_ms: waits.until_ms,
+            }),
             safe_to_remove: session.safe_to_remove
                 && !matches!(mark, Mark::Running | Mark::NeedsYou | Mark::Failed),
             ..base
@@ -505,14 +511,19 @@ impl Model {
         }
         let latest = watched.and_then(|w| w.doing.last());
         let commands = watched.map_or(&[][..], |w| &w.waits_for);
-        let agents = (thread.background_agents as usize).saturating_sub(commands.len());
+        let agents = thread.background_agents - thread.background_commands;
         match (latest, thread.status, agents) {
             (Some((_, doing)), ..) => doing.clone(),
             (None, ThreadStatus::Starting, _) => "Starting".into(),
             (None, ThreadStatus::Resuming, _) => "Carrying on".into(),
             (None, ThreadStatus::Idle | ThreadStatus::Failed, 0) => {
                 let named = commands.iter().rev().find_map(|name| rows::step_line(name));
-                named.unwrap_or_else(|| "Working".into())
+                let wakes = thread
+                    .waiting
+                    .as_ref()
+                    .is_some_and(|it| it.until_ms.is_some());
+                let otherwise = if wakes { "Waits to go on" } else { "Working" };
+                named.unwrap_or_else(|| otherwise.into())
             }
             (None, ThreadStatus::Idle | ThreadStatus::Failed, 1) => {
                 "1 agent in the background".into()

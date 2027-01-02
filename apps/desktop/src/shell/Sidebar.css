@@ -197,6 +197,11 @@
   display: grid;
 }
 
+/* A little larger than the folder, in the same place, so the names under each other line up. */
+.sidebar-folder > .project-icon {
+  margin: -1px;
+}
+
 /* The folder row is one button over the row's full height, up to the + and … buttons. */
 .sidebar-folder-toggle {
   gap: 8px;

@@ -562,6 +562,26 @@ describe("folding a project", () => {
     expect(view.getByRole("button", { name: /^Feresa/ }).closest("section")!.classList.contains("sidebar-folder-current")).toBe(false);
   });
 
+  it("says on the folded row that one waits only when none runs, and keeps the project's own icon", () => {
+    const icon = "data:image/png;base64,AAAA";
+    const waiting = { until_ms: Date.now() + 60_000 };
+    const { folder } = renderSidebar({
+      projects: [project("p1", "Feresa", { collapsed: true, icon }), project("p2", "Lockbox", { position: 1, collapsed: true })],
+      sessions: [
+        session("s1", "p1", 0, { waiting, status: "running" }),
+        session("s2", "p1", 1),
+        session("s3", "p2", 2, { waiting }),
+        session("s4", "p2", 3, { status: "running" }),
+      ],
+      unread: ["s2"],
+    });
+    within(folder("Feresa")).getByRole("img", { name: "A session is waiting, unread" });
+    expect(folder("Feresa").querySelector<HTMLImageElement>(".project-icon")!.src).toBe(icon);
+    expect(folder("Feresa").querySelector(".sidebar-folder .icon")).toBeNull();
+    within(folder("Lockbox")).getByRole("img", { name: "A session is running" });
+    expect(folder("Lockbox").querySelector(".sidebar-folder .icon")).not.toBeNull();
+  });
+
   it("drags a folded project as one row", () => {
     const { folder, calls } = renderSidebar({
       projects: [project("p1", "Feresa", { collapsed: true }), project("p2", "Lockbox", { position: 1 })],

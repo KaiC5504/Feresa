@@ -17,9 +17,10 @@ pub(crate) const MAX_PAGE: u32 = 1000;
 #[derive(Debug, Clone)]
 pub struct Policy {
     pub idle_timeout: Duration,
-    /// The same for an agent with a command still running in the background, which would end with
-    /// it. Not without end, since a dev server or a watcher never ends by itself; and no longer
-    /// than `idle_timeout` once the owner is done with the session.
+    /// The same for an agent with a server or a watcher still running in the background, which would
+    /// end with it. Not without end, as those never end by themselves; and no longer than
+    /// `idle_timeout` once the owner is done with the session. One that waits for anything is not
+    /// idle.
     pub background_timeout: Duration,
     pub max_idle_agents: usize,
     /// How long `thread.context` waits for the agent's report before answering with the last
@@ -34,6 +35,9 @@ pub struct Policy {
     /// How often the commands a chat waits for are looked at for one that keeps a port open. One
     /// that does so twice in a row is a server.
     pub servers_every: Duration,
+    /// How long after its time a wake-up that has not come is still waited for. Claude Code starts one
+    /// up to some minutes late.
+    pub wake_up_grace: Duration,
     /// How long a new agent waits for the chat's earlier one to exit. A killed process can take many
     /// seconds to end on a busy PC, and the chat does not try again by itself. Opening the chat
     /// can wait for this too.
@@ -54,6 +58,7 @@ impl Default for Policy {
             max_tape_bytes: 1 << 30,
             unread_timeout: Duration::from_secs(2 * 60),
             servers_every: Duration::from_secs(30),
+            wake_up_grace: Duration::from_secs(10 * 60),
             earlier_timeout: Duration::from_secs(20),
             load_every: Duration::from_secs(2),
             load_hold: Duration::from_secs(30),
@@ -62,7 +67,7 @@ impl Default for Policy {
 }
 
 /// An agent with nothing to do. One under Remote Control never times out, since the phone may
-/// drive it at any time, but it still counts toward the limit. One with work in the background
+/// drive it at any time, but it still counts toward the limit. One with a server in the background
 /// does not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Idle {

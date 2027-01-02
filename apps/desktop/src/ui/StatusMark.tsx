@@ -3,16 +3,26 @@ import type { SessionStatus } from "../protocol/SessionStatus";
 import { Twinkle } from "./Twinkle";
 import "./StatusMark.css";
 
+/** A session's or chat's status, or that it rests while something it waits for goes on. */
+export type MarkStatus = SessionStatus | "waiting";
 /** What a mark can show: a status, or a turn that ended and has not been seen. */
-export type MarkState = SessionStatus | "finished";
+export type MarkState = MarkStatus | "finished";
 
 const words: Record<MarkState, string> = {
   running: "Running",
+  waiting: "Waiting",
   needs_you: "Needs you",
   finished: "Finished",
   failed: "Failed",
   idle: "Idle",
 };
+
+/** The running mark's star: `r` from its centre to each tip. */
+function star(x: number, y: number, r: number): string {
+  const [a, b] = [0.134 * r, 0.353 * r];
+  const curve = (...to: number[]) => `C${to.map((n, i) => (n + (i % 2 === 0 ? x : y)).toFixed(2)).join(" ")}`;
+  return `M${x} ${(y - r).toFixed(2)}${curve(a, -b, b, -a, r, 0)}${curve(b, a, a, b, 0, r)}${curve(-a, b, -b, a, -r, 0)}${curve(-b, -a, -a, -b, 0, -r)}Z`;
+}
 
 // Each fills the 16 box with the mark's own colour.
 const shapes: Record<MarkState, () => JSX.Element> = {
@@ -28,6 +38,14 @@ const shapes: Record<MarkState, () => JSX.Element> = {
         d="M13.2 0.4C13.63 2.31 14.29 2.97 16.2 3.4C14.29 3.83 13.63 4.49 13.2 6.4C12.77 4.49 12.11 3.83 10.2 3.4C12.11 2.97 12.77 2.31 13.2 0.4Z"
       />
     </>
+  ),
+  // Each star is as large as the running one on average, which shrinks as it twinkles, and is cut out
+  // from the inside: a stroke along its outline would make it larger.
+  waiting: () => (
+    <svg viewBox="0 0 16 16">
+      <path fill-rule="evenodd" d={star(6.6, 9.2, 5.8) + star(6.6, 9.2, 3.2)} />
+      <path fill-rule="evenodd" d={star(13.2, 3.4, 2.7) + star(13.2, 3.4, 1.3)} />
+    </svg>
   ),
   needs_you: () => (
     <svg viewBox="0 0 16 16">
@@ -53,9 +71,9 @@ const shapes: Record<MarkState, () => JSX.Element> = {
   ),
 };
 
-/** A session's or chat's status as the night sky: twinkling stars, a moon, a ringed planet, a falling star, a point. */
+/** A session's or chat's status as the night sky: twinkling stars, hollow stars, a moon, a ringed planet, a falling star, a point. */
 export function StatusMark(props: {
-  status: SessionStatus;
+  status: MarkStatus;
   unread?: boolean;
   /** Said instead of the state's own word. */
   label?: string;

@@ -43,6 +43,7 @@ pub mod paths;
 mod phone;
 mod prefs;
 mod programs;
+mod project_icons;
 mod rewind;
 pub mod router;
 pub mod runs;
@@ -82,7 +83,7 @@ use feresa_agents::host::{HelperOptions, HostKind, LocalHost, ProcessHost, take_
 use feresa_link::Links;
 use feresa_link::net::Bind;
 use feresa_protocol::{
-    DeviceKind, OnSessionChanged, PROTOCOL_VERSION, RpcError, Session, SessionId,
+    DeviceKind, OnProjectChanged, OnSessionChanged, PROTOCOL_VERSION, RpcError, Session, SessionId,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
@@ -356,6 +357,7 @@ pub struct Core {
     pub(crate) runs: Runs,
     pub(crate) updates: Updates,
     pub(crate) phones: Phones,
+    pub(crate) icons: Arc<project_icons::Icons>,
     pub(crate) load: Arc<LoadMonitor>,
     pub(crate) browser: BrowserUse,
     pub(crate) commands: made::Commands,
@@ -423,14 +425,19 @@ impl Core {
         f: impl FnOnce(&mut rusqlite::Connection, &mut Outbox) -> anyhow::Result<T> + Send + 'static,
     ) -> anyhow::Result<T> {
         let (events, threads) = (self.events.clone(), self.threads.clone());
+        let icons = self.icons.clone();
         self.store
             .call(move |db| {
                 let mut outbox = Outbox::default();
                 let value = f(db, &mut outbox)?;
                 let of_a_session = outbox.tells_of::<OnSessionChanged>();
+                let of_a_project = outbox.tells_of::<OnProjectChanged>();
                 events.publish(outbox);
                 if of_a_session {
                     threads.session_changed();
+                }
+                if of_a_project {
+                    icons.look_again();
                 }
                 Ok(value)
             })
@@ -748,6 +755,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         runs: Runs::default(),
         updates: Updates::default(),
         phones,
+        icons: Arc::default(),
         load,
         browser: BrowserUse::default(),
         commands: made::Commands::default(),
@@ -810,6 +818,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         tokio::spawn(runs::show_tasks(core.clone())),
         tokio::spawn(programs::keep_telling(core.clone())),
         tokio::spawn(updates::keep_sending(core.clone())),
+        tokio::spawn(project_icons::keep(core.clone())),
     ];
     background.extend(backups);
     let of_work = core.clone();

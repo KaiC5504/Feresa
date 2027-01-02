@@ -8,7 +8,6 @@ mod chat;
 mod everywhere;
 pub(crate) mod files;
 mod home;
-mod icons;
 mod link;
 mod live;
 mod log;
@@ -124,7 +123,6 @@ pub(crate) struct Phones {
     apple_base: Option<String>,
     apple: OnceLock<Apple>,
     pulls: pulls::Pulls,
-    icons: icons::Icons,
     files: files::Files,
     everywhere: everywhere::Everywhere,
     /// Told whenever what stands in the way of a notification may have changed.
@@ -170,7 +168,6 @@ struct Running {
     endpoint: Option<Endpoint>,
     home: Option<AbortHandle>,
     pulls: Option<AbortHandle>,
-    icons: Option<AbortHandle>,
 }
 
 /// Everything a push needs that is not in what it says.
@@ -364,15 +361,11 @@ impl Phones {
             if running.home.is_none() {
                 running.home = self.spawn(home::keep(core.clone(), self.home.clone()));
                 running.pulls = self.spawn(pulls::keep(core.clone()));
-                running.icons = self.spawn(icons::keep(core.clone()));
             }
         } else if let Some(home) = running.home.take() {
             home.abort();
-            for kept in [running.pulls.take(), running.icons.take()]
-                .into_iter()
-                .flatten()
-            {
-                kept.abort();
+            if let Some(pulls) = running.pulls.take() {
+                pulls.abort();
             }
             self.home.send_replace(None);
         }

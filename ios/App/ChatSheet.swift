@@ -62,7 +62,7 @@ struct ChatSheet: View {
                     if chat.threadId != thread { model.path.append(.chat(thread: chat.threadId)) }
                 } label: {
                     HStack(spacing: 12) {
-                        StatusMark(kind: chat.mark.kind)
+                        StatusMark(kind: model.kind(chat.mark, of: chat.threadId))
                         Text(chat.title).type(16).lineLimit(1)
                         Spacer(minLength: 0)
                         if chat.threadId == thread { Text("This one").type(14).foregroundStyle(Color.text3) }

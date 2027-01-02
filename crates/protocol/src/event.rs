@@ -11,6 +11,10 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(optional_fields)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "each is applied and sent at once, never kept in numbers"
+)]
 pub enum ThreadEvent {
     /// Replaces the item with that id. A new one goes to the end, but before the queued messages
     /// there, which so stay last in the order they go out; a new queued message goes after them.

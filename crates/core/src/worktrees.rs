@@ -1687,6 +1687,7 @@ mod tests {
             position: 0,
             collapsed: false,
             chats: false,
+            icon: None,
             created_ms: 0,
         }
     }
@@ -1710,6 +1711,7 @@ mod tests {
             pinned: false,
             archived: false,
             status: feresa_protocol::SessionStatus::Idle,
+            waiting: None,
             unread: false,
             position: 0,
             pinned_position: None,

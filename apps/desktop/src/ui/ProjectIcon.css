@@ -1,0 +1,9 @@
+.project-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 4.5px;
+  /* A shadow set inside it would lie under the picture. */
+  outline: 1px solid var(--line-2);
+  outline-offset: -1px;
+}

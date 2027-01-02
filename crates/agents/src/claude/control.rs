@@ -39,6 +39,9 @@ const AFTER_TOOL: &str = "after-tool";
 const AFTER_FAILURE: &str = "after-failure";
 const BEFORE_OTHER: &str = "before-other";
 const AGENT_START: &str = "agent-start";
+/// Its input is the only place that lists the wake-ups the session has set. The driver reads it
+/// itself.
+pub(super) const TURN_STOP: &str = "turn-stop";
 /// The tools that can start something heavy, and those that move the chat to another folder.
 const AFTER_TOOLS: &str = "Bash|PowerShell|Agent|Task|EnterWorktree|ExitWorktree";
 const WORK_TOOLS: &str = "Edit|MultiEdit|Write|NotebookEdit|Agent|Task|EnterWorktree";
@@ -171,6 +174,10 @@ pub fn initialize() -> Value {
             "SubagentStart": [{
                 "hookCallbackIds": [AGENT_START],
                 "timeout": 10,
+            }],
+            "Stop": [{
+                "hookCallbackIds": [TURN_STOP],
+                "timeout": 2,
             }],
         },
     })

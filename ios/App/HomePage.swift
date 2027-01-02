@@ -1,8 +1,8 @@
 import FeresaLink
 import SwiftUI
 
-/// Whether anything waits for the owner, then what goes on, then the quiet sessions folded by project, then those of
-/// devices that are off.
+/// Whether anything waits for the owner, then what goes on, then what waits for something else, then the quiet sessions
+/// folded by project, then those of devices that are off.
 struct HomePage: View {
     @Environment(Model.self) private var model
     /// The projects whose quiet sessions show.
@@ -15,6 +15,7 @@ struct HomePage: View {
     var body: some View {
         let waits = model.waits
         let live = model.live(without: waits)
+        let working = live.filter { !$0.isWaiting }, waiting = live.filter(\.isWaiting)
         let quiet = model.quiet(without: waits)
         let off = model.offGroups
         VStack(spacing: 0) {
@@ -31,7 +32,14 @@ struct HomePage: View {
                             WaitingEntry(message: $0).transition(.scale(scale: 0.9).combined(with: .opacity))
                         }
                     }
-                    if !live.isEmpty { card(live).transition(.scale(scale: 0.96).combined(with: .opacity)) }
+                    if !working.isEmpty { card(working).padding(.top, 16).transition(.scale(scale: 0.96).combined(with: .opacity)) }
+                    if !waiting.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            GroupTitle(name: "Waiting")
+                            card(waiting)
+                        }
+                        .transition(.scale(scale: 0.96).combined(with: .opacity))
+                    }
                     if !quiet.isEmpty { QuietCard(groups: quiet, open: $open, opened: $opened).transition(.scale(scale: 0.96).combined(with: .opacity)) }
                     ForEach(off) { group in
                         fold(group).transition(.scale(scale: 0.96).combined(with: .opacity))
@@ -57,14 +65,13 @@ struct HomePage: View {
     /// It would stand over the cover, over what waits and over another page.
     private var canAsk: Bool { model.isAt(.home) && !model.lock.covers && model.asking == nil }
 
-    private func card(_ live: [HomeSession]) -> some View {
+    private func card(_ sessions: [HomeSession]) -> some View {
         VStack(spacing: 0) {
-            ForEach(live, id: \.sessionId) { session in
-                SessionRow(session: session, device: nil, isFirst: session.sessionId == live.first?.sessionId)
+            ForEach(sessions, id: \.sessionId) { session in
+                SessionRow(session: session, device: nil, isFirst: session.sessionId == sessions.first?.sessionId)
             }
         }
         .listCard()
-        .padding(.top, 16)
     }
 
     private func fold(_ group: OffGroup) -> some View {
@@ -193,10 +200,21 @@ struct ProjectGroup: Identifiable {
     let id: String
     let name: String
     let sessions: [HomeSession]
-    var icon: String? { sessions.lazy.compactMap(\.icon).first }
+}
+
+extension HomeSession {
+    /// Nobody has to do anything: it goes on by itself once what it waits for is there.
+    var isWaiting: Bool { waits != nil && group == .working }
 }
 
 extension Model {
+    /// The mark of a chat, which does not work while its session waits.
+    func kind(_ mark: Mark, of thread: String) -> StatusMark.Kind {
+        guard mark != .needsYou, mark != .failed,
+              home.sessions.contains(where: { $0.threadId == thread && $0.isWaiting && !isOff($0) }) else { return mark.kind }
+        return .waiting
+    }
+
     /// Everything that waits for the owner, the one that has waited longest first. What a device that is off asks can't be
     /// answered, and is with its sessions below.
     var waits: [Ask] {
@@ -209,7 +227,7 @@ extension Model {
         return !open.isEmpty && open.allSatisfy { unsent.contains($0.itemId) || answering[$0.itemId] != nil }
     }
 
-    /// What has ended since the owner last looked, then what works. A session that waits is on the card above and not here as well.
+    /// What has ended since the owner last looked, then what works or waits. A session that asks is on the card above and not here as well.
     func live(without waits: [Ask]) -> [HomeSession] {
         let rest = below(waits).filter { $0.group != .quiet }
         return rest.filter { $0.group == .unread } + rest.filter { $0.group != .unread }
@@ -235,7 +253,7 @@ extension Model {
     /// What needs the owner or has ended, in the title's words, and the rest of what goes on.
     func headline(waits: [Ask], live: [HomeSession]) -> (title: String?, below: String?) {
         let failed = live.count { $0.mark == .failed }, finished = live.count { $0.group == .unread } - failed
-        let working = live.count { $0.group == .working }
+        let waiting = live.count(where: \.isWaiting), working = live.count { $0.group == .working } - waiting
         var parts: [String] = []
         if !waits.isEmpty { parts.append(waits.count == 1 ? "1 needs you" : "\(waits.count) need you") }
         let refused = home.waiting.count { $0.refused != nil }
@@ -244,6 +262,7 @@ extension Model {
         if finished > 0 { parts.append("\(finished) finished") }
         let title = parts.first
         if working > 0 { parts.append("\(working) working") }
+        if waiting > 0 { parts.append("\(waiting) waiting") }
         let rest = parts.dropFirst(title == nil ? 0 : 1).joined(separator: ", ")
         return (title, rest.isEmpty ? nil : rest)
     }

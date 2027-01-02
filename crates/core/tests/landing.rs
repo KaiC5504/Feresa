@@ -437,10 +437,14 @@ impl Work {
     }
 
     async fn is_safe(&mut self) -> bool {
+        self.now().await.safe_to_remove
+    }
+
+    async fn now(&mut self) -> Session {
         let params = SessionListParams { project_id: None };
         let sessions = self.client.call::<SessionList>(params).await.unwrap();
-        let session = sessions.iter().find(|it| it.id == self.session.id);
-        session.unwrap().safe_to_remove
+        let mut sessions = sessions.into_iter();
+        sessions.find(|it| it.id == self.session.id).unwrap()
     }
 
     /// GitHub has the work on its main branch, for the next fetch.
@@ -801,11 +805,14 @@ async fn a_session_is_safe_to_remove_only_once_the_merge_and_its_command_are_don
     assert!(report.text().starts_with("Not safe to remove yet"));
     work.ends_turn().await;
     assert!(!work.is_safe().await);
+    let waits = work.now().await.waiting.and_then(|it| it.what);
+    assert_eq!(waits.as_deref(), Some("the checks of #12"));
 
     work.is_on_github();
     pull_is("OPEN", &work.head, &[PASSED]);
     work.until_line("Merged #12").await;
     assert!(!work.is_safe().await);
+    assert_eq!(work.now().await.waiting, None);
     let report = work.finishes().await;
     assert!(!report.safe && report.later, "{report:?}");
     assert!(report.left[0].contains("after a merge"), "{report:?}");
