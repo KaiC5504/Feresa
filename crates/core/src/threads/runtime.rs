@@ -1,4 +1,5 @@
 mod clock;
+mod held;
 mod queue;
 mod rewind;
 mod sleep;
@@ -21,17 +22,17 @@ use feresa_agents::{
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, BackgroundTask, Compacted, ContextReport, Decision, Empty,
-    FileAttachment, ImageInput, Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged,
-    OnThreadAlert, OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId,
-    SlashCommand, StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta,
-    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolResult, ToolStep,
-    TurnId, TurnOutcome, UPDATING,
+    FileAttachment, HeldCheck, ImageInput, Item, ItemBody, ItemId, McpServer, NoticeKind,
+    OnSessionChanged, OnThreadAlert, OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError,
+    SessionId, SlashCommand, StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId,
+    ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolResult,
+    ToolStep, TurnId, TurnOutcome, UPDATING,
 };
 use rusqlite::Connection;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use super::agents::Listed;
@@ -93,15 +94,13 @@ fn held(steps: &mut Steps, servers: &[McpServer], ask: &HookAsk) -> Option<Strin
     Some(text.to_owned())
 }
 
-/// Has the owner decide on what is held, if anything, and keeps whose code it is until they do.
-fn asks_owner(held_code: &mut Vec<Held>, held: Option<Held>) -> HookAnswer {
+/// Has the owner decide on what is held, if anything, and keeps what it is until they do.
+fn asks_owner(held_calls: &mut Vec<Held>, held: Option<Held>) -> HookAnswer {
     let Some(held) = held else {
         return HookAnswer::Nothing;
     };
     let why = held.why.clone();
-    if !held.code.is_empty() {
-        held_code.push(held);
-    }
+    held_calls.push(held);
     HookAnswer::Ask(why)
 }
 
@@ -273,8 +272,11 @@ struct ThreadTask {
     /// What the load monitor knows of this chat: whether it works, and its agent's process.
     at_work: Option<Option<u32>>,
     steps: Steps,
-    /// The commands that wait for the owner because of others' code.
-    held_code: Vec<Held>,
+    /// The commands that wait for the owner.
+    held_calls: Vec<Held>,
+    /// The separate Claudes that read them, each by its card.
+    checking: JoinSet<(ItemId, HeldCheck)>,
+    checks: HashMap<ItemId, AbortHandle>,
     /// The agent's process whose programs are followed.
     followed: Option<u32>,
     /// Copies of the files at a message, made one after the other; and that they take too long here.
@@ -345,6 +347,7 @@ pub(super) async fn run(
             () = until(overdue) => task.passed_over().await,
             () = until(look_at) => task.look_for_servers().await,
             Some(_) = task.taking.join_next() => task.copied().await,
+            Some(done) = task.checking.join_next() => task.checked(done).await,
         }
         task.tell_monitor();
         // Whatever is still queued is answered, so a caller never has to guess whether its
@@ -454,7 +457,9 @@ impl ThreadTask {
             save_waiting: false,
             at_work: None,
             steps: Steps::default(),
-            held_code: Vec::new(),
+            held_calls: Vec::new(),
+            checking: JoinSet::new(),
+            checks: HashMap::new(),
             followed: None,
             taking: JoinSet::new(),
             one_point: Arc::default(),
@@ -697,6 +702,7 @@ impl ThreadTask {
                 tracing::warn!("Remote Control stays on: {}", err.message);
             }
         }
+        self.check_held().await;
         // Timers from the old core start again from zero.
         self.set_idle(true);
         true
@@ -1012,6 +1018,7 @@ impl ThreadTask {
                 Ok(Empty {})
             }
             Act::RemoteControl(enabled) => self.remote_control(enabled).await,
+            Act::CheckAgain(item_id) => self.check_again(&item_id).await,
             Act::Answer(item_id, answer) => {
                 let code = self.code_allowed(&item_id, &answer);
                 let answered = self.answer(item_id, answer);
@@ -1162,7 +1169,7 @@ impl ThreadTask {
                         core.programs.asked(&self.id, &ask);
                     }
                     match held {
-                        Ok(held) => asks_owner(&mut self.held_code, held),
+                        Ok(held) => asks_owner(&mut self.held_calls, held),
                         Err(_) => HookAnswer::Refuse(TOO_SLOW.into()),
                     }
                 }
@@ -1176,7 +1183,7 @@ impl ThreadTask {
                 HookAnswer::Tell(areas::for_agents(here.unwrap_or_default()))
             }
             HookPoint::BeforeOther => match judged_elsewhere(&core, &self.session_id, &ask).await {
-                Ok(held) => asks_owner(&mut self.held_code, held),
+                Ok(held) => asks_owner(&mut self.held_calls, held),
                 Err(reason) => HookAnswer::Refuse(reason),
             },
             HookPoint::BeforeWeb => {
@@ -1316,6 +1323,7 @@ impl ThreadTask {
         }
         if let ThreadEvent::Upsert { item } = &mut event {
             self.name_kept_issues(item).await;
+            self.keep_check(item);
         }
         self.answered(&event);
         if let ThreadEvent::Upsert { item } = &event {
@@ -1373,6 +1381,9 @@ impl ThreadTask {
             self.leave_out().await;
         }
         self.emit(event).await;
+        if prompt.is_some() {
+            self.check_held().await;
+        }
         if started {
             self.clock_on().await;
         }
@@ -2290,7 +2301,7 @@ impl ThreadTask {
         match step.kind {
             ToolKind::Read => {
                 if let Some(file) = path("file_path") {
-                    outside::file_read(core, session, file).await;
+                    outside::file_read(core, session, &id.0, file).await;
                 }
             }
             ToolKind::Write => {
@@ -2302,9 +2313,9 @@ impl ThreadTask {
             ToolKind::Search if step.input["output_mode"] == "content" => {
                 let folder = path("path")
                     .map_or_else(|| Path::new(&self.workdir).to_owned(), Path::to_owned);
-                outside::file_read(core, session, &folder).await;
+                outside::file_read(core, session, &id.0, &folder).await;
                 if let Some(ToolResult::Text { text, .. }) = &step.result {
-                    outside::lines_found(core, session, &folder, text).await;
+                    outside::lines_found(core, session, &id.0, &folder, text).await;
                 }
             }
             _ => {}
@@ -2320,10 +2331,10 @@ impl ThreadTask {
         let detail = asked.detail.as_deref().unwrap_or_default();
         let its = |held: &Held| detail.starts_with(&held.why);
         // An older one with the same words can be of a command whose card is gone.
-        let Some(at) = self.held_code.iter().rposition(its) else {
+        let Some(at) = self.held_calls.iter().rposition(its) else {
             return Vec::new();
         };
-        let held = self.held_code.remove(at);
+        let held = self.held_calls.remove(at);
         match answer {
             Answer::Approval(Decision::Allowed | Decision::AllowedForSession) => held.code,
             _ => Vec::new(),
@@ -2417,6 +2428,11 @@ impl ThreadTask {
         let running_before = were_running.len();
         if let Err(err) = self.state.apply(seq, &event) {
             tracing::warn!(thread = %self.id.0, "an event did not apply: {err}");
+        }
+        if let ThreadEvent::Upsert { item } = &event
+            && !is_waiting(&item.body)
+        {
+            self.settled(item);
         }
         self.storage.touched(&event, &self.state);
         self.publish(ThreadEventData {

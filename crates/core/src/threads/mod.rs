@@ -246,6 +246,8 @@ pub(crate) enum Act {
     SetMode(String),
     RemoteControl(bool),
     Answer(ItemId, Answer),
+    /// Has the held command of this card read once more.
+    CheckAgain(ItemId),
 }
 
 /// What the owner does with a message that is still queued.

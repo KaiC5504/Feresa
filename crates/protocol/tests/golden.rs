@@ -713,6 +713,7 @@ fn method_names_are_unique_and_match_the_table() {
         "thread.set_model",
         "thread.set_mode",
         "thread.answer_approval",
+        "thread.check_held",
         "thread.answer_question",
         "thread.answer_plan",
         "files.search",

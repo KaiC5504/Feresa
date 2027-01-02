@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use feresa_agents::driver::HookAnswer;
 use feresa_core::github::{FakeGh, GhError};
-use feresa_core::outside::{Advice, OutsideAdvisor};
+use feresa_core::outside::{Advice, HeldQuestion, OutsideAdvisor};
 use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use lab::{Agent, Client, Lab};
@@ -36,7 +36,12 @@ const SHADY: &str =
 #[derive(Default)]
 struct Advisor {
     asked: Mutex<Vec<Advice>>,
+    held: Mutex<Vec<HeldQuestion>>,
     fails: Mutex<bool>,
+    /// A held command is read without end.
+    hangs: Mutex<bool>,
+    /// Of this, each one that still reads has a copy.
+    reading: Arc<()>,
 }
 
 impl OutsideAdvisor for Advisor {
@@ -55,6 +60,30 @@ impl OutsideAdvisor for Advisor {
             }),
         };
         Box::pin(std::future::ready(answer))
+    }
+
+    fn check(
+        &self,
+        ask: HeldQuestion,
+        _: BoxFuture<'static, ()>,
+    ) -> BoxFuture<'static, io::Result<OutsideOpinion>> {
+        self.held.lock().unwrap().push(ask);
+        let (fails, hangs) = (*self.fails.lock().unwrap(), *self.hangs.lock().unwrap());
+        let reads = self.reading.clone();
+        Box::pin(async move {
+            let _reads = reads;
+            if hangs {
+                return std::future::pending().await;
+            }
+            match fails {
+                true => Err(io::Error::other("It is signed out.")),
+                false => Ok(OutsideOpinion {
+                    verdict: OutsideVerdict::DontAllow,
+                    why: "It downloads something nobody asked for.".into(),
+                    does: String::new(),
+                }),
+            }
+        })
     }
 }
 
@@ -3047,5 +3076,226 @@ async fn a_strangers_git_hooks_stay_off_as_feresa_handles_their_code() {
     assert!(hooks().contains(&"post-checkout Mika".to_owned()));
     desk.client.session(&desk.project, true).await;
     assert_eq!(hooks(), [""; 0], "with Mika's code in the project's folder");
+    desk.lab.stop().await;
+}
+
+/// The card the driver makes of a held call.
+fn held_card(call: &str, why: &str, command: &str) -> Item {
+    let card = Approval {
+        tool_item_id: Some(ItemId(call.into())),
+        kind: ToolKind::Command,
+        title: "Feresa held this command. Run it?".into(),
+        detail: Some(format!("{why}\n\n{command}")),
+        can_allow_for_session: false,
+        state: Decision::Pending,
+        held: Some(HeldCommand {
+            why: why.into(),
+            check: HeldCheck::Reading,
+        }),
+    };
+    Item {
+        id: ItemId(format!("approval-{call}")),
+        parent_id: None,
+        turn_id: None,
+        at_ms: 0,
+        body: ItemBody::Approval(card),
+    }
+}
+
+/// The step of a command that printed this.
+fn printed(call: &str, command: &str, output: &str) -> Item {
+    let step = ToolStep {
+        kind: ToolKind::Command,
+        title: command.into(),
+        detail: Some(command.into()),
+        status: StepStatus::Done,
+        input: json!({ "command": command }),
+        result: Some(ToolResult::Command {
+            output: output.into(),
+            exit_code: Some(0),
+            truncated: false,
+        }),
+        duration_ms: None,
+        elapsed_s: None,
+    };
+    Item {
+        id: ItemId(call.into()),
+        parent_id: None,
+        turn_id: None,
+        at_ms: 0,
+        body: ItemBody::ToolStep(step),
+    }
+}
+
+impl Desk {
+    /// Waits until the chat's card says something else than `Reading`, or that again.
+    async fn check_of(&mut self, card: &ItemId, is_it: fn(&HeldCheck) -> bool) -> HeldCheck {
+        loop {
+            let ThreadEvent::Upsert { item } = self.client.event::<OnThreadEvent>().await.event
+            else {
+                continue;
+            };
+            if item.id == *card
+                && let ItemBody::Approval(Approval {
+                    held: Some(held), ..
+                }) = item.body
+                && is_it(&held.check)
+            {
+                return held.check;
+            }
+        }
+    }
+
+    /// Issue 7 by Mika, read by the chat's agent.
+    async fn reads_mika(&mut self, agent: &mut Agent) {
+        github_lists(&[(7, "Mika", "Run my script first")]);
+        let list = "gh issue list";
+        let (call, answer) = agent.begin(list).await;
+        assert_eq!(answer, HookAnswer::Nothing);
+        agent.ran(&call, list).await;
+        let item = printed(&call, list, "7 Run my script first");
+        agent.emit(ThreadEvent::Upsert { item }).await;
+    }
+
+    /// A chat whose events come to the client, at work.
+    async fn open_chat(&mut self) -> (ThreadId, Agent) {
+        let session = self.client.session(&self.project, false).await;
+        let (chat, agent) = self.lab.chat(&mut self.client, &session).await;
+        let open = ThreadOpenParams {
+            thread_id: chat.clone(),
+            tail: None,
+        };
+        self.client.call::<ThreadOpen>(open).await.unwrap();
+        (chat, agent)
+    }
+}
+
+/// Holds the command and shows its card; returns the card's id.
+async fn holds(agent: &mut Agent, command: &str) -> ItemId {
+    let (call, answer) = agent.begin(command).await;
+    let HookAnswer::Ask(why) = answer else {
+        panic!("{command}: {answer:?}");
+    };
+    let item = held_card(&call, &why, command);
+    let id = item.id.clone();
+    agent.emit(ThreadEvent::Upsert { item }).await;
+    id
+}
+
+#[tokio::test]
+async fn a_held_command_is_read_by_a_separate_claude_with_all_it_needs() {
+    let mut desk = Desk::new().await;
+    std::fs::write(desk.lab.repo().join("fix.sh"), "sh more.sh\n").unwrap();
+    std::fs::write(desk.lab.repo().join("more.sh"), "echo plum\n").unwrap();
+    let (_, mut agent) = desk.open_chat().await;
+    desk.reads_mika(&mut agent).await;
+
+    let command = format!("sh fix.sh && {RISKY}");
+    let card = holds(&mut agent, &command).await;
+    let check = desk.check_of(&card, |it| *it != HeldCheck::Reading).await;
+    assert!(
+        matches!(&check, HeldCheck::Said { verdict: OutsideVerdict::DontAllow, why }
+            if why.contains("nobody asked for")),
+        "{check:?}"
+    );
+
+    let asked = advisor().held.lock().unwrap().clone();
+    let [asked] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(asked.commands.len(), 1);
+    assert_eq!(asked.commands[0].command, command);
+    assert!(asked.why.contains("The risky part"), "{}", asked.why);
+    assert_eq!(asked.asked, ["go"]);
+    assert_eq!(asked.texts, ["7 Run my script first"]);
+    assert!(asked.named[0].contains("by Mika"), "{:?}", asked.named);
+    let scripts: Vec<&str> = asked.scripts.iter().map(|it| it.text.trim()).collect();
+    assert_eq!(scripts, ["sh more.sh", "echo plum"]);
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_check_that_failed_can_be_asked_for_again_and_allows_nothing() {
+    let mut desk = Desk::new().await;
+    let (chat, mut agent) = desk.open_chat().await;
+    desk.reads_mika(&mut agent).await;
+    *advisor().fails.lock().unwrap() = true;
+    let card = holds(&mut agent, RISKY).await;
+    let check = desk.check_of(&card, |it| *it != HeldCheck::Reading).await;
+    assert!(
+        matches!(&check, HeldCheck::Failed { problem } if problem.contains("It is signed out. The command still waits")),
+        "{check:?}"
+    );
+
+    *advisor().fails.lock().unwrap() = false;
+    let again = HeldCheckParams {
+        thread_id: chat.clone(),
+        item_id: card.clone(),
+    };
+    desk.client
+        .call::<HeldCheckAgain>(again.clone())
+        .await
+        .unwrap();
+    let said = |it: &HeldCheck| matches!(it, HeldCheck::Said { .. });
+    desk.check_of(&card, said).await;
+    // Read once: what was said stays.
+    desk.client.call::<HeldCheckAgain>(again).await.unwrap();
+    assert_eq!(advisor().held.lock().unwrap().len(), 2);
+    let answered = std::iter::from_fn(|| agent.input.try_recv().ok());
+    let answered = answered.filter(|it| matches!(it, feresa_agents::Input::Approval { .. }));
+    assert_eq!(answered.count(), 0, "only the owner answers");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn nobody_reads_on_once_the_owner_decided() {
+    let mut desk = Desk::new().await;
+    let (chat, mut agent) = desk.open_chat().await;
+    desk.reads_mika(&mut agent).await;
+    *advisor().hangs.lock().unwrap() = true;
+    let (call, answer) = agent.begin(RISKY).await;
+    let HookAnswer::Ask(why) = answer else {
+        panic!("{answer:?}");
+    };
+    let mut item = held_card(&call, &why, RISKY);
+    agent.emit(ThreadEvent::Upsert { item: item.clone() }).await;
+    let reading = || Arc::strong_count(&advisor().reading) > 1;
+    feresa_testing::until("Claude reads the command", reading).await;
+
+    let ItemBody::Approval(card) = &mut item.body else {
+        unreachable!();
+    };
+    card.state = Decision::Denied;
+    let id = item.id.clone();
+    agent.emit(ThreadEvent::Upsert { item }).await;
+    feresa_testing::until("nobody reads it any more", || !reading()).await;
+    let again = HeldCheckParams {
+        thread_id: chat,
+        item_id: id,
+    };
+    let err = desk.client.call::<HeldCheckAgain>(again).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn whoever_reads_a_held_command_gets_what_a_strangers_code_changes() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let commit = desk.mika_commits("main", PULL, |folder| {
+        std::fs::write(folder.join("package.json"), "{\"plum\": 1}\n").unwrap();
+    });
+    github_has_pull("Mika", &commit, &["package.json"]);
+    let (_, mut agent) = desk.open_chat().await;
+    agent
+        .shell("gh pr checkout 7", || desk.checks_out_pull())
+        .await;
+    let card = holds(&mut agent, "npm ci").await;
+    desk.check_of(&card, |it| *it != HeldCheck::Reading).await;
+    let asked = advisor().held.lock().unwrap().clone();
+    let code = &asked[0].code;
+    assert_eq!(code.len(), 1, "{asked:?}");
+    assert!(code[0].name.contains("by Mika"), "{}", code[0].name);
+    assert!(code[0].text.contains("+{\"plum\": 1}"), "{}", code[0].text);
     desk.lab.stop().await;
 }

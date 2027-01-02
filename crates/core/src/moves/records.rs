@@ -55,6 +55,9 @@ pub struct Records {
     /// `None` from a Feresa that keeps none.
     #[serde(default)]
     pub outside_undecided: Option<Vec<outside::Undecided>>,
+    /// The calls that gave its agents a stranger's text, the newest first.
+    #[serde(default)]
+    pub outside_calls: Vec<String>,
     #[serde(default)]
     pub outside_printed: Vec<outside::Printed>,
 }
@@ -143,6 +146,7 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
         outside_code: outside::code_of(db, id)?,
         outside_commits: outside::commits_in(db, id)?,
         outside_undecided: Some(outside::undecided_in(db, id)?),
+        outside_calls: outside::calls_that_gave(db, id)?,
         outside_printed: outside::printed(db, id)?,
         session,
     })
@@ -267,6 +271,9 @@ pub fn write(
     }
     // Last, as keeping the code names that as the newest read.
     outside::has_read(tx, &sent.id, &records.outside_read)?;
+    for call in records.outside_calls.iter().rev() {
+        outside::gave(tx, &sent.id, call, &records.outside_read)?;
+    }
     outside::take_commits(
         tx,
         &records.outside_commits,

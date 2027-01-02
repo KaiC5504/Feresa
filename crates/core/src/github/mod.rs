@@ -810,6 +810,14 @@ pub(crate) async fn changed(
     changed_at(core, repo, onto, commit).await
 }
 
+/// What a pull request of any repository, `owner/repo`, changes now.
+pub(crate) async fn pull_diff(core: &Core, repo: &str, number: u32) -> Result<String, RpcError> {
+    let number = number.to_string();
+    let args = ["pr", "diff", &number, "-R", repo, "--color", "never"];
+    let said = run(core, args.map(str::to_owned).to_vec(), None).await?;
+    Ok(String::from_utf8_lossy(&said).into_owned())
+}
+
 /// The files that a commit changes, beside the branch a pull request is for.
 pub(crate) async fn changed_at(
     core: &Core,

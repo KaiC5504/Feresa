@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { ConnectionContext } from "../../client/connection";
 import { createFakeConnection } from "../../client/fake";
-import { answeredThread, CHAT_THREAD_ID, chatFixtures } from "../../dev/chatFixtures";
+import { answeredThread, CHAT_THREAD_ID, chatFixtures, chatSnapshot, heldThread } from "../../dev/chatFixtures";
 import type { ThreadEvent } from "../../protocol/ThreadEvent";
 import type { ThreadMeta } from "../../protocol/ThreadMeta";
 import "../../styles/fonts.css";
@@ -21,7 +21,7 @@ document.head.append(Object.assign(document.createElement("style"), { textConten
 
 // The chat alone in the island's place, for tests/measure/chat.spec.ts: the long fixture thread, or
 // with ?thread=tall a short one of very tall replies, or with ?thread=new one message with several
-// answers, all but the first new, or that one too with &read=none, and &before=n short turns ahead of it. With ?mount=manual it waits for chat.mount().
+// answers, all but the first new, or that one too with &read=none, and &before=n short turns ahead of it, or with ?thread=held a held command in each state. With ?mount=manual it waits for chat.mount().
 // The Latin Geist faces load first, as the app's src/main.tsx does before its first render.
 const query = new URLSearchParams(location.search);
 const seed = chatFixtures({ tall: query.get("thread") === "tall" });
@@ -37,6 +37,7 @@ if (query.get("thread") === "new") {
     thread: { ...snapshot.thread, status: "idle", read },
   };
 }
+if (query.get("thread") === "held") seed.snapshots[CHAT_THREAD_ID] = chatSnapshot(heldThread());
 const [present, setPresent] = createSignal(true, { equals: false });
 const lastId = seed.snapshots[CHAT_THREAD_ID]!.items.at(-1)!.id;
 const conn = createFakeConnection(seed);

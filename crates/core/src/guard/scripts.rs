@@ -96,6 +96,7 @@ impl Reader<'_> {
         };
         let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
         let whose = format!("the script {name}");
+        self.runs_script(&at.to_string_lossy(), &script);
         match script {
             Script::Text(text) => {
                 let kind = kind_of(&file).or(runs).or_else(|| by_line(&text));
@@ -103,7 +104,7 @@ impl Reader<'_> {
                     self.reads_in(&text, kind, &whose, at.parent());
                 }
             }
-            Script::TooLong { asks } if asks => self.may_print(&whose),
+            Script::TooLong { asks: true, .. } => self.may_print(&whose),
             Script::TooLong { .. } => {}
         }
     }
@@ -129,10 +130,26 @@ impl Reader<'_> {
         if is_long {
             self.may_print(&whose);
         }
+        let lines = Script::Text(lines);
+        self.runs_script(&whose, &lines);
+        let Script::Text(lines) = lines else {
+            return true;
+        };
         let mut there = Reader::new(Shell::Bash, &folder.to_string_lossy(), self.protected);
         there.line = self.line.clone();
         there.reads_in(&lines, Kind::Shell(Shell::Bash), &whose, None);
         true
+    }
+
+    fn runs_script(&self, name: &str, script: &Script) {
+        let text = match script {
+            Script::Text(text) => text,
+            Script::TooLong { start, .. } => start,
+        };
+        let mut scripts = self.protected.scripts.borrow_mut();
+        if !scripts.iter().any(|(known, _)| known == name) {
+            scripts.push((name.to_owned(), text.clone()));
+        }
     }
 
     fn may_print(&self, whose: &str) {
@@ -205,6 +222,7 @@ impl Reader<'_> {
             scripts_read: Cell::new(read + 1),
             saved: self.protected.saved.clone(),
             files: RefCell::new(self.protected.files.take()),
+            scripts: RefCell::new(self.protected.scripts.take()),
             ..Protected::default()
         };
         let lines = match kind {
@@ -239,6 +257,7 @@ impl Reader<'_> {
             reader.read(&commands);
         }
         self.protected.files.replace(inner.files.into_inner());
+        self.protected.scripts.replace(inner.scripts.into_inner());
         self.protected.scripts_read.set(inner.scripts_read.get());
         if is_long && asks {
             return self.may_print(whose);
@@ -276,6 +295,7 @@ pub(super) enum Script {
     /// Whether it seems to ask GitHub for something people wrote.
     TooLong {
         asks: bool,
+        start: String,
     },
 }
 
@@ -311,7 +331,8 @@ pub(super) fn read(path: &Path) -> Option<Script> {
         "gh.exe",
     ];
     let asks = signs.iter().any(|sign| text.contains(sign));
-    Some(Script::TooLong { asks })
+    let start = text.chars().take(LONGEST).collect();
+    Some(Script::TooLong { asks, start })
 }
 
 fn kind_of(file: &str) -> Option<Kind> {
@@ -773,7 +794,7 @@ mod tests {
         let long = "# x\n".repeat(LONGEST / 4 + 1);
         for (end, asked) in [(line, true), ("echo done", false)] {
             std::fs::write(&file, format!("{long}{end}")).unwrap();
-            assert!(matches!(read(&file), Some(Script::TooLong { asks }) if asks == asked));
+            assert!(matches!(read(&file), Some(Script::TooLong { asks, .. }) if asks == asked));
         }
     }
 

@@ -1,0 +1,17 @@
+.opinion-verdict {
+  gap: 8px;
+  color: var(--text);
+}
+
+.opinion-not_sure {
+  color: var(--warn);
+}
+
+.opinion-dont_allow {
+  color: var(--del);
+}
+
+.opinion-foot {
+  color: var(--text-3);
+  font-size: 12.5px;
+}

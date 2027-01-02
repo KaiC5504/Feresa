@@ -1,12 +1,11 @@
 import { createSignal, For, type JSX, Match, Show, Switch } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { openLink } from "../chat/links";
+import { Opinion } from "../chat/Opinion";
 import { count } from "../flows/losses";
 import { Menu, type Point, pointAt } from "../flows/Menu";
 import type { OutsideChoice } from "../protocol/OutsideChoice";
-import type { OutsideOpinion } from "../protocol/OutsideOpinion";
 import type { OutsideRow } from "../protocol/OutsideRow";
-import type { OutsideVerdict } from "../protocol/OutsideVerdict";
 import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { BY_OUTSIDER } from "./format";
@@ -187,22 +186,6 @@ function Shady(props: { text: OutsideText }) {
   );
 }
 
-const verdicts: Record<OutsideVerdict, string> = { looks_fine: "looks fine", not_sure: "not sure", dont_allow: "don't allow it" };
-
-function Opinion(props: { opinion: OutsideOpinion }) {
-  return (
-    <div class="gh-opinion">
-      <p class={`gh-opinion-verdict ui-row gh-opinion-${props.opinion.verdict}`}>
-        <ClaudeMark />
-        <b>Claude: {verdicts[props.opinion.verdict]}</b>
-      </p>
-      <p>{props.opinion.why}</p>
-      <Show when={props.opinion.does}>{(does) => <p>{does()}</p>}</Show>
-      <p class="gh-opinion-foot">Claude can be wrong. You decide.</p>
-    </div>
-  );
-}
-
 /** Between a text's head and the text: what is shady about it, what Claude said of it and what went wrong. */
 export function OutsideNote(props: { text: OutsideText }) {
   return (
@@ -211,7 +194,13 @@ export function OutsideNote(props: { text: OutsideText }) {
         <Shady text={props.text} />
       </Show>
       <div aria-live="polite">
-        <Show when={props.text.waits() && props.text.opinion()}>{(opinion) => <Opinion opinion={opinion()} />}</Show>
+        <Show when={props.text.waits() && props.text.opinion()}>
+          {(opinion) => (
+            <div class="gh-opinion">
+              <Opinion opinion={opinion()} />
+            </div>
+          )}
+        </Show>
       </div>
       <Alert class="gh-error gh-outside-problem" text={props.text.allowing.problem() ?? (props.text.waits() && props.text.asked()?.problem)} />
     </Show>

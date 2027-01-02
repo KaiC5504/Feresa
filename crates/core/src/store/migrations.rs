@@ -466,6 +466,14 @@ pub const MIGRATIONS: &[&str] = &[
         at INTEGER NOT NULL
     ) WITHOUT ROWID;
     ",
+    // 35: the calls that gave a session's agents what strangers wrote
+    "
+    CREATE TABLE outside_calls (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        call TEXT NOT NULL,
+        PRIMARY KEY (session_id, call)
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the

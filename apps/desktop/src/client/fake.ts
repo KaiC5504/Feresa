@@ -32,6 +32,7 @@ import type { GithubPage } from "../protocol/GithubPage";
 import type { GithubPull } from "../protocol/GithubPull";
 import type { GithubStatus } from "../protocol/GithubStatus";
 import type { GithubSummary } from "../protocol/GithubSummary";
+import type { HeldCheck } from "../protocol/HeldCheck";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Load } from "../protocol/Load";
@@ -126,6 +127,8 @@ const CODE_MS = 5 * 60_000;
 
 /** How long each phase of a move, the other device's yes while pairing, or a step of Claude picking issues takes. */
 const STEP_MS = 600;
+/** How long the separate Claude reads a held command. */
+const HELD_CHECK_MS = 1500;
 /** The other device's disk. */
 const THERE = "C:\\Users\\laptop";
 const FOLDERS_THERE: Record<string, string[]> = {
@@ -351,7 +354,10 @@ export function createFakeConnection(seed: {
     const now = snapshots[threadId]!;
     const next = { ...now, seq: now.seq + 1 };
     if (event.type === "removed") next.items = now.items.filter((item) => item.id !== event.item_id);
-    else if (event.type === "upsert") next.items = [...now.items, event.item];
+    else if (event.type === "upsert") {
+      const known = now.items.some((item) => item.id === event.item.id);
+      next.items = known ? now.items.map((item) => (item.id === event.item.id ? event.item : item)) : [...now.items, event.item];
+    }
     else if (event.type === "meta") next.meta = event.meta;
     next.total_items = next.first_index + next.items.length;
     snapshots[threadId] = next;
@@ -1217,6 +1223,16 @@ export function createFakeConnection(seed: {
       return {};
     },
     "thread.answer_approval": () => ({}),
+    "thread.check_held": ({ thread_id, item_id }) => {
+      const now = (check: HeldCheck) => {
+        const item = snapshots[thread_id]?.items.find((one) => one.id === item_id);
+        if (item?.body.type !== "approval" || item.body.held === undefined) throw new RpcFailure("not_found", "That command does not wait any more.");
+        happens(thread_id, { type: "upsert", item: { ...item, body: { ...item.body, held: { ...item.body.held, check } } } });
+      };
+      now({ type: "reading" });
+      setTimeout(() => now({ type: "said", verdict: "looks_fine", why: "It only counts the lines of the notes and prints the sum. It changes and sends nothing." }), HELD_CHECK_MS);
+      return {};
+    },
     "thread.answer_question": () => ({}),
     "thread.answer_plan": () => ({}),
     "files.search": ({ query, limit }) =>
