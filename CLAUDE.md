@@ -31,6 +31,7 @@ Judge each change yourself. A big or risky one (a feature, core or protocol chan
 CI enforces it:
 
 - A Rust test may not call `sleep`: `node tools/ci/waits.mjs` (under a second) fails on it. Wait with `feresa_testing::until("what", || it_is_there).await`. Only where time itself is the point (nothing may happen, a limit runs out) use `feresa_testing::pause(time, "why a slow machine can't fail this")`, and never to give Feresa time to get something done.
+- A limit in the core on how long Git, GitHub or another program may take to answer is `patience::at_most(secs)`, which gives tests six times as long: on a busy machine the real limit runs out with nothing wrong.
 - A test in `crates/core/tests` takes its temp folder from `feresa_testing::tempdir()`, not from `tempfile`: a core that still runs keeps its database open, and only that one deletes the folder once it is closed.
 - The Rust tests a pull request adds or edits run up to 20 times beside the other tests of their shard (the `repeat` jobs; also for a push straight to `main`), and one failure means do not merge: it is the test or the code that is wrong, so do not just run the job again.
 

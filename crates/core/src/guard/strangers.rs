@@ -15,6 +15,7 @@ use super::reader::{Reader, UNKNOWN};
 use crate::commands::{Shell, Word};
 use crate::git;
 use crate::outside::{self, Listed, Page, Prints};
+use crate::patience::at_most;
 
 /// What `--json` gives of an issue or a pull request that holds texts of others.
 const TEXTS: [&str; 4] = ["body", "comments", "reviews", "latestreviews"];
@@ -25,7 +26,7 @@ const BESIDE: [&str; 5] = ["commits", "subissues", "parent", "blockedby", "block
 const MOST_TIMES: usize = 8;
 /// In how many folders one call has Git asked for their remotes.
 const MOST_FOLDERS: usize = 6;
-const FOLDERS_LOOKED_AT: Duration = Duration::from_secs(4);
+const FOLDERS_LOOKED_AT: Duration = at_most(4);
 /// Parts of the API's paths of a repository that give texts.
 const GIVING: [&str; 4] = ["issues", "pulls", "events", "comments"];
 /// What GitHub CLI takes a value for, in a list or a search, that says which items it answers with.

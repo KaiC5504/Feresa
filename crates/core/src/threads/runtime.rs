@@ -52,6 +52,7 @@ use crate::local_issues;
 use crate::made::ENTER_WORKTREE;
 use crate::moves::exchange::gone;
 use crate::outside::Held;
+use crate::patience::at_most;
 use crate::prefs::{self, Catalog};
 use crate::programs::{Earlier, OnEnd};
 use crate::router::{
@@ -130,7 +131,7 @@ async fn judged_elsewhere(
 }
 
 /// Claude Code waits 30 s for a word on a call, and blocks it without saying why.
-const JUDGED: Duration = Duration::from_secs(26);
+const JUDGED: Duration = at_most(26);
 const TOO_SLOW: &str = "Feresa could not look at this command in time, as GitHub or this PC is slow, so it did not run. Make this call again.";
 const TOO_LONG: &str = "Feresa could not look at all commands of this call in time, so none ran. Give it fewer commands at once.";
 

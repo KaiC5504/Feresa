@@ -1276,16 +1276,11 @@ fn asked_for_pushes() -> usize {
 
 /// Why the command waits for the owner, if it does.
 async fn held(agent: &mut Agent, command: &str) -> Option<String> {
-    // On a busy machine a look can run out of time; the agent is then told to make the call again.
-    for _ in 0..10 {
-        match agent.begin(command).await.1 {
-            HookAnswer::Ask(why) => return Some(why),
-            HookAnswer::Nothing => return None,
-            HookAnswer::Refuse(why) if why.contains("could not look at this command in time") => {}
-            answer => panic!("{command}: {answer:?}"),
-        }
+    match agent.begin(command).await.1 {
+        HookAnswer::Ask(why) => Some(why),
+        HookAnswer::Nothing => None,
+        answer => panic!("{command}: {answer:?}"),
     }
-    panic!("{command}: never looked at in time")
 }
 
 impl Desk {

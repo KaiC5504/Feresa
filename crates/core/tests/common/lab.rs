@@ -9,6 +9,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use feresa_agents::driver::{HookAnswer, HookAsk, HookPoint, Output};
@@ -431,11 +432,15 @@ impl Lab {
 
 /// What git printed.
 pub fn git(folder: &Path, args: &[&str]) -> String {
+    // Two commits somebody wrote in the same second count as one that was rebased.
+    static WRITTEN: AtomicU32 = AtomicU32::new(1_790_000_000);
+    let written = format!("@{} +0000", WRITTEN.fetch_add(1, Ordering::Relaxed));
     let output = Command::new("git")
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)
         .current_dir(folder)
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_DATE", written)
         .output()
         .unwrap();
     assert!(
