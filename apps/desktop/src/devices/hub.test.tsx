@@ -8,6 +8,7 @@ import { createFakeAfar, type FakeAfar } from "../dev/afar";
 import { fixtures } from "../dev/fixtures";
 import { withSkill } from "../dev/skill";
 import type { Devices } from "../protocol/Devices";
+import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
@@ -19,6 +20,7 @@ import { called, card, LAPTOP, moveOf, open, type Seed } from "./testing";
 vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => null }));
 
 const KEPT = `feresa.afar.${LAPTOP}`;
+const ICONS = `feresa.afarIcons.${LAPTOP}`;
 const TITLE = "Offline notes on the train";
 
 const devices = (online: boolean, paired = true): Devices => ({
@@ -212,6 +214,38 @@ describe("the sessions of another device", () => {
     await settle();
     expect(row(TITLE)).toBeUndefined();
     expect(localStorage.getItem(KEPT)).toBeNull();
+  });
+
+  it("lend their project's icon to one without an icon here, also after a restart while it is off", async () => {
+    const icon = "data:image/png;base64,AAAA";
+    const laptop = createFakeAfar();
+    const local = createFakeConnection({ ...fixtures, devices: devices(true) });
+    const { request } = laptop;
+    laptop.request = (async (method, params) => {
+      const reply = await request(method, params);
+      return method === "project.list" ? (reply as Project[]).map((p) => (p.name === "Feresa" ? { ...p, icon } : p)) : reply;
+    }) as typeof request;
+    const iconHere = async (conn: FakeConnection, dial: () => FakeAfar) => {
+      const { hub, dispose } = createRoot((dispose) => ({ hub: createHub(conn, dial), dispose }));
+      await hub.conn.request("project.list", {});
+      await settle();
+      const found = (await hub.conn.request("project.list", {})).find((p) => p.id === "feresa")?.icon;
+      return { found, dispose };
+    };
+    const first = await iconHere(local, () => laptop);
+    expect(first.found).toBe(icon);
+    await vi.waitFor(() => expect(localStorage.getItem(ICONS)).toContain(icon), 3_000);
+    // The lists are written at every change of a session, so they go without the pictures.
+    expect(localStorage.getItem(KEPT)).not.toContain(icon);
+    first.dispose();
+
+    const off = createFakeConnection({ ...fixtures, devices: devices(false) });
+    const second = await iconHere(off, () => laptop);
+    expect(second.found).toBe(icon);
+    off.emit("devices.changed", devices(false, false));
+    await settle();
+    expect(localStorage.getItem(ICONS)).toBeNull();
+    second.dispose();
   });
 
   it("say when Feresa there is too old to run a file", async () => {

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionStatus } from "../protocol/SessionStatus";
+import type { Waiting } from "../protocol/Waiting";
 import { Sidebar } from "./Sidebar";
 
 const project: Project = { id: "p1", name: "Feresa", path: "D:\\Repos\\Apps\\Feresa", is_git: true, position: 0, collapsed: false, created_ms: 0 };
@@ -29,7 +30,8 @@ function show(statuses: SessionStatus[]) {
   const view = render(() => (
     <Sidebar projects={[project]} sessions={sessions()} unread={new Set()} onSelect={() => {}} onNewSession={() => {}} />
   ));
-  const set = (next: SessionStatus[]) => setSessions(next.map((status, i) => session(`s${i}`, status)));
+  const set = (next: SessionStatus[], waiting?: Waiting) =>
+    setSessions(next.map((status, i) => ({ ...session(`s${i}`, status), waiting })));
   const shot = () => view.container.querySelector(".sidebar-shoot")?.getAttribute("data-shot") ?? null;
   return { set, shot };
 }
@@ -49,6 +51,14 @@ describe("the sidebar's shooting star", () => {
     expect(shot()).toBe("1");
     set(["idle", "idle"]);
     expect(shot()).toBe("2");
+  });
+
+  it("waits with a session that waits for something, and flies once that is over", () => {
+    const { set, shot } = show(["running"]);
+    set(["idle"], { what: "the checks of #12" });
+    expect(shot()).toBeNull();
+    set(["idle"]);
+    expect(shot()).toBe("1");
   });
 
   it("stays put when a session stops to ask the owner something or fails", () => {

@@ -1,4 +1,4 @@
-import type { Session } from "../protocol/Session";
+import type { MarkStatus } from "../ui/StatusMark";
 
 type Placed = { id: string; position: number };
 type Pinnable = Placed & { pinned?: boolean; pinned_position?: number };
@@ -16,9 +16,9 @@ export function byPosition(a: Placed, b: Placed): number {
 const GROUPS = ["active", "done", "idle"] as const;
 export type SessionGroup = (typeof GROUPS)[number];
 
-/** Active while a turn is under way, waiting on the owner included; done once it ends, until it is seen. */
-export function groupOf(status: Session["status"], unread: boolean): SessionGroup {
-  if (status === "running" || status === "needs_you") return "active";
+/** Active while a turn is under way or something is waited for, the owner included; done once it ends, until it is seen. */
+export function groupOf(status: MarkStatus, unread: boolean): SessionGroup {
+  if (status === "running" || status === "waiting" || status === "needs_you") return "active";
   return unread ? "done" : "idle";
 }
 
