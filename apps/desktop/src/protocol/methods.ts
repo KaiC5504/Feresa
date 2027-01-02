@@ -102,6 +102,7 @@ import type { GithubSummaryParams } from "./GithubSummaryParams";
 import type { GithubText } from "./GithubText";
 import type { GithubWriteIssueParams } from "./GithubWriteIssueParams";
 import type { GithubWriteIssueStopParams } from "./GithubWriteIssueStopParams";
+import type { HeldCheckParams } from "./HeldCheckParams";
 import type { HelloParams } from "./HelloParams";
 import type { HelloResult } from "./HelloResult";
 import type { ImageGetParams } from "./ImageGetParams";
@@ -350,6 +351,7 @@ export interface Methods {
   "thread.set_model": { params: ThreadSetModelParams; result: Empty };
   "thread.set_mode": { params: ThreadSetModeParams; result: Empty };
   "thread.answer_approval": { params: ApprovalAnswerParams; result: Empty };
+  "thread.check_held": { params: HeldCheckParams; result: Empty };
   "thread.answer_question": { params: QuestionAnswerParams; result: Empty };
   "thread.answer_plan": { params: PlanAnswerParams; result: Empty };
   "files.search": { params: FileSearchParams; result: Array<string> };

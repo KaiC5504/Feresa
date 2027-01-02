@@ -1270,6 +1270,7 @@ impl Desk {
             detail: Some(format!("{why}\n\nnpm ci")),
             can_allow_for_session: false,
             state: Decision::Pending,
+            held: None,
         };
         let item = Item {
             id: item_id.clone(),

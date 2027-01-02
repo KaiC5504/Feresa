@@ -610,6 +610,7 @@ fn approval(id: &str, state: Decision) -> Item {
             detail: None,
             can_allow_for_session: true,
             state,
+            held: None,
         }),
     )
 }
@@ -1472,6 +1473,7 @@ async fn stop_and_answers_reach_the_driver_and_a_stale_answer_is_a_conflict() {
         }],
         answers: None,
         state: Decision::Pending,
+        held: None,
     };
     agent
         .emit(ThreadEvent::Upsert {

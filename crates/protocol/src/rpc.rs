@@ -798,6 +798,12 @@ pub struct ApprovalAnswerParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct HeldCheckParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct QuestionAnswerParams {
     pub thread_id: ThreadId,
     pub item_id: ItemId,
@@ -1086,6 +1092,8 @@ methods! {
     ThreadSetModel = "thread.set_model": ThreadSetModelParams => Empty;
     ThreadSetMode = "thread.set_mode": ThreadSetModeParams => Empty;
     ApprovalAnswer = "thread.answer_approval": ApprovalAnswerParams => Empty;
+    /// Has a held command read again after that failed.
+    HeldCheckAgain = "thread.check_held": HeldCheckParams => Empty;
     QuestionAnswer = "thread.answer_question": QuestionAnswerParams => Empty;
     PlanAnswer = "thread.answer_plan": PlanAnswerParams => Empty;
     FileSearch = "files.search": FileSearchParams => Vec<String>;

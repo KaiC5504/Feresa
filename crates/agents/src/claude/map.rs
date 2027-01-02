@@ -15,16 +15,16 @@ use feresa_protocol::{
     AFTER_MERGE_TOOL, APP_ACT_TOOL, APP_LOOK_TOOL, APP_OPEN_TOOL, ASK_DELETE_TOOL, AccountKind,
     Approval, BATCH_TOOL, Choice, Compacted, Compacting, Completed, ContextReport, ContextUse,
     DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange, FileDiff, GUIDE_TOOL,
-    Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind,
-    OPEN_FILE_TOOL, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL,
-    PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL, PROJECT_TOOL, Question,
-    QuestionOption, QuestionPrompt, READ_ISSUE_TOOL, READ_LOCAL_ISSUES_TOOL, RateLimit,
-    RemoteControl, SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL,
-    SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand,
-    StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind,
-    ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL, Usage,
-    after_merge_id_in, asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in,
-    project_proposal_id_in, skill_id_in,
+    HeldCheck, HeldCommand, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer,
+    ModelEfforts, NoticeKind, OPEN_FILE_TOOL, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL,
+    PAGE_OPEN_TOOL, PAGE_READ_TOOL, PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL,
+    PROGRESS_TOOL, PROJECT_TOOL, Question, QuestionOption, QuestionPrompt, READ_ISSUE_TOOL,
+    READ_LOCAL_ISSUES_TOOL, RateLimit, RemoteControl, SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL,
+    SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL,
+    STOP_PROGRAM_TOOL, SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus,
+    TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome,
+    UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL, Usage, after_merge_id_in, asked_folders_in, draft_id_in,
+    finish_facts_in, finish_still_here_in, project_proposal_id_in, skill_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -1490,13 +1490,15 @@ impl Mapper {
                     }
                     None => (title, detail),
                 };
-                let (title, detail) = match held {
+                let (title, detail) = match &held {
                     Some(why) => {
                         let what = detail.unwrap_or(title);
                         (HELD.to_owned(), Some(format!("{why}\n\n{what}")))
                     }
                     None => (title, detail),
                 };
+                let check = HeldCheck::Reading;
+                let held = held.map(|why| HeldCommand { why, check });
                 let body = ItemBody::Approval(Approval {
                     tool_item_id: step.map(ItemId),
                     kind,
@@ -1504,6 +1506,7 @@ impl Mapper {
                     detail,
                     can_allow_for_session,
                     state: Decision::Pending,
+                    held,
                 });
                 (
                     PendingKind::Tool,

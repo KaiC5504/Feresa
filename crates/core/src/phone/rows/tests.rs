@@ -183,6 +183,7 @@ fn only_what_a_sub_agent_asks_gets_a_row_and_raw_items_get_none() {
             detail: Some("rm -rf build".into()),
             can_allow_for_session: true,
             state: Decision::Pending,
+            held: None,
         }),
     );
     asked.parent_id = Some(ItemId("a".into()));
@@ -212,6 +213,7 @@ fn a_permission_says_what_would_be_done() {
             detail: Some("x".into()),
             can_allow_for_session: false,
             state: Decision::Pending,
+            held: None,
         });
         match ask(&item("a", body), &place()).unwrap().kind {
             AskKind::Permission { title, command, .. } => (title, command),

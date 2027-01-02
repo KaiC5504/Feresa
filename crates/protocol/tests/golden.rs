@@ -163,6 +163,11 @@ fn item_tool_step_command() {
 fn item_approval() {
     let item: Item = golden("item_approval.json");
     assert!(matches!(item.body, ItemBody::Approval(_)));
+    let held: Item = golden("item_approval_held.json");
+    let ItemBody::Approval(Approval { held, .. }) = held.body else {
+        panic!("not an approval");
+    };
+    assert!(matches!(held.unwrap().check, HeldCheck::Said { .. }));
 }
 
 #[test]
