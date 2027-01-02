@@ -92,7 +92,7 @@ impl Folder {
         if moves {
             return match self.whose {
                 Whose::Project => format!(
-                    "Feresa stopped this move: {why}. What is in it can only get another name in the folder it is in, one that nothing there has yet. Write the old and the new name out, one command for each file, such as `mv shots/a.png shots/b.png`. To have a file elsewhere, copy it."
+                    "Feresa stopped this move: {why}. A file in it can only get another name in the folder it is in. It has to be there before this command runs, and nothing may have the new name yet or get it earlier in the command. Write both names out, one `mv` for each file, such as `mv shots/a.png shots/b.png`. What is in .git, and a folder with a worktree in it, keep their names. To have a file elsewhere, copy it."
                 ),
                 _ => left_there(&why),
             };
@@ -141,6 +141,8 @@ struct Protected {
     wanted: RefCell<Vec<PathBuf>>,
     /// The old and the new path of what the commands so far rename.
     renamed: RefCell<Vec<(Vec<String>, Vec<String>)>>,
+    /// The paths they name, which can be there once they have run.
+    named: RefCell<Vec<Vec<String>>>,
     instead: Instead,
     merges: Merges,
     /// What the command prints that people wrote on GitHub.
@@ -579,6 +581,8 @@ mod tests {
             "bash <<EOF\nrm -rf ../issue-8\nEOF",
             "mv ../issue-8 ../old",
             "mv ../issue-8/a.txt .",
+            "mv -t../out ../issue-8/a.txt",
+            "mv -t ../x a.txt ../issue-8/a.txt",
             "robocopy empty ..\\\\issue-8 //MIR",
             "x=$(rm -rf ../issue-8)",
             "for w in $(git worktree list --porcelain | awk '/^worktree /{print $2}' | grep i); do git worktree remove -f -f \"$w\"; done",
@@ -742,7 +746,7 @@ mod tests {
         ] {
             std::fs::create_dir_all(dir.path().join(folder)).unwrap();
         }
-        for file in ["a.png", "b c.png", "taken.png", "old/a.png"] {
+        for file in ["a.png", "b c.png", "taken.png", "old/a.png", "[id].tsx"] {
             std::fs::write(app.join("shots").join(file), file).unwrap();
         }
         std::fs::write(app.join(".git/config"), "").unwrap();
@@ -768,6 +772,7 @@ mod tests {
         let app = slashed(&dir.path().join("app"));
         let judged = |command: &str, shell| {
             protected.renamed.take();
+            protected.named.take();
             judged(&command.replace("APP", &app), shell, &protected)
         };
         for command in [
@@ -779,6 +784,10 @@ mod tests {
             "cd APP/shots && mv a.png A.png",
             "P=APP/shots; mv \"$P/a.png\" \"$P/one.png\"",
             "mv APP/shots/old APP/shots/older",
+            "mv 'APP/shots/[id].tsx' 'APP/shots/[slug].tsx'",
+            "[ -e APP/shots/one.png ] || mv APP/shots/a.png APP/shots/one.png",
+            "mkdir -p out && mv APP/shots/a.png APP/shots/one.png && ls APP/shots",
+            "mv APP/.worktrees/mine APP/.worktrees/mine-2",
         ] {
             assert_eq!(judged(command, Shell::Bash), None, "{command}");
         }
@@ -803,6 +812,7 @@ mod tests {
         let app = slashed(&dir.path().join("app"));
         let judged = |command: &str, shell| {
             protected.renamed.take();
+            protected.named.take();
             judged(&command.replace("APP", &app), shell, &protected)
         };
         for command in [
@@ -813,6 +823,16 @@ mod tests {
             "mv -t APP/shots APP/shots/a.png",
             "mv -t /q/x APP/shots/a.png",
             "mv --target-directory=/q/x APP/shots/a.png",
+            "mv -t../out APP/shots/a.png",
+            "mv -vt../x APP/shots/a.png APP/shots/nope.png",
+            "mv --target=../x APP/shots/a.png APP/shots/nope.png",
+            "mkdir -p APP/shots/new && mv APP/shots/a.png APP/shots/new",
+            "mkdir -p APP/shots/new/er; mv APP/shots/a.png APP/shots/new/",
+            "cd APP/shots && mkdir {new,newer} && mv a.png new",
+            "bash -c 'mkdir APP/new' && mv APP/shots APP/new",
+            "cp x APP/shots/one.png && mv APP/shots/a.png APP/shots/one.png",
+            "echo x > APP/shots/one.png; mv APP/shots/a.png APP/shots/one.png",
+            "P=APP/shots/old; mv \"${P%/*}/a.png\" \"${P%/*}/one.png\"",
             "mv APP/shots/a.png APP/shots/taken.png",
             "mv -n APP/shots/a.png APP/shots/TAKEN.png",
             "cd APP/shots && mv a.png one.png && mv 'b c.png' one.png",
@@ -842,6 +862,8 @@ mod tests {
         for command in [
             "Rename-Item APP/shots/a.png taken.png",
             "Rename-Item APP app-2",
+            "New-Item -ItemType Directory APP/shots/new; Move-Item APP/shots/a.png APP/shots/new",
+            "cmd /c move APP\\shots\\a.png APP\\shots\\taken.png",
             "Rename-Item APP/shots/a.png $new",
             "Get-ChildItem APP/shots | Rename-Item -NewName { $_.Name -replace 'a', 'b' }",
             "Move-Item APP/shots/a.png .",

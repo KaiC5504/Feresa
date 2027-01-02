@@ -6,11 +6,13 @@ use std::io::ErrorKind;
 use super::instead::OPENERS;
 use super::saved::Line;
 use super::{Folder, Protected, Whose, left_there, parts, refusal};
-use crate::commands::{Command, Shell, Word, is_shell, program, split, worktree_added};
+use crate::commands::{Command, Shell, Way, Word, is_shell, program, split, worktree_added};
 use crate::worktrees::path_key;
 
 /// Stands for text the command does not say, such as a variable set elsewhere.
 pub(super) const UNKNOWN: char = '\0';
+/// Stands for a `[` in quotes, which is part of a name and begins no pattern.
+const BRACKET: char = '\u{1}';
 /// A command in a command in a command is read this deep.
 const NESTED: usize = 4;
 /// The values read from one word with several variables in it.
@@ -120,6 +122,26 @@ const REMOVE: [&str; 11] = [
     "trash-put",
 ];
 const MOVE: [&str; 7] = ["mv", "move", "mi", "move-item", "ren", "rni", "rename-item"];
+/// What can name a file before a move makes it, and leaves none there.
+const MAKE_NOTHING: [&str; 17] = [
+    "[",
+    "[[",
+    "test",
+    "test-path",
+    "ls",
+    "dir",
+    "gci",
+    "get-childitem",
+    "stat",
+    "file",
+    "cat",
+    "echo",
+    "printf",
+    "cd",
+    "pushd",
+    "set-location",
+    "push-location",
+];
 const LIST: [&str; 11] = [
     "ls",
     "dir",
@@ -207,6 +229,7 @@ impl<'a> Reader<'a> {
             .stops_by_name(commands, at)
             .or_else(|| self.command(&command.words, &fed));
         self.redirects(command, true);
+        self.keep_named(command);
         refusal
     }
 
@@ -650,31 +673,18 @@ impl<'a> Reader<'a> {
     /// puts them in.
     fn move_ends(&self, program: &str, words: &[Word]) -> (Vec<Word>, Option<Word>) {
         let powershell = self.shell == Shell::PowerShell;
-        let names_target = |word: &Word| {
-            let option = word.text.as_str();
-            if powershell {
-                let option = option.to_lowercase();
-                let long = ["-destination", "-newname"];
-                option.len() > 1 && long.iter().any(|name| name.starts_with(&option))
-            } else {
-                let short = option.starts_with('-') && !option.starts_with("--");
-                option == "--target-directory" || short && option.ends_with('t')
-            }
-        };
-        if let Some(at) = words.iter().position(names_target) {
-            let mut rest = words.to_vec();
-            let target = rest.drain(at..words.len().min(at + 2)).nth(1);
-            return (self.operands(program, &rest), target.filter(|_| powershell));
-        }
-        let mut from = self.operands(program, words);
-        let into = words
+        let mut words = words.to_vec();
+        let target = words
             .iter()
-            .any(|word| word.text.starts_with("--target-directory="));
-        let to = if from.len() > 1 && !into {
-            from.pop()
-        } else {
-            None
-        };
+            .enumerate()
+            .find_map(|(at, word)| Some((at, target_option(&word.text, powershell)?)));
+        if let Some((at, takes)) = target {
+            let to = words.drain(at..words.len().min(at + takes)).nth(1);
+            let to = to.filter(|_| powershell);
+            return (self.operands(program, &words), to);
+        }
+        let mut from = self.operands(program, &words);
+        let to = if from.len() > 1 { from.pop() } else { None };
         (from, to)
     }
 
@@ -698,7 +708,8 @@ impl<'a> Reader<'a> {
             || matches!(on_disk(&to), Err(err) if err.kind() == ErrorKind::NotFound)
                 && !renamed
                     .iter()
-                    .any(|(before, taken)| to.starts_with(taken) && *before != from);
+                    .any(|(before, taken)| to.starts_with(taken) && *before != from)
+                && !self.names_before(&to);
         let renames = is_there && is_free && from[..from.len() - 1] == to[..to.len() - 1];
         if renames {
             renamed.push((from, to));
@@ -706,13 +717,53 @@ impl<'a> Reader<'a> {
         renames
     }
 
+    /// Whether an earlier command names the path or one in it, and so can have made it.
+    fn names_before(&self, path: &[String]) -> bool {
+        let named = self.protected.named.borrow();
+        named.iter().any(|named| {
+            let named = as_on_disk(named.clone());
+            let mut same = named.iter().zip(path);
+            named.len() >= path.len() && same.all(|(pattern, part)| fits(pattern, part))
+        })
+    }
+
+    /// Keeps the paths a command names that can make files.
+    fn keep_named(&self, command: &Command) {
+        let words = self.without_prefix(&command.words);
+        let makes = words
+            .split_first()
+            .filter(|(first, _)| !MAKE_NOTHING.contains(&&*program(first)));
+        let words = makes.map_or(&[][..], |(_, rest)| rest).iter();
+        let files = command.files.iter().filter(|(way, _)| *way != Way::From);
+        let mut named = self.protected.named.borrow_mut();
+        for word in words.chain(files.map(|(_, file)| file)) {
+            for value in self.values(std::slice::from_ref(word), &[]) {
+                if let Place::At(path) = self.written(&value) {
+                    named.push(path);
+                }
+            }
+        }
+    }
+
     /// The path the word surely is. Its last name has to be written out.
     fn told(&self, word: &Word) -> Option<String> {
         let name = last_name(&word.text);
         let mut values = self.values(std::slice::from_ref(word), &[]);
         let value = values.pop().filter(|_| values.is_empty())?;
-        let is_told = !(word.open && name.contains('$')) && last_name(&value) == name;
-        is_told.then_some(value)
+        // `${name%…}` and the like change what the variable holds.
+        let whole = word.text.split("${").skip(1).all(|after| {
+            let inner = after.split_once('}').map_or("", |(inner, _)| inner);
+            is_name(inner.trim_start_matches("env:"))
+        });
+        let is_told = !word.open || whole && !name.contains('$');
+        if !is_told || last_name(&value) != name {
+            return None;
+        }
+        Some(if word.quoted {
+            value.replace('[', &BRACKET.to_string())
+        } else {
+            value
+        })
     }
 
     /// The path as it is on the disk, but for a link that it names itself.
@@ -720,11 +771,16 @@ impl<'a> Reader<'a> {
         let Place::At(mut entry) = self.written(path) else {
             return None;
         };
+        if entry.iter().any(|part| part.contains(['*', '?'])) {
+            return None;
+        }
+        for part in &mut entry {
+            *part = part.replace(BRACKET, "[");
+        }
         let name = entry.pop().filter(|name| !name.contains(':'))?;
         entry = as_on_disk(entry);
         entry.push(name);
-        let pattern = entry.iter().any(|part| part.contains(['*', '?']));
-        (!pattern).then_some(entry)
+        Some(entry)
     }
 
     /// What the words can be once their variables are filled in.
@@ -1183,7 +1239,8 @@ impl<'a> Reader<'a> {
                         .iter()
                         .any(|part| part == ".git");
                     let mut own = self.protected.own();
-                    gits && !self.in_own(&target, folder) || own.any(|own| own.starts_with(&target))
+                    gits && !self.in_own(&target, folder)
+                        || own.any(|own| own.len() > target.len() && own.starts_with(&target))
                 }
                 Reach::Itself | Reach::Moved | Reach::Renamed => {
                     holds || nothing_inside && !self.in_own(&target, folder)
@@ -1321,6 +1378,27 @@ impl Added {
     pub fn is_unnamed(&self) -> bool {
         self.folder.is_none() && self.branch.is_none()
     }
+}
+
+/// How many words the option that names a move's target takes, itself included.
+fn target_option(option: &str, powershell: bool) -> Option<usize> {
+    if powershell {
+        let option = option.to_lowercase();
+        let long = ["-destination", "-newname"];
+        let names = option.len() > 1 && long.iter().any(|name| name.starts_with(&option));
+        return names.then_some(2);
+    }
+    if option.starts_with("--") {
+        let (name, folder) = option
+            .split_once('=')
+            .map_or((option, None), |(name, folder)| (name, Some(folder)));
+        let names = name.len() > 2 && "--target-directory".starts_with(name);
+        return names.then_some(if folder.is_some() { 1 } else { 2 });
+    }
+    let (flags, folder) = option.strip_prefix('-')?.split_once('t')?;
+    // What follows `-S` is a suffix.
+    let names = flags.chars().all(|c| c.is_ascii_alphabetic() && c != 'S');
+    names.then_some(if folder.is_empty() { 2 } else { 1 })
 }
 
 fn last_name(path: &str) -> &str {
