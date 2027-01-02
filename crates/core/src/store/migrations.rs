@@ -466,12 +466,17 @@ pub const MIGRATIONS: &[&str] = &[
         at INTEGER NOT NULL
     ) WITHOUT ROWID;
     ",
-    // 35: the calls that gave a session's agents what strangers wrote
+    // 35: the calls that gave a session's agents what strangers wrote, and the commands of a chat
+    // that wait for the owner, with all that is known of them
     "
     CREATE TABLE outside_calls (
         session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
         call TEXT NOT NULL,
         PRIMARY KEY (session_id, call)
+    );
+    CREATE TABLE outside_held (
+        thread_id TEXT PRIMARY KEY REFERENCES threads (id) ON DELETE CASCADE,
+        json TEXT NOT NULL
     );
     ",
 ];

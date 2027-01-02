@@ -53,7 +53,7 @@ pub struct McpLaunch {
 }
 
 /// Where the agent stops to ask its host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HookPoint {
     /// Before a shell command runs; no answer in time blocks the command.
     BeforeShell,
@@ -73,7 +73,7 @@ pub enum HookPoint {
 }
 
 /// A tool call the agent asks its host about, or a subagent's start, which has no tool.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HookAsk {
     pub id: String,
     pub point: HookPoint,

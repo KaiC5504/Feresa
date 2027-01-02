@@ -810,10 +810,10 @@ pub(crate) async fn changed(
     changed_at(core, repo, onto, commit).await
 }
 
-/// What a pull request of any repository, `owner/repo`, changes now.
-pub(crate) async fn pull_diff(core: &Core, repo: &str, number: u32) -> Result<String, RpcError> {
-    let number = number.to_string();
-    let args = ["pr", "diff", &number, "-R", repo, "--color", "never"];
+/// What a commit of any repository, `owner/repo`, changes beside its default branch, as a diff.
+pub(crate) async fn diff_at(core: &Core, repo: &str, commit: &str) -> Result<String, RpcError> {
+    let path = format!("repos/{repo}/compare/HEAD...{commit}");
+    let args = ["api", &path, "-H", "Accept: application/vnd.github.diff"];
     let said = run(core, args.map(str::to_owned).to_vec(), None).await?;
     Ok(String::from_utf8_lossy(&said).into_owned())
 }

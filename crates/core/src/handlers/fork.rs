@@ -202,7 +202,11 @@ async fn make(
                     outside::print_code(db, &made.id, &printed)?;
                 }
                 // Last, as keeping the code names that as the newest read.
-                outside::has_read(db, &made.id, &outside::was_read(db, &beside)?)?;
+                let read = outside::was_read(db, &beside)?;
+                outside::has_read(db, &made.id, &read)?;
+                for call in outside::calls_that_gave(db, &beside)?.iter().rev() {
+                    outside::gave(db, &made.id, call, &read)?;
+                }
                 out.broadcast::<OnSessionChanged>(&made);
                 made.id
             }

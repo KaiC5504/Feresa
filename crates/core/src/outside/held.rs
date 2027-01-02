@@ -28,7 +28,7 @@ pub(crate) struct Waiting {
     pub calls: Vec<String>,
 }
 
-/// What a separate Claude makes of the command.
+/// What a separate Claude makes of the command, still `Reading` when Feresa closes before it said.
 pub(crate) async fn check(core: &Core, id: &SessionId, waiting: Waiting) -> HeldCheck {
     let ask = question(core, id, waiting).await;
     let mut closed = core.outside_asking.closed.subscribe();
@@ -40,18 +40,13 @@ pub(crate) async fn check(core: &Core, id: &SessionId, waiting: Waiting) -> Held
             verdict: opinion.verdict,
             why: opinion.why,
         },
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => HeldCheck::Reading,
         Err(err) => {
             tracing::warn!(session = %id.0, "a held command was not checked: {err}");
-            HeldCheck::Failed {
-                problem: why_none(&err),
-            }
+            let problem = format!("{}.", super::advisor::said_by(&err));
+            HeldCheck::Failed { problem }
         }
     }
-}
-
-fn why_none(err: &io::Error) -> String {
-    let said = super::advisor::said_by(err);
-    format!("Claude could not check this: {said}. The command still waits for you.")
 }
 
 async fn question(core: &Core, id: &SessionId, waiting: Waiting) -> HeldQuestion {
@@ -131,16 +126,21 @@ async fn changes(core: &Core, folders: &[PathBuf], pull: &Pull) -> Option<String
     if pull.number == 0 || pull.repo.is_empty() {
         return None;
     }
-    match github::pull_diff(core, &pull.repo, pull.number).await {
-        Ok(changes) => Some(changes),
-        Err(err) => {
-            tracing::warn!("GitHub gave no diff of a pull request: {}", err.message);
-            None
+    // Never the pull request as it is now, which can have changed since its code came here.
+    let mut all = String::new();
+    for head in pull.head.split(' ').filter(|head| !head.is_empty()) {
+        match github::diff_at(core, &pull.repo, head).await {
+            Ok(changes) if !changes.trim().is_empty() => all.push_str(&changes),
+            Ok(_) => return None,
+            Err(err) => {
+                tracing::warn!("GitHub gave no diff of a commit: {}", err.message);
+                return None;
+            }
         }
     }
+    (!all.is_empty()).then_some(all)
 }
 
-/// From the commits themselves, as the pull request can have changed on GitHub since.
 async fn changes_in(folder: &Path, pull: &Pull) -> anyhow::Result<Option<String>> {
     let Some(base) = commits::base(folder).await? else {
         return Ok(None);
@@ -151,9 +151,13 @@ async fn changes_in(folder: &Path, pull: &Pull) -> anyhow::Result<Option<String>
             return Ok(None);
         };
         let range = format!("{base}...{head}");
-        // A repository can name programs of its own that show its files.
+        // A repository can name programs of its own that show its files, and files that Git then
+        // calls binary and leaves out. What is cut off is at least named.
         let args = [
             "diff",
+            "--patch-with-stat",
+            "--stat=200",
+            "--text",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",

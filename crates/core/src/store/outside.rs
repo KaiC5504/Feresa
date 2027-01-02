@@ -4,13 +4,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use feresa_protocol::{OutsideOpinion, SessionId};
+use feresa_protocol::{OutsideOpinion, SessionId, ThreadId};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{exec, now_ms, rows};
+use super::{exec, now_ms, row, rows};
 use crate::guard::Wrote;
 use crate::outside::Listed;
+use crate::outside::code::Held;
 
 /// Everything kept about one repository.
 #[derive(Debug, Default)]
@@ -123,6 +124,20 @@ pub fn calls_that_gave(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<St
     let printing = all_printing(db, id)?.into_iter().rev();
     let printing = printing.filter(|(_, it)| !it.what.is_empty());
     Ok(printing.map(|(call, _)| call).chain(kept).collect())
+}
+
+/// The chat's commands that wait for the owner.
+pub(crate) fn keep_waiting(db: &Connection, id: &ThreadId, held: &[Held]) -> anyhow::Result<()> {
+    let sql = "INSERT OR REPLACE INTO outside_held (thread_id, json)
+               SELECT id, ?2 FROM threads WHERE id = ?1";
+    exec(db, sql, params![id.0, serde_json::to_string(held)?])
+}
+
+/// The ones last kept, which can have been answered since.
+pub(crate) fn waiting(db: &Connection, id: &ThreadId) -> anyhow::Result<Vec<Held>> {
+    let sql = "SELECT json FROM outside_held WHERE thread_id = ?1";
+    let kept = row(db, sql, [&id.0], |row| row.get::<_, String>(0))?;
+    Ok(kept.map_or(Ok(Vec::new()), |json| serde_json::from_str(&json))?)
 }
 
 /// Whether a stranger's text or code can be in what the session's chats say.

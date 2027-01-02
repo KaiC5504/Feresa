@@ -170,7 +170,7 @@ function Held(props: ItemProps & { held: HeldCommand }) {
               {(problem) => (
                 <p class="held-line ui-row">
                   <ClaudeMark />
-                  <span>{problem()}</span>
+                  <span>Claude could not check this. {problem()}</span>
                 </p>
               )}
             </Match>

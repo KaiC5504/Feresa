@@ -55,7 +55,10 @@ NOT_NOW = 75
 NO_SSH = 255
 SCREENS = ["home", "calm", "working", "quiet", "bins", "remove", "away", "laptopoff", "nonotify", "waits",
            "chat", "folded", "browser", "taken", "terminal", "fullscreen", "changes", "diff", "sheet",
-           "held", "heldhome", "heldwaits", "question", "plan", "unsent", "cards", "proposals", "turns", "thinking", "compacting", "rewound", "rewind", "videos", "select",
+           "held", "heldhome", "heldwaits",
+           "heldfine", "heldfinehome", "heldfinewaits", "helddont", "helddonthome", "helddontwaits",
+           "heldunsure", "heldunsurehome", "heldunsurewaits", "heldfailed", "heldfailedhome", "heldfailedwaits",
+           "question", "plan", "unsent", "cards", "proposals", "turns", "thinking", "compacting", "rewound", "rewind", "videos", "select",
            "files", "send", "sendgone", "nofiles", "filesaway", "filesoff", "folders", "devices", "nonotifydevices",
            "new", "issues", "pair", "joined", "share", "sharecopying", "shareunpaired"]
 

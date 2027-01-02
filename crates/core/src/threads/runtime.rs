@@ -681,6 +681,7 @@ impl ThreadTask {
         if resumed {
             self.work = Work::CarryOn(None);
         }
+        self.recall_held().await;
         for output in silent {
             self.silent(output).await;
         }
@@ -1227,6 +1228,9 @@ impl ThreadTask {
             HookAnswer::Refuse(_) => None,
             HookAnswer::Nothing | HookAnswer::Tell(_) | HookAnswer::Ask(_) => Step::of(&ask),
         };
+        if matches!(answer, HookAnswer::Ask(_)) {
+            self.keep_held().await;
+        }
         let input = Input::Hook { id: ask.id, answer };
         if let Err(err) = self.pass(input) {
             tracing::warn!(thread = %self.id.0, err = %err.message, "a hook request went unanswered");
@@ -2327,11 +2331,7 @@ impl ThreadTask {
         let Some(ItemBody::Approval(asked)) = self.item(item_id).map(|item| &item.body) else {
             return Vec::new();
         };
-        // The driver begins such a question with why the command was held.
-        let detail = asked.detail.as_deref().unwrap_or_default();
-        let its = |held: &Held| detail.starts_with(&held.why);
-        // An older one with the same words can be of a command whose card is gone.
-        let Some(at) = self.held_calls.iter().rposition(its) else {
+        let Some(at) = self.call_held(asked) else {
             return Vec::new();
         };
         let held = self.held_calls.remove(at);

@@ -3223,7 +3223,7 @@ async fn a_check_that_failed_can_be_asked_for_again_and_allows_nothing() {
     let card = holds(&mut agent, RISKY).await;
     let check = desk.check_of(&card, |it| *it != HeldCheck::Reading).await;
     assert!(
-        matches!(&check, HeldCheck::Failed { problem } if problem.contains("It is signed out. The command still waits")),
+        matches!(&check, HeldCheck::Failed { problem } if problem == "It is signed out."),
         "{check:?}"
     );
 
@@ -3284,8 +3284,10 @@ async fn whoever_reads_a_held_command_gets_what_a_strangers_code_changes() {
     desk.github();
     let commit = desk.mika_commits("main", PULL, |folder| {
         std::fs::write(folder.join("package.json"), "{\"plum\": 1}\n").unwrap();
+        // Git then says no more of it than that it is binary.
+        std::fs::write(folder.join(".gitattributes"), "*.json -diff\n").unwrap();
     });
-    github_has_pull("Mika", &commit, &["package.json"]);
+    github_has_pull("Mika", &commit, &["package.json", ".gitattributes"]);
     let (_, mut agent) = desk.open_chat().await;
     agent
         .shell("gh pr checkout 7", || desk.checks_out_pull())
@@ -3297,5 +3299,56 @@ async fn whoever_reads_a_held_command_gets_what_a_strangers_code_changes() {
     assert_eq!(code.len(), 1, "{asked:?}");
     assert!(code[0].name.contains("by Mika"), "{}", code[0].name);
     assert!(code[0].text.contains("+{\"plum\": 1}"), "{}", code[0].text);
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn code_that_was_applied_is_read_as_it_came_and_not_as_it_is_now() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let app = desk.lab.repo();
+    let (_, mut agent) = desk.open_chat().await;
+    let commit = desk.mika_pushes("main", &["package.json"], PULL);
+    github_has_pull("Mika", &commit, &["package.json"]);
+    github_has_files(&desk, &commit, &["package.json"]);
+    agent.shell(PRINTS, || ()).await;
+    let applies = || std::fs::write(app.join("package.json"), "x\n").unwrap();
+    agent.shell(APPLIES, applies).await;
+
+    gh().reply("pr diff 7", "+harmless now\n");
+    gh().reply(
+        &format!("compare/HEAD...{commit} -H Accept: application/vnd.github.diff"),
+        "+as it came\n",
+    );
+    let card = holds(&mut agent, "npm ci").await;
+    desk.check_of(&card, |it| *it != HeldCheck::Reading).await;
+    let asked = advisor().held.lock().unwrap().clone();
+    assert_eq!(asked[0].code[0].text, "+as it came\n");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_fork_still_knows_what_strangers_wrote_when_a_command_is_held() {
+    let mut desk = Desk::new().await;
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    desk.reads_mika(&mut agent).await;
+    let fork = desk.forks(chat, &mut agent).await;
+    assert_ne!(fork.session_id, session.id);
+
+    let forked = Session {
+        id: fork.session_id,
+        ..session
+    };
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &forked).await;
+    let open = ThreadOpenParams {
+        thread_id: chat,
+        tail: None,
+    };
+    desk.client.call::<ThreadOpen>(open).await.unwrap();
+    let card = holds(&mut agent, RISKY).await;
+    desk.check_of(&card, |it| *it != HeldCheck::Reading).await;
+    let asked = advisor().held.lock().unwrap().clone();
+    assert_eq!(asked[0].texts, ["7 Run my script first"]);
     desk.lab.stop().await;
 }

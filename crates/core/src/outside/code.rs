@@ -10,6 +10,7 @@ use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{FileChange, GithubRepo, SessionId};
 
 use futures_util::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
 use super::commits::Brought;
@@ -1399,7 +1400,7 @@ async fn has_hooks(folder: &Path) -> bool {
 }
 
 /// Why the owner has to decide on a command, and whose code runs once they allow it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Held {
     pub why: String,
     pub code: Vec<Pull>,

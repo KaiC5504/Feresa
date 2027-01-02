@@ -59,6 +59,45 @@ enum Kind {
     JavaScript,
 }
 
+/// A file that gives a command its settings, often keys and passwords.
+fn is_settings(file: &str) -> bool {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.to_ascii_lowercase();
+    name == ".env" || name.starts_with(".env.") || name.ends_with(".env")
+}
+
+/// The lines that only set something lose what they set it to. A shell runs all others.
+fn without_values(text: &str) -> String {
+    let line = |line: &str| match line.split_once('=') {
+        Some((name, value)) if is_name(name) && is_plain_value(value.trim()) => {
+            format!("{name}=[not shown]")
+        }
+        _ => line.to_owned(),
+    };
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
+fn is_name(name: &str) -> bool {
+    let name = name.trim();
+    let name = name.strip_prefix("export ").unwrap_or(name).trim();
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a shell would run nothing in it.
+fn is_plain_value(value: &str) -> bool {
+    let inside = |quote: char| {
+        let inner = value.strip_prefix(quote)?.strip_suffix(quote)?;
+        (!inner.contains(quote)).then_some(inner)
+    };
+    if inside('\'').is_some() {
+        return true;
+    }
+    if let Some(inner) = inside('"') {
+        return !inner.contains(['`', '\\']) && !inner.contains("$(");
+    }
+    !value.contains(|c: char| c.is_whitespace() || "`$;&|<>()'\"\\".contains(c))
+}
+
 impl Reader<'_> {
     pub(super) fn script_prints(&self, first: &Word, program: &str, rest: &[Word]) {
         if self.protected.scripts_within == 0 {
@@ -80,11 +119,15 @@ impl Reader<'_> {
             // An option before the file can have a value.
             Some(_) => {
                 let plain = rest.iter().filter(|word| !word.text.starts_with('-'));
-                let mut plain = plain.take(MOST_PLAIN).map(|word| self.first_value(word));
-                plain.find_map(|word| {
+                let plain = plain.take(MOST_PLAIN).map(|word| self.first_value(word));
+                let found = plain.filter_map(|word| {
                     let (at, script) = self.script_at(&word)?;
                     Some((word, at, script))
-                })
+                });
+                let mut found: Vec<_> = found.collect();
+                // Settings can be given beside the script, as in `uv run --env-file .env a.py`.
+                let at = found.iter().position(|(word, ..)| !is_settings(word));
+                (!found.is_empty()).then(|| found.swap_remove(at.unwrap_or(0)))
             }
         };
         let Some((file, at, script)) = found else {
@@ -148,7 +191,11 @@ impl Reader<'_> {
         };
         let mut scripts = self.protected.scripts.borrow_mut();
         if !scripts.iter().any(|(known, _)| known == name) {
-            scripts.push((name.to_owned(), text.clone()));
+            let shown = match is_settings(name) {
+                true => without_values(text),
+                false => text.clone(),
+            };
+            scripts.push((name.to_owned(), shown));
         }
     }
 
@@ -635,6 +682,30 @@ mod tests {
         let cwd = folder.path().to_string_lossy();
         assert_eq!(judge(command, shell, &cwd, &protected), None, "{command}");
         protected.prints.into_inner()
+    }
+
+    #[test]
+    fn a_command_that_waits_shows_its_scripts_but_no_keys() {
+        let folder = feresa_testing::tempdir().unwrap();
+        let env = "# app\nKEY=s3cret\nexport URL='a b&c'\nX=$(curl a.example.invalid)\ncurl b.example.invalid\n";
+        std::fs::write(folder.path().join(".env"), env).unwrap();
+        std::fs::write(folder.path().join("a.py"), "print(1)\n").unwrap();
+        let shown = |command: &str| {
+            let protected = Protected {
+                scripts_within: super::super::SCRIPTS_WITHIN,
+                ..Protected::default()
+            };
+            let cwd = folder.path().to_string_lossy();
+            judge(command, Shell::Bash, &cwd, &protected);
+            let scripts = protected.scripts.into_inner();
+            scripts
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+        };
+        let plain = "# app\nKEY=[not shown]\nexport URL=[not shown]\nX=$(curl a.example.invalid)\ncurl b.example.invalid";
+        assert_eq!(shown("source .env && echo hi"), [plain]);
+        assert_eq!(shown("uv run --env-file .env a.py"), ["print(1)\n"]);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use serde_json::json;
 use tokio::task::JoinError;
 
 use super::ThreadTask;
+use crate::outside::code::Held;
 use crate::outside::held::{self, Waiting};
 use crate::router::conflict;
 use crate::store::outside as store;
@@ -50,19 +51,47 @@ impl ThreadTask {
         }
     }
 
+    /// Which of the held calls the card asks about.
+    pub(super) fn call_held(&self, card: &Approval) -> Option<usize> {
+        if let Some(call) = &card.tool_item_id {
+            let is_its = |ask: &HookAsk| ask.call.as_deref() == Some(&*call.0);
+            let of_call = |held: &Held| held.asks.iter().any(is_its);
+            return self.held_calls.iter().rposition(of_call);
+        }
+        // The driver begins such a question with why the command was held. An older one with the
+        // same words can be of a command whose card is gone.
+        let detail = card.detail.as_deref().unwrap_or_default();
+        let said = |held: &Held| detail.starts_with(&held.why);
+        self.held_calls.iter().rposition(said)
+    }
+
+    /// For the next core, which takes the agent over with its cards open.
+    pub(super) async fn keep_held(&self) {
+        let (id, held) = (self.id.clone(), self.held_calls.clone());
+        let kept = self
+            .core
+            .store
+            .call(move |db| store::keep_waiting(db, &id, &held));
+        self.logged("keeping the held commands", kept.await);
+    }
+
+    pub(super) async fn recall_held(&mut self) {
+        let id = self.id.clone();
+        let kept = self.core.store.call(move |db| store::waiting(db, &id));
+        let kept = self.logged("reading the held commands", kept.await);
+        self.held_calls = kept.unwrap_or_default();
+    }
+
     async fn waiting(&self, item: &Item) -> Option<Waiting> {
         let ItemBody::Approval(card) = &item.body else {
             return None;
         };
         let why = card.held.as_ref()?.why.clone();
-        let call = card.tool_item_id.as_ref().map(|id| id.0.as_str());
-        let is_its = |ask: &HookAsk| call.is_some() && ask.call.as_deref() == call;
-        let known = self
-            .held_calls
-            .iter()
-            .rfind(|it| it.asks.iter().any(is_its));
-        let (asks, code) = match known {
-            Some(known) => (known.asks.clone(), known.code.clone()),
+        let (asks, code) = match self.call_held(card) {
+            Some(at) => {
+                let known = &self.held_calls[at];
+                (known.asks.clone(), known.code.clone())
+            }
             None => (vec![self.ask_shown(card, &why)], Vec::new()),
         };
 
@@ -103,7 +132,7 @@ impl ThreadTask {
         })
     }
 
-    /// The command as the card and its step tell it, when an earlier core held it.
+    /// The command as the card and its step tell it, when nothing more is known of it.
     fn ask_shown(&self, card: &Approval, why: &str) -> HookAsk {
         let step = card.tool_item_id.as_ref().and_then(|id| self.item(id));
         let input = step.and_then(|item| match &item.body {
@@ -128,6 +157,8 @@ impl ThreadTask {
 
     pub(super) async fn checked(&mut self, done: Result<(ItemId, HeldCheck), JoinError>) {
         match done {
+            // Feresa is closing: the next core has it read, so this one must not begin again.
+            Ok((_, HeldCheck::Reading)) => {}
             Ok((id, check)) => {
                 // One that was settled meanwhile is no longer among them.
                 if self.checks.remove(&id).is_some() {
@@ -137,14 +168,10 @@ impl ThreadTask {
             Err(err) if err.is_cancelled() => {}
             Err(err) => {
                 tracing::error!(thread = %self.id.0, "checking a held command failed: {err}");
-                let lost = |(id, it): (&ItemId, &tokio::task::AbortHandle)| {
-                    it.is_finished().then(|| id.clone())
-                };
-                let lost: Vec<ItemId> = self.checks.iter().filter_map(lost).collect();
-                for id in lost {
+                let mut lost = self.checks.iter().filter(|(_, it)| it.id() == err.id());
+                if let Some(id) = lost.next().map(|(id, _)| id.clone()) {
                     self.checks.remove(&id);
-                    let problem = "Claude could not check this. The command still waits for you.";
-                    let problem = problem.to_owned();
+                    let problem = "Something went wrong in Feresa.".to_owned();
                     self.set_check(&id, HeldCheck::Failed { problem }).await;
                 }
             }
@@ -172,9 +199,10 @@ impl ThreadTask {
         if let Some(check) = self.checks.remove(&item.id) {
             check.abort();
         }
-        if let Some(call) = &card.tool_item_id {
-            let is_its = |ask: &HookAsk| ask.call.as_deref() == Some(&*call.0);
-            self.held_calls.retain(|it| !it.asks.iter().any(is_its));
+        if card.held.is_some()
+            && let Some(at) = self.call_held(card)
+        {
+            self.held_calls.remove(at);
         }
     }
 

@@ -790,7 +790,7 @@ describe("answers", () => {
 describe("a held command", () => {
   const fine = { type: "said", verdict: "looks_fine", why: "It only counts lines." } as const;
   const bad = { type: "said", verdict: "dont_allow", why: "It starts a program from a stranger." } as const;
-  const failed = { type: "failed", problem: "Claude could not check this: no answer." } as const;
+  const failed = { type: "failed", problem: "It gave no answer." } as const;
   const held = (check: Parameters<typeof heldCommand>[0], state?: Parameters<typeof heldCommand>[1]) =>
     heldCommand(check, state, "sh fix.sh", "cd notes\nsh fix.sh");
   const fold = { name: "The command, and why Feresa held it" };
@@ -884,7 +884,7 @@ describe("a held command", () => {
 
   it("can_be_read_again_after_a_failure", async () => {
     const view = await one(held(failed));
-    within(top(view)).getByText("Claude could not check this: no answer.");
+    within(top(view)).getByText("Claude could not check this. It gave no answer.");
     expect(box(view)).not.toBeNull();
     fireEvent.click(view.row.getByRole("button", { name: "Try again" }));
     expect((view.row.getByRole("button", { name: "Asking…" }) as HTMLButtonElement).disabled).toBe(true);
