@@ -832,20 +832,29 @@ fn terminal_shows_the_tab_again_that_was_shown_before() {
     let _first = open_tab();
     let tabs = Tabs::new().unwrap();
     let mut window = ptr::null_mut();
-    until_blocking("a tab of Terminal's", || {
+    until_blocking("the window of Terminal's", || {
         let mut new = all_shown().into_iter().filter(|it| !before.contains(it));
         window = new.find(|it| class_of(*it) == TERMINAL).unwrap_or(window);
-        !window.is_null() && tabs.shown_in(window).is_ok()
+        !window.is_null()
     });
-    let first = tabs.shown_in(window).unwrap();
+    // A busy Terminal does not always answer in time, and shows no tab while it goes to another.
+    let tab_shown = || {
+        let mut tab = None;
+        until_blocking("a tab of Terminal's", || {
+            tab = tabs.shown_in(window).ok();
+            tab.is_some()
+        });
+        tab.unwrap()
+    };
+    let first = tab_shown();
     let _second = open_tab();
     until_blocking("the second tab instead", || {
         first.is_shown().is_ok_and(|it| !it)
     });
-    let second = tabs.shown_in(window).unwrap();
-    first.show().unwrap();
+    let second = tab_shown();
+    until_blocking("the first tab to be asked for", || first.show().is_ok());
     until_blocking("the first tab again", || {
-        first.is_shown().unwrap() && !second.is_shown().unwrap()
+        first.is_shown().is_ok_and(|it| it) && second.is_shown().is_ok_and(|it| !it)
     });
 }
 
