@@ -12,8 +12,4 @@ about?: string,
 /**
  * Makes it the command that installs the project's iPhone app: as in `AppInstall`.
  */
-app_paths?: Array<string>, 
-/**
- * The name of the project it is for. Absent for the chat's own.
- */
-project?: string, };
+app_paths?: Array<string>, };

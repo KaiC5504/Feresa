@@ -240,6 +240,8 @@ export function createFakeConnection(seed: {
   landingOutput?: string[];
   /** The commands Claude suggested to run after a merge. */
   afterMerges?: AfterMerge[];
+  /** How a project's own code has its iPhone app installed. */
+  namedInstalls?: Record<string, AppInstall>;
   /** What `skill.file` answers per path. */
   skillFiles?: Record<string, SkillFileShown>;
   /** What the core kept of the browser's pages; `visits` counts as one unless given. */
@@ -269,11 +271,21 @@ export function createFakeConnection(seed: {
   };
   let projects = [...seed.projects];
   let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
+  /** An empty command in `app_install` is an install the owner turned off. */
   const startSettings = new Map<string, { skill?: string; files: string[]; after_merge?: string; after_merge_about?: string; app_install?: AppInstall }>();
+  const keptSettings = (id: string) =>
+    startSettings.get(id) ?? { skill: "efficient", files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/"] };
   const startSettingsOf = (id: string): StartSettings => {
     if (!projects.some((p) => p.id === id)) throw new RpcFailure("not_found", "That project is not in Feresa.");
-    const kept = startSettings.get(id) ?? { skill: "efficient", files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/"] };
-    return { ...kept, skill_ready: (seed.commands?.[id] ?? []).some((command) => command.name === kept.skill) };
+    const kept = keptSettings(id);
+    const { app_install: own, ...rest } = kept;
+    const found = own === undefined ? seed.namedInstalls?.[id] : undefined;
+    return {
+      ...rest,
+      skill_ready: (seed.commands?.[id] ?? []).some((command) => command.name === kept.skill),
+      ...(own?.command ? { app_install: own } : {}),
+      ...(found ? { app_install: found, app_install_found: true } : {}),
+    };
   };
   const programs = structuredClone(seed.programs ?? {});
   let trips = seed.trips ?? [];
@@ -896,7 +908,7 @@ export function createFakeConnection(seed: {
       const after = after_merge ?? startSettings.get(project_id)?.after_merge;
       const about = after && (after_merge_about ?? startSettings.get(project_id)?.after_merge_about);
       const install = app_install ?? startSettings.get(project_id)?.app_install;
-      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files, ...(after ? { after_merge: after } : {}), ...(about ? { after_merge_about: about } : {}), ...(install?.command ? { app_install: install } : {}) });
+      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files, ...(after ? { after_merge: after } : {}), ...(about ? { after_merge_about: about } : {}), ...(install ? { app_install: install } : {}) });
       return startSettingsOf(project_id);
     },
     "project.untracked": ({ project_id, folder }) => seed.untracked?.[project_id]?.[folder] ?? [],
@@ -1571,9 +1583,10 @@ export function createFakeConnection(seed: {
       changed("landing.changed", { session_id });
       return {};
     },
-    "after_merge.propose": ({ thread_id, command, why, about, app_paths, project: name }) => {
-      const own = sessions.find((s) => s.id === threads.find((t) => t.id === thread_id)?.session_id)?.project_id;
-      const project = projects.find((p) => (name === undefined ? p.id === own : p.name.toLowerCase() === name.toLowerCase()));
+    "after_merge.propose": ({ thread_id, command, why, about, app_paths }) => {
+      const project = projects.find(
+        (p) => p.id === sessions.find((s) => s.id === threads.find((t) => t.id === thread_id)?.session_id)?.project_id,
+      );
       if (project === undefined) throw new RpcFailure("not_found", `no thread ${thread_id}`);
       const older = (a: AfterMerge) =>
         a.project_id === project.id && a.state === "open" && (a.app_paths === undefined) === (app_paths === undefined);
@@ -1602,7 +1615,7 @@ export function createFakeConnection(seed: {
     "after_merge.get": ({ id }) => afterMergeNamed(id),
     "after_merge.decide": ({ id, approve }) => {
       const closed = closeAfterMerge(id, approve ? "approved" : "declined");
-      const { skill_ready: _, ...kept } = startSettingsOf(closed.project_id);
+      const kept = keptSettings(closed.project_id);
       const { command, about, app_paths } = closed;
       const now = app_paths === undefined ? { after_merge: command, after_merge_about: about } : { app_install: { command, paths: app_paths } };
       if (approve) startSettings.set(closed.project_id, { ...kept, ...now });

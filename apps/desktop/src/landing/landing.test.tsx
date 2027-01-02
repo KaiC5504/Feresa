@@ -348,7 +348,7 @@ describe("the card of a command after a merge", () => {
     fireEvent.click(card.getByRole("button", { name: "Approve" }));
     await settle();
     expect(called(conn, "after_merge.decide").map((c) => c.params)).toEqual([{ id: "a-1", approve: true }]);
-    view.getByText("Runs after every merge in Feresa");
+    view.getByText("Runs after every merge");
     expect((await settings(conn)).after_merge).toBe(suggestion.command);
   });
 
@@ -382,7 +382,7 @@ describe("the card of a command after a merge", () => {
       expect(view.container.querySelector(".after-merge-before")).toBeNull();
       fireEvent.click(view.getByRole("button", { name: "Approve" }));
       await settle();
-      view.getByText("Installs the iPhone app after a merge in Feresa");
+      view.getByText("Installs the iPhone app after a merge");
       expect(await settings(conn)).toMatchObject({
         after_merge: "npm run deploy",
         app_install: { command: install.command, paths: install.app_paths },

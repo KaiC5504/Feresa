@@ -47,6 +47,7 @@ export function StartSettingsDialog(props: {
     return { command, paths: command === "" ? [] : pathsIn(paths()) };
   };
   const installBefore = JSON.stringify(appInstall());
+  const isFound = () => props.settings.app_install_found === true && JSON.stringify(appInstall()) === installBefore;
   const save = () =>
     props.onSave({
       skill: skill(),
@@ -150,6 +151,7 @@ export function StartSettingsDialog(props: {
         </label>
         <CodeField id={installId} value={install()} disabled={busy()} onInput={setInstall} />
         <p id={`${installId}-help`} class="start-settings-help">
+          <Show when={isFound()}>Found in scripts/mac.py. Clear it to turn the install off for good. </Show>
           In Git Bash in a fresh checkout of what was merged. Exit code 75 says the iPhone is away, and Feresa tries
           again. Leave empty for nothing.
         </p>

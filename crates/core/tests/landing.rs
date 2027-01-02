@@ -380,6 +380,13 @@ impl Work {
         self.is_on_github();
     }
 
+    /// For the next commit.
+    fn writes(&self, file: &str, text: &str) {
+        let path = Path::new(&self.session.workdir).join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
     fn commits_here(&mut self, file: &str) {
         let folder = Path::new(&self.session.workdir);
         let path = folder.join(file);
@@ -1450,7 +1457,6 @@ async fn only_a_command_the_owner_approved_runs() {
             why: "The script has a new name.".into(),
             about: (command != "echo old >> ran.txt").then(|| format!("Does {command}")),
             app_paths: None,
-            project: None,
         };
         work.client.call::<AfterMergePropose>(params).await
     };
@@ -1651,7 +1657,193 @@ async fn without_github_the_app_is_installed_once_the_work_is_on_main_here() {
     let main = work.lab.git_says(&["rev-parse", "main"]);
     assert_eq!(lines_of(&built)[1], main.trim());
     work.until_nothing_waits().await;
+    let report = work.finishes().await;
+    assert!(report.safe, "{report:?}");
     assert!(merges().is_empty());
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn with_another_host_the_main_branch_here_counts_too() {
+    let lab = Lab::with(set_up).await;
+    // As git knows a remote it cannot reach.
+    lab.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://git.example.invalid/o/app.git",
+    ]);
+    lab.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    let head = [
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ];
+    lab.git(&head);
+    let mut work = Work::begins(lab).await;
+    let base = work.session.worktree.as_ref().map(|it| it.base.clone());
+    assert_eq!(base.as_deref(), Some("origin/main"));
+    work.commits_here("a");
+    let left = work.finishes().await.left.join("\n");
+    assert!(left.contains("is not merged into main."), "{left}");
+    work.is_merged_here();
+    let report = work.finishes().await;
+    assert!(report.safe, "{report:?}");
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn files_left_out_in_the_projects_own_folder_are_told() {
+    let mut work = Work::local().await;
+    work.runs_after_a_merge("echo ran").await;
+    let project = work.project.clone();
+    let session = work.client.session(&project, false).await;
+    let (chat, _agent) = work.lab.chat(&mut work.client, &session).await;
+    work.chat = chat;
+    let said = work.hands_over().await.unwrap();
+    assert!(!said.contains("Not committed"), "{said}");
+    std::fs::write(work.lab.repo().join("draft.txt"), "").unwrap();
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("not part of this: 1 file."), "{said}");
+    work.lab.stop().await;
+}
+
+/// A script that says what its app is built from, and leaves the commit it runs on in `log`.
+fn script(names: &str, log: &str) -> String {
+    format!(
+        "# Feresa installs this app after a merge that changes: {names}
+import subprocess, sys
+head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True)
+open('{log}', 'a').write(head)
+print('installed build 7 by', *sys.argv[1:])
+"
+    )
+}
+
+#[tokio::test]
+async fn the_line_in_the_code_installs_the_app_by_itself() {
+    let mut work = Work::new().await;
+    let (built, log) = work.beside("built.txt");
+    work.writes("scripts/mac.py", &script("ios, scripts/mac.py", &log));
+    work.commits("docs/a");
+    pull_is("OPEN", &work.head, &[RUNS]);
+    let said = work.hands_over().await.unwrap();
+    let what = "installs the iPhone app if the merge changes ios, scripts/mac.py";
+    assert!(said.contains(what), "{said}");
+    work.passes();
+    work.until_line("iPhone app: installed build 7 by phone")
+        .await;
+    assert_eq!(lines_of(&built), [work.head.clone()]);
+
+    work.lands("docs/b").await;
+    work.passes();
+    work.until_lines("Merged #12", 2).await;
+    work.until_nothing_waits().await;
+    assert_eq!(lines_of(&built).len(), 1, "nothing of the app changed");
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_merge_without_the_line_installs_what_main_already_names() {
+    let mut work = Work::new().await;
+    let (built, log) = work.beside("built.txt");
+    let (before, branch) = (work.head.clone(), work.session.workdir.clone());
+    work.writes("scripts/mac.py", &script("ios", &log));
+    work.commits("docs/a");
+    work.passes();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app: installed build 7").await;
+    work.until_nothing_waits().await;
+
+    // Work that began before the line was there, merged beside it on GitHub.
+    let named = work.head.clone();
+    lab::git(Path::new(&branch), &["reset", "-q", "--hard", &before]);
+    work.commits_here("ios/a");
+    work.is_pushed();
+    lab::git(Path::new(&branch), &["branch", "both", &named]);
+    let merged = ["commit-tree", "-p", &named, "-p", &work.head, "-m", "both"];
+    let tree = ["merge-tree", "--write-tree", &named, &work.head];
+    let tree = work.lab.git_says(&tree).trim().to_owned();
+    let merged = work.lab.git_says(&[&merged[..], &[&tree]].concat());
+    let to = format!("{}:refs/heads/main", merged.trim());
+    work.lab.git(&["push", "-q", &work.lab.github(), &to]);
+    work.passes();
+    work.hands_over().await.unwrap();
+    until("it is installed again", || lines_of(&built).len() == 2).await;
+    assert_eq!(lines_of(&built)[1], merged.trim());
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn without_github_the_line_installs_too_and_the_owner_has_the_last_word() {
+    let mut work = Work::local().await;
+    let (built, log) = work.beside("built.txt");
+    let params = StartSettingsParams {
+        project_id: work.project.id.clone(),
+    };
+    let settings = async |work: &mut Work| {
+        let asked = work.client.call::<ProjectStartSettings>(params.clone());
+        asked.await.unwrap()
+    };
+    work.commits_here("docs/a");
+    work.is_merged_here();
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("nothing runs after a merge"), "{said}");
+    assert_eq!(settings(&mut work).await.app_install, None);
+
+    work.writes("scripts/mac.py", &script("ios, scripts/mac.py", &log));
+    work.commits_here("docs/b");
+    let suggested = AfterMergeProposeParams {
+        thread_id: work.chat.clone(),
+        command: "python scripts/mac.py phone".into(),
+        why: "The app is new.".into(),
+        about: None,
+        app_paths: Some(vec!["ios".into(), "scripts/mac.py".into()]),
+    };
+    let refused = work.client.call::<AfterMergePropose>(suggested).await;
+    let refused = refused.unwrap_err().message;
+    assert!(refused.contains("already runs"), "{refused}");
+    let merged = work.is_merged_here();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app: installed build 7 by phone")
+        .await;
+    assert_eq!(lines_of(&built), [merged]);
+    let found = AppInstall {
+        command: "python scripts/mac.py phone".into(),
+        paths: vec!["ios".into(), "scripts/mac.py".into()],
+    };
+    let now = settings(&mut work).await;
+    assert_eq!(
+        (now.app_install, now.app_install_found),
+        (Some(found), true)
+    );
+
+    work.follows(None, None).await;
+    assert!(
+        settings(&mut work).await.app_install_found,
+        "left to the code"
+    );
+    work.installs_after_a_merge("echo installed the owner\\'s way")
+        .await;
+    assert!(!settings(&mut work).await.app_install_found);
+    work.commits_here("ios/a");
+    work.is_merged_here();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app: installed the owner's way")
+        .await;
+    work.until_nothing_waits().await;
+
+    work.installs_after_a_merge("").await;
+    work.follows(None, None).await;
+    let now = settings(&mut work).await;
+    assert_eq!((now.app_install, now.app_install_found), (None, false));
+    work.commits_here("ios/b");
+    work.is_merged_here();
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("nothing runs after a merge"), "{said}");
+    assert!(work.waiting().await.is_empty());
+    assert_eq!(lines_of(&built).len(), 1);
     work.lab.stop().await;
 }
 
@@ -1833,7 +2025,6 @@ async fn a_suggested_install_stands_beside_the_command() {
             why: "The app is new.".into(),
             about: None,
             app_paths: paths.map(|it| it.iter().map(|path| (*path).to_owned()).collect()),
-            project: None,
         };
         work.client.call::<AfterMergePropose>(params).await
     };
@@ -1874,63 +2065,6 @@ async fn a_suggested_install_stands_beside_the_command() {
     assert_eq!(
         wider.app_paths_before.as_deref(),
         Some(&["ios".to_owned()][..])
-    );
-    work.lab.stop().await;
-}
-
-#[tokio::test]
-async fn a_command_can_be_suggested_for_another_project_by_its_name() {
-    let mut work = Work::local().await;
-    let folder = |name: &str| {
-        let folder = work.lab.repo().with_file_name(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        lab::git(&folder, &["init", "-q", "-b", "main"]);
-        folder
-    };
-    let (other, twin) = (folder("Other"), folder("copies/other"));
-    let other = work.client.project(&other).await;
-    let suggest = async |work: &mut Work, name: &str| {
-        let params = AfterMergeProposeParams {
-            thread_id: work.chat.clone(),
-            command: "echo app".into(),
-            why: "The app is new.".into(),
-            about: None,
-            app_paths: Some(Vec::new()),
-            project: Some(name.into()),
-        };
-        work.client.call::<AfterMergePropose>(params).await
-    };
-    let unknown = suggest(&mut work, "another").await.unwrap_err().message;
-    assert!(
-        unknown.contains("app") && unknown.contains("Other"),
-        "{unknown}"
-    );
-
-    let made = suggest(&mut work, "other").await.unwrap();
-    assert_eq!((&made.project_id, &*made.project), (&other.id, "Other"));
-    let params = AfterMergeDecideParams {
-        id: made.id,
-        approve: true,
-    };
-    work.client.call::<AfterMergeDecide>(params).await.unwrap();
-    let installs = async |work: &mut Work, project: &Project| {
-        let project_id = project.id.clone();
-        let params = StartSettingsParams { project_id };
-        let settings = work.client.call::<ProjectStartSettings>(params).await;
-        settings.unwrap().app_install.map(|it| it.command)
-    };
-    assert_eq!(
-        installs(&mut work, &other).await.as_deref(),
-        Some("echo app")
-    );
-    let own = work.project.clone();
-    assert_eq!(installs(&mut work, &own).await, None);
-
-    let twin = work.client.project(&twin).await;
-    let unclear = suggest(&mut work, "other").await.unwrap_err().message;
-    assert!(
-        unclear.contains(&other.path) && unclear.contains(&twin.path),
-        "{unclear}"
     );
     work.lab.stop().await;
 }

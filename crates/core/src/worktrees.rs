@@ -1066,8 +1066,8 @@ async fn commits(folder: &Path, revisions: &[&str]) -> anyhow::Result<HashSet<St
 }
 
 /// The commits of the session's branch that are on neither its base nor a remote, and whether
-/// the branch is merged into its base, here or on `origin` as last fetched. What is in `had`,
-/// the newest commit another device got, counts as both.
+/// the branch is merged into its base, here or on `origin` as last fetched, or without GitHub into
+/// the main branch here. What is in `had`, the newest commit another device got, counts as both.
 async fn branch_state(
     repo: &Path,
     branch: &str,
@@ -1100,7 +1100,16 @@ async fn branch_state(
             return Ok((unpushed, true));
         }
     }
-    Ok((unpushed, false))
+    let name = branch.trim_start_matches("refs/heads/");
+    let is_in = is_in_main_here(repo, name).await.unwrap_or_else(|err| {
+        tracing::warn!("cannot tell whether {name} is in the main branch here: {err:#}");
+        false
+    });
+    Ok(if is_in {
+        (HashSet::new(), true)
+    } else {
+        (unpushed, false)
+    })
 }
 
 /// Whether all that HEAD brings is in `base` here or on `origin`, also by a squash or a rebase.
@@ -1115,7 +1124,7 @@ pub(crate) async fn holds_head(folder: &Path, base: &str) -> anyhow::Result<bool
             continue;
         }
         found = true;
-        if adds_nothing_to(folder, &base).await? {
+        if adds_nothing_to(folder, "HEAD", &base).await? {
             return Ok(true);
         }
     }
@@ -1123,9 +1132,9 @@ pub(crate) async fn holds_head(folder: &Path, base: &str) -> anyhow::Result<bool
     Ok(false)
 }
 
-/// Whether merging HEAD into this ref would change nothing.
-async fn adds_nothing_to(folder: &Path, base: &str) -> anyhow::Result<bool> {
-    let args = ["merge-tree", "--write-tree", "--no-messages", base, "HEAD"];
+/// Whether merging the commit into `base` would change nothing.
+async fn adds_nothing_to(folder: &Path, commit: &str, base: &str) -> anyhow::Result<bool> {
+    let args = ["merge-tree", "--write-tree", "--no-messages", base, commit];
     let merged = git::output(folder, &args).await?;
     match merged.status.code() {
         Some(0) => {}
@@ -1137,10 +1146,26 @@ async fn adds_nothing_to(folder: &Path, base: &str) -> anyhow::Result<bool> {
     Ok(merged.stdout.trim_ascii() == tree.trim_ascii())
 }
 
-/// Whether all that HEAD brings is in this branch as it is on this PC, also by a squash or a
-/// rebase.
-pub(crate) async fn is_head_in(folder: &Path, branch: &str) -> anyhow::Result<bool> {
-    adds_nothing_to(folder, &format!("refs/heads/{branch}")).await
+/// Whether the work up to the commit is in this branch as it is on this PC, also by a squash or a
+/// rebase. Commits that change nothing can only be in it themselves.
+pub(crate) async fn is_work_in(repo: &Path, commit: &str, branch: &str) -> anyhow::Result<bool> {
+    let branch = format!("refs/heads/{branch}");
+    if is_ancestor(repo, commit, &branch).await? {
+        return Ok(true);
+    }
+    let work = format!("{branch}...{commit}");
+    let changes = git::output(repo, &["diff", "--quiet", &work]).await?;
+    Ok(changes.status.code() == Some(1) && adds_nothing_to(repo, commit, &branch).await?)
+}
+
+/// Whether the project has no GitHub, where work counts as merged once it is in the main branch on
+/// this PC, and has this branch there.
+async fn is_in_main_here(repo: &Path, branch: &str) -> anyhow::Result<bool> {
+    if git::github_origin(repo).await.is_some() {
+        return Ok(false);
+    }
+    let main = main_here(repo).await?;
+    Ok(main != branch && is_work_in(repo, &format!("refs/heads/{branch}"), &main).await?)
 }
 
 pub(crate) async fn is_merged(folder: &Path, branch: &str, base: &str) -> anyhow::Result<bool> {

@@ -6,9 +6,9 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::landing::{after, install};
-use crate::prefs;
 use crate::router::bad_request;
 use crate::store::prefs as stored;
+use crate::{Core, prefs};
 
 const DEFAULT_SKILL: &str = "efficient";
 /// Claude Code's own files, which many projects keep out of git.
@@ -26,8 +26,25 @@ pub struct Kept {
     pub after_merge: Option<String>,
     #[serde(default)]
     pub after_merge_about: Option<String>,
+    /// The owner's own, which wins over what the project's code names.
     #[serde(default)]
     pub app_install: Option<AppInstall>,
+    /// The owner wants no install, also where the code names one.
+    #[serde(default)]
+    app_install_off: bool,
+}
+
+impl Kept {
+    /// From the owner; `None` turns it off.
+    pub fn set_install(&mut self, install: Option<AppInstall>) {
+        self.app_install_off = install.is_none();
+        self.app_install = install;
+    }
+
+    /// Whether the install the project's code names is the one that holds.
+    pub fn leaves_install_to_code(&self) -> bool {
+        self.app_install.is_none() && !self.app_install_off
+    }
 }
 
 /// What the owner set, checked.
@@ -49,6 +66,7 @@ impl Default for Kept {
             after_merge: None,
             after_merge_about: None,
             app_install: None,
+            app_install_off: false,
         }
     }
 }
@@ -82,8 +100,11 @@ pub fn change(db: &Connection, project: &ProjectId, asked: Asked) -> anyhow::Res
     if kept.after_merge.is_none() {
         kept.after_merge_about = None;
     }
-    if !install {
+    if install {
+        kept.app_install_off = kept.app_install.is_none();
+    } else {
         kept.app_install = before.app_install;
+        kept.app_install_off = before.app_install_off;
     }
     set(db, project, &kept)
 }
@@ -101,6 +122,7 @@ pub fn shown(db: &Connection, project: &ProjectId) -> anyhow::Result<StartSettin
         after_merge,
         after_merge_about,
         app_install,
+        app_install_off: _,
     } = get(db, project)?;
     let commands = prefs::commands(db, project)?;
     let skill_ready = commands
@@ -113,7 +135,28 @@ pub fn shown(db: &Connection, project: &ProjectId) -> anyhow::Result<StartSettin
         after_merge,
         after_merge_about,
         app_install,
+        app_install_found: false,
     })
+}
+
+/// The settings with the install the project's code names, where that one holds.
+pub async fn with_found(core: &Core, id: &ProjectId) -> Result<StartSettings, RpcError> {
+    let project = core.project(id).await?;
+    let id = id.clone();
+    let read = core.db(move |db| Ok((shown(db, &id)?, get(db, &id)?)));
+    let (mut settings, kept) = read.await?;
+    if kept.leaves_install_to_code() {
+        match install::known(core, &project, &kept, None).await {
+            Ok(found) => {
+                settings.app_install_found = found.is_some();
+                settings.app_install = found;
+            }
+            Err(err) => {
+                tracing::warn!("looking for how the iPhone app is installed failed: {err:#}")
+            }
+        }
+    }
+    Ok(settings)
 }
 
 /// `text` run through the project's skill. One the project does not have is left out, as Claude
@@ -168,6 +211,7 @@ pub fn checked(params: SetStartSettingsParams) -> Result<Asked, RpcError> {
             after_merge,
             after_merge_about,
             app_install,
+            app_install_off: false,
         },
         command,
         about,
@@ -255,9 +299,7 @@ mod tests {
                         &Kept {
                             skill,
                             files: vec![],
-                            after_merge: None,
-                            after_merge_about: None,
-                            app_install: None,
+                            ..Kept::default()
                         },
                     )?;
                     with_skill(db, &id, "Go")

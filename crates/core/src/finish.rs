@@ -438,16 +438,23 @@ pub(crate) async fn own_place(
     let mut left = unsaved(&check);
     if is_open(&check) && !(waits && check.unpushed == 0) {
         let branch = &check.branch;
+        let project = core.project(&session.project_id).await?;
+        let into = match project.github {
+            Some(_) => worktree.base.clone(),
+            None => worktrees::main_here(Path::new(&project.path))
+                .await
+                .unwrap_or_else(|_| worktree.base.clone()),
+        };
         left.push(match check.unpushed {
             0 => format!(
                 "The branch {branch} is pushed but not merged into {}, as far as this PC knows. If it was merged on GitHub, run git fetch.",
-                worktree.base
+                into
             ),
             n => format!(
                 "The branch {branch} has {} that {} not pushed, and is not merged into {}.",
                 count(n, "commit"),
                 if n == 1 { "is" } else { "are" },
-                worktree.base
+                into
             ),
         });
     }

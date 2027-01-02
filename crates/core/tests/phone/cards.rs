@@ -48,7 +48,6 @@ async fn suggest(
         why: "The script has a new name.".into(),
         about: None,
         app_paths: None,
-        project: None,
     };
     let made = window.call::<AfterMergePropose>(params).await.unwrap();
     agent
