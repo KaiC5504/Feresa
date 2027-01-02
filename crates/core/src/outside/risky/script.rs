@@ -602,24 +602,17 @@ impl Study {
             word.quoted && (SHELLS.contains(&program) || INTERPRETERS.contains(&program))
         };
         let names_program = first.is_some_and(|word| word.quoted && !runs_code(word));
-        // `['python', 'a.py']` gets data.
-        let reads_code = |words: &[&Word]| {
-            let given = words[1..].iter().take_while(|word| word.quoted);
-            let given: Vec<Option<&Word>> = given.map(|word| Some(*word)).collect();
-            words[0].text.contains(char::is_whitespace)
-                || super::takes_code(first_name(words[0]), &given)
-        };
         let feeds = match name {
             "run" | "check_output" | "check_call" | "execfilesync" | "spawnsync" => {
                 first.is_some_and(runs_code)
-                    && reads_code(&words)
                     && words.iter().any(|word| word.text == "input")
+                    && !gets_data(&words)
             }
             "communicate" => {
                 let mut before = Vec::new();
                 flatten(&command.items[..at], &mut before);
                 let started = before.iter().position(|word| runs_code(word));
-                started.is_some_and(|at| reads_code(&before[at..]))
+                started.is_some_and(|at| !gets_data(&before[at..]))
             }
             _ => false,
         };
@@ -898,6 +891,126 @@ pub(super) fn reader_of_file(file: &str, text: &str) -> Option<&'static str> {
             names.find(|name| first.contains(name))
         }
     }
+}
+
+/// Whether the shell or interpreter that `words` start surely takes its input for data, as
+/// `['python', 'a.py']` does. Any option that is not known here may have a value that only looks
+/// like a script, or make it read code after the script.
+fn gets_data(words: &[&Word]) -> bool {
+    let Some((program, given)) = words.split_first() else {
+        return false;
+    };
+    if program.text.contains(char::is_whitespace) {
+        return false;
+    }
+    let name = first_name(program);
+    let length = given.iter().take_while(|word| word.quoted).count();
+    let given = &given[..length];
+    let mut at = 0;
+    while let Some(word) = given.get(at) {
+        let rest = &given[at + 1..];
+        match option_of(name, &word.raw) {
+            Passed::Alone => at += 1,
+            Passed::WithValue => at += 2,
+            Passed::Module => {
+                // These run what they read.
+                let runs_input = ["-", "code", "asyncio", "ipython", "pdb"];
+                return rest.first().is_some_and(|module| {
+                    !module.filled && !runs_input.contains(&module.text.as_str())
+                }) && !rest.iter().any(|word| {
+                    let name = first_name(word);
+                    is_input(&word.text) || SHELLS.contains(&name) || INTERPRETERS.contains(&name)
+                });
+            }
+            // Each further word is an argument of the code for these, which it may run.
+            Passed::Code if name != "cmd" && rest.len() != 1 => return false,
+            Passed::Code => return only_reads(rest),
+            Passed::Other => return name != "cmd" && is_script_file(&word.text),
+        }
+    }
+    false
+}
+
+/// Whether the command in `words` is made only of programs that do nothing but read their input and
+/// show some of it.
+fn only_reads(words: &[&Word]) -> bool {
+    const READERS: [&str; 10] = [
+        "cat",
+        "cut",
+        "findstr",
+        "grep",
+        "head",
+        "jq",
+        "sha256sum",
+        "tail",
+        "uniq",
+        "wc",
+    ];
+    let code: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    let code = code.join(" ");
+    !words.iter().any(|word| word.filled)
+        && !code.contains(['$', '`', '%', '<', '>', '(', '{', '\n'])
+        && code.split(['|', ';', '&']).all(|command| {
+            let program = command.split_whitespace().next();
+            program.is_none_or(|program| READERS.contains(&program))
+        })
+        && !code.trim().is_empty()
+}
+
+/// What a word before the script tells a shell or an interpreter.
+enum Passed {
+    Alone,
+    WithValue,
+    Module,
+    Code,
+    /// The script itself, or what nothing is known about.
+    Other,
+}
+
+fn option_of(program: &str, option: &str) -> Passed {
+    let lower = option.to_lowercase();
+    let is_python = matches!(program, "python" | "py");
+    let is_shell = SHELLS.contains(&program);
+    let letters = option.strip_prefix('-').unwrap_or("");
+    let has_only =
+        |wanted: &str| !letters.is_empty() && letters.chars().all(|c| wanted.contains(c));
+    match program {
+        "cmd" if lower == "/c" => Passed::Code,
+        "cmd" if matches!(lower.as_str(), "/q" | "/d" | "/s") => Passed::Alone,
+        "powershell" | "pwsh" => match lower.as_str() {
+            "-noprofile" | "-nop" | "-nologo" | "-noninteractive" | "-file" => Passed::Alone,
+            "-executionpolicy" | "-ep" | "-ex" | "-windowstyle" | "-w" => Passed::WithValue,
+            "-command" | "-c" => Passed::Code,
+            _ => Passed::Other,
+        },
+        _ if is_python && option == "-m" => Passed::Module,
+        _ if is_python && matches!(option, "-X" | "-W") => Passed::WithValue,
+        _ if is_python && has_only("uBEIsSOqb") => Passed::Alone,
+        "node" if matches!(option, "--no-warnings" | "--enable-source-maps") => Passed::Alone,
+        "bun" | "deno" if option == "run" || option == "-A" => Passed::Alone,
+        "deno" if option.starts_with("--allow-") => Passed::Alone,
+        _ if is_shell && has_only("euxl") => Passed::Alone,
+        _ if is_shell && letters.ends_with('o') && has_only("euxlo") => Passed::WithValue,
+        _ if is_shell && letters.ends_with('c') && has_only("euxlc") => Passed::Code,
+        _ => Passed::Other,
+    }
+}
+
+/// Whether a word stands for what a program is given as its input.
+fn is_input(text: &str) -> bool {
+    text == "-" || text.starts_with("/dev/") || text.starts_with("/proc/")
+}
+
+/// Whether a word is a script's file for certain, by its ending or as a path.
+fn is_script_file(text: &str) -> bool {
+    let has_ending = super::is_program(text)
+        || super::SCRIPT_FILES.contains(&super::ending(text))
+        || matches!(super::ending(text), "ts" | "cjs" | "php" | "lua");
+    !text.starts_with('-')
+        && !text.contains(char::is_whitespace)
+        && !text.contains("://")
+        && !is_input(text)
+        && (has_ending || text.contains(['/', '\\']))
 }
 
 /// The program that a text names first.

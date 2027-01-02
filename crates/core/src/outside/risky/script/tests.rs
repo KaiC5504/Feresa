@@ -465,3 +465,109 @@ fn a_script_that_runs_what_escapes_spell_is_risky() {
     let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
     assert_eq!(missed_commands(&commands, RUNS), [] as [&str; 0]);
 }
+
+#[test]
+fn a_text_given_to_a_shell_or_interpreter_that_reads_it_is_risky() {
+    let started = [
+        "'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass'",
+        "'powershell', '-ExecutionPolicy', 'Bypass', '-Command', '-'",
+        "'pwsh', '-NoLogo', '-InputFormat', 'Text', '-Command', '-'",
+        "'pwsh', '-WorkingDirectory', 'C:/a', '-Command', '-'",
+        "'powershell', '-NoExit', '-File', 'a.ps1'",
+        "'powershell', '-File', '-'",
+        "'powershell', '-Command', '$input | iex'",
+        "'bash', '-euo', 'pipefail'",
+        "'bash', '-euo', 'pipefail', '-s'",
+        "'bash', '-o', 'pipefail'",
+        "'bash', '--rcfile', 'a.sh'",
+        "'bash', '-s', 'a.sh'",
+        "'bash', '/dev/stdin'",
+        "'bash', '-c', 'cat | sh'",
+        "'bash', '-lc', 'sh'",
+        "'bash', '-c', 'cat > a.txt; sh a.txt'",
+        "'bash', '-c', 'eval \"$(cat)\"'",
+        "'bash', '-c', 'read -r a; $a'",
+        "'bash', '-c', '\"$@\"', '_', 'sh'",
+        "'bash', '-c', 'sudo python -'",
+        "'cmd', '/q'",
+        "'cmd', '/c', 'sh'",
+        "'cmd', '/c', 'python', '-'",
+        "'cmd', '/k', 'a.bat'",
+        "'cmd', 'a.bat'",
+        "'node', '--input-type', 'module'",
+        "'node', '--require', './a.js'",
+        "'python', '-X', 'utf8'",
+        "'python', '-i', 'a.py'",
+        "'python', '-m', 'code'",
+        "'python', '-c', 'exec(input())'",
+        "'python', '-m', 'trace', '/dev/stdin'",
+        "'python', '-m', 'poetry', 'run', 'python'",
+        "'bash', '-c', 'tee a.sh > b; bash a.sh'",
+        "'bash', '-c', 'ssh box bash'",
+        "'bash', '-c', 'ls; (cat) | bash'",
+        "'bash', '-c', 'while read a; do sh; done'",
+        "'bash', '-c', 'if true; then sh; fi'",
+        "'bash', '-c', 'FOO=1 sh'",
+        "'bash', '-c', 'bash -x'",
+        "'bash', '-c', 'bash -o pipefail'",
+        "'bash', '-c', 'node --input-type module'",
+        "'bash', '-c', 'powershell -NoProfile -ExecutionPolicy Bypass'",
+        "'bash', '-c', 'cmd /q'",
+        "'bash', '-c', 'docker run -i x sh'",
+        "'cmd', '/c', 'powershell'",
+        "'bash', '-c', 'cat > a.txt'",
+        "'bash', '-c', 'tools/read'",
+    ];
+    let given = [
+        (RUNS, "urlopen(u).read()", "await (await fetch(u)).text()"),
+        (HIDES, "base64.b64decode(c)", "atob(c)"),
+    ];
+    let mut missed = Vec::new();
+    for words in started {
+        for (reason, python, node) in given {
+            let (program, rest) = words.split_once(", ").unwrap_or((words, ""));
+            for command in [
+                format!("python - <<'E'\nsubprocess.run([{words}], input={python})\nE"),
+                format!(
+                    "python - <<'E'\nsubprocess.Popen([{words}], stdin=PIPE).communicate({python})\nE"
+                ),
+                format!("node - <<'E'\nspawnSync({program}, [{rest}], {{ input: {node} }});\nE"),
+            ] {
+                let reasons = risky_to_run(&command);
+                if !reasons.contains(&reason) {
+                    missed.push((command, reasons));
+                }
+            }
+        }
+    }
+    assert_eq!(missed, []);
+}
+
+#[test]
+fn a_text_given_to_a_script_or_a_plain_command_is_data() {
+    let started = [
+        "'python', 'a.py'",
+        "'python', '-u', '-X', 'utf8', 'tools/read'",
+        "'python', '-m', 'json.tool'",
+        "'node', '--no-warnings', 'a.mjs', '--all'",
+        "'deno', 'run', '-A', 'a.ts'",
+        "'bash', '-euo', 'pipefail', 'tools/read.sh'",
+        "'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'a.ps1'",
+        "'bash', '-c', 'cat | wc -l'",
+        "'bash', '-lc', 'jq . | head -3'",
+        "'cmd', '/c', 'findstr', 'a'",
+    ];
+    for words in started {
+        for given in ["urlopen(u).read()", "base64.b64decode(c)"] {
+            let command = format!(
+                "python - <<'E'\nsubprocess.Popen([{words}], stdin=PIPE).communicate({given})\nE"
+            );
+            assert_eq!(risky_to_run(&command), [] as [&str; 0], "{command}");
+            if !words.contains("c', ") {
+                let command =
+                    format!("python - <<'E'\nsubprocess.run([{words}], input={given})\nE");
+                assert_eq!(risky_to_run(&command), [] as [&str; 0], "{command}");
+            }
+        }
+    }
+}
