@@ -14,7 +14,7 @@ After merge_when_passed, call it in the same turn. When nothing but the merge is
 It can count scratch repositories in this session's temp folder, such as ones a test run left. Look at what they are. When your own commands made all of them and nothing in them is wanted, call it again with the code it gave, and Feresa deletes them.
 
 ## What is not yours
-- Never delete, reset or move another session's worktree, branch or files, or the project's own folder.
+- Never delete, reset or move another session's worktree, branch or files, or the project's own folder. A file in the project's folder may only get another name where it is, one that is free, with both names written out.
 - Feresa stops such commands. Do not try again with another command or a script.
 - If the owner wants such a folder gone, call ask_to_delete once with all of them. Only their click deletes one.
 - Not sure whose it is: ask the owner.

@@ -239,7 +239,9 @@ const AREAS: &[Area] = &[
             "{why}. Remove only what this session made",
             "this session still uses {path}",
             "/tmp can hold other sessions' files",
-            "it does not say which branches it deletes",
+            "{why}. A move can only give a file in it another name",
+            "{why}. Leave its place and name as they are",
+            "it does not name the branches it {does}",
         ],
     },
     Area {
