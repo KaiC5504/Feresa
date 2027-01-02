@@ -30,12 +30,13 @@ nonisolated extension Color {
 /// The night-sky marks from the PC's sidebar, on its 16 point grid.
 struct StatusMark: View {
     enum Kind {
-        case needsYou, running, finished, failed, idle
+        case needsYou, running, waiting, finished, failed, idle
 
         var words: String {
             switch self {
             case .needsYou: "Needs you"
             case .running: "Running"
+            case .waiting: "Waiting"
             case .finished: "Finished"
             case .failed: "Failed"
             case .idle: "Idle"
@@ -63,6 +64,14 @@ struct StatusMark: View {
                 Star(centre: CGPoint(x: 6.6, y: 9.2), reach: 6.4).modifier(Twinkle(on: twinkles, late: false))
                 Star(centre: CGPoint(x: 13.2, y: 3.4), reach: 3).modifier(Twinkle(on: twinkles, late: true))
             }
+        // The line adds half its width all round, so at full reach they look larger than the filled stars.
+        case .waiting:
+            ZStack {
+                Star(centre: CGPoint(x: 6.6, y: 9.2), reach: 5.6)
+                    .stroke(style: StrokeStyle(lineWidth: size * 1.2 / 16, lineJoin: .round))
+                Star(centre: CGPoint(x: 13.2, y: 3.4), reach: 2.5)
+                    .stroke(style: StrokeStyle(lineWidth: size / 16, lineJoin: .round))
+            }
         case .needsYou: Moon()
         case .finished:
             ZStack {
@@ -83,7 +92,7 @@ struct StatusMark: View {
     private var color: Color {
         switch kind {
         case .needsYou: .moon
-        case .running: .frost
+        case .running, .waiting: .frost
         case .finished: .text1
         case .failed: .failed
         case .idle: .text3

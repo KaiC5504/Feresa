@@ -2,14 +2,13 @@ import FeresaLink
 import SwiftUI
 
 /// The quiet sessions, folded by project. A row that is held is lifted and goes where the finger takes it, a session only
-/// inside its project; Arrange shows a grip on each, which needs no holding.
+/// inside its project.
 struct QuietCard: View {
     let groups: [ProjectGroup]
     /// The projects whose sessions show, and those of which all do.
     @Binding var open: Set<String>
     @Binding var opened: Set<String>
     @Environment(Model.self) private var model
-    @State private var arranging = false
     @State private var held: Held?
     @State private var frames = Frames()
 
@@ -41,11 +40,7 @@ struct QuietCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                GroupTitle(name: "Quiet")
-                Spacer(minLength: 0)
-                if arranging || groups.count > 1 || groups.contains(where: { $0.sessions.count > 1 }) { button }
-            }
+            GroupTitle(name: "Quiet")
             VStack(spacing: 0) {
                 ForEach(groups) { group in
                     VStack(spacing: 0) {
@@ -57,7 +52,7 @@ struct QuietCard: View {
             .overlay(alignment: .top) { lifted }
             .coordinateSpace(.named(Self.space))
             .listCard()
-            if arranging, !model.quietOrder.isEmpty {
+            if !model.quietOrder.isEmpty {
                 Button("Back to newest first") { withAnimation(.glide) { model.quietOrder = QuietOrder() } }
                     .buttonStyle(QuietButton())
                     .padding(.top, 6)
@@ -69,29 +64,12 @@ struct QuietCard: View {
         .sensoryFeedback(.impact(weight: .medium), trigger: held?.item) { _, now in now != nil }
         .sensoryFeedback(.selection, trigger: model.quietOrder) { _, _ in held != nil }
         .onChange(of: items) { if let held, !items.contains(held.item) { self.held = nil } }
-        // The grip goes with these, and iOS may not say that its drag is over.
-        .onChange(of: arranging) { held = nil }
-        .onChange(of: model.place) { (arranging, held) = (false, nil) }
+        // iOS may not say that a drag is over when its page goes.
+        .onChange(of: model.place) { held = nil }
     }
 
     private var items: [Item] {
         groups.flatMap { group in [.project(group.id)] + group.sessions.map { .session($0.sessionId, of: group.id) } }
-    }
-
-    private var button: some View {
-        Button { withAnimation(.glide) { arranging.toggle() } } label: {
-            Text(arranging ? "Done" : "Arrange")
-                .type(14.5, .semibold)
-                .foregroundStyle(arranging ? Color.well : .text2)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 32)
-                .background(arranging ? Color.text1 : .clear, in: .capsule)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .padding(.trailing, 16)
-        .accessibilityHint(arranging ? "" : "Puts projects and sessions in your own order")
     }
 
     private func line(_ group: ProjectGroup) -> some View {
@@ -99,7 +77,7 @@ struct QuietCard: View {
         return Button {
             if held == nil { withAnimation(.glide) { if isOpen { open.remove(group.id) } else { open.insert(group.id) } } }
         } label: {
-            ProjectLine(group: group, isOpen: isOpen, hasLine: !isOpen && isAfterClosed(group), isArranging: arranging)
+            ProjectLine(group: group, isOpen: isOpen, hasLine: !isOpen && isAfterClosed(group))
         }
         .buttonStyle(SurfaceButton())
         .accessibilityValue(isOpen ? "Open" : "Closed")
@@ -115,8 +93,7 @@ struct QuietCard: View {
     private func list(_ group: ProjectGroup) -> some View {
         let all = Binding { opened.contains(group.id) } set: { if $0 { opened.insert(group.id) } else { opened.remove(group.id) } }
         return SessionList(sessions: group.sessions, of: group.name, inset: SessionRow.inWell, isOpen: all) { session, isFirst in
-            SessionRow(
-                session: session, device: model.unusualDevice(of: session), isFirst: isFirst, namesProject: false, isArranging: arranging)
+            SessionRow(session: session, device: model.unusualDevice(of: session), isFirst: isFirst, namesProject: false)
                 .modifier(row(.session(session.sessionId, of: group.id)))
         }
         .background(Color(hex: 0x161616))
@@ -128,7 +105,7 @@ struct QuietCard: View {
 
     private func row(_ item: Item) -> ArrangedRow {
         ArrangedRow(
-            space: Self.space, isHeld: held?.item == item, isArranging: arranging,
+            space: Self.space, isHeld: held?.item == item,
             placed: { frames.rows[item] = $0 }, gone: { gone(item) },
             hasRoom: { hasRoom(item, $0, past: $1) }, lift: { lift(item, $0) }, step: { step(item, by: $0) })
     }
@@ -141,16 +118,14 @@ struct QuietCard: View {
                 switch held.item {
                 case .project(let id):
                     if let group = groups.first(where: { $0.id == id }) {
-                        ProjectLine(group: group, isOpen: false, hasLine: false, isArranging: true)
+                        ProjectLine(group: group, isOpen: false, hasLine: false)
                     }
                 case .session(let id, let project):
                     if let session = groups.first(where: { $0.id == project })?.sessions.first(where: { $0.sessionId == id }) {
-                        SessionRow(
-                            session: session, device: model.unusualDevice(of: session), isFirst: true, namesProject: false, isArranging: true)
+                        SessionRow(session: session, device: model.unusualDevice(of: session), isFirst: true, namesProject: false)
                     }
                 }
             }
-            .overlay(alignment: .trailing) { Grip() }
             .background {
                 RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.button)
                     .padding(.horizontal, isSession ? 0 : 5)
@@ -269,7 +244,6 @@ private struct ProjectLine: View {
     let group: ProjectGroup
     let isOpen: Bool
     let hasLine: Bool
-    var isArranging = false
     @Environment(Model.self) private var model
 
     var body: some View {
@@ -278,7 +252,7 @@ private struct ProjectLine: View {
                 if group.id.isEmpty {
                     Icon(.folder, size: 20)
                 } else {
-                    ProjectFace(project: group.name, icon: group.icon.flatMap { model.icons.here.contains($0) ? $0 : nil }, size: 30)
+                    ProjectFace(project: group.name, icon: group.sessions.lazy.compactMap(model.icon).first, size: 30)
                 }
             }
             .frame(width: 34)
@@ -287,12 +261,11 @@ private struct ProjectLine: View {
                 Text("\(group.sessions.count)").type(14).foregroundStyle(Color.text3).contentTransition(.numericText())
             }
             Spacer(minLength: 0)
-            if !isArranging { Icon(.chevron, size: 18).foregroundStyle(Color.text3).rotationEffect(.degrees(isOpen ? 90 : 0)) }
+            Icon(.chevron, size: 18).foregroundStyle(Color.text3).rotationEffect(.degrees(isOpen ? 90 : 0))
         }
         .foregroundStyle(Color.text2)
         .padding(.vertical, 11)
-        .padding(.leading, 16)
-        .padding(.trailing, isArranging ? Grip.width : 16)
+        .padding(.horizontal, 16)
         .frame(minHeight: 54)
         .overlay(alignment: .top) {
             if hasLine { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, SessionRow.text) }
@@ -303,7 +276,6 @@ private struct ProjectLine: View {
 private struct ArrangedRow: ViewModifier {
     let space: String
     let isHeld: Bool
-    let isArranging: Bool
     let placed: (CGRect) -> Void
     let gone: () -> Void
     let hasRoom: (HoldToDrag.Way, CGFloat) -> Bool
@@ -314,28 +286,12 @@ private struct ArrangedRow: ViewModifier {
         content
             // Letting go is no tap.
             .disabled(isHeld)
-            .gesture(HoldToDrag(after: 0.35, space: space, hasRoom: hasRoom, move: lift))
-            .overlay(alignment: .trailing) {
-                if isArranging { Grip().gesture(HoldToDrag(after: 0, space: space, hasRoom: hasRoom, move: lift)).transition(.opacity) }
-            }
+            .gesture(HoldToDrag(space: space, hasRoom: hasRoom, move: lift))
             .opacity(isHeld ? 0 : 1)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(space)) } action: { placed($0) }
             .onDisappear(perform: gone)
             .accessibilityAction(named: "Move up") { step(-1) }
             .accessibilityAction(named: "Move down") { step(1) }
-    }
-}
-
-struct Grip: View {
-    static let width: CGFloat = 54
-
-    var body: some View {
-        Icon(.grip, size: 20)
-            .foregroundStyle(Color.text3)
-            .frame(width: Self.width)
-            .frame(maxHeight: .infinity)
-            .contentShape(.rect)
-            .accessibilityHidden(true)
     }
 }
 
@@ -350,7 +306,6 @@ struct HoldToDrag: UIGestureRecognizerRepresentable {
 
     enum Way { case up, down }
 
-    let after: TimeInterval
     let space: String
     /// Whether the list may go on that way, with the finger that far past where its edge begins.
     let hasRoom: (Way, CGFloat) -> Bool
@@ -360,7 +315,7 @@ struct HoldToDrag: UIGestureRecognizerRepresentable {
 
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let press = UILongPressGestureRecognizer()
-        press.minimumPressDuration = after
+        press.minimumPressDuration = 0.35
         press.delegate = context.coordinator
         return press
     }

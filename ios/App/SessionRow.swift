@@ -13,14 +13,16 @@ struct SessionRow: View {
     var isOff = false
     /// Without it the row stands in the well of its project, which has the name above it.
     var namesProject = true
-    /// It makes room for its grip and opens nothing.
-    var isArranging = false
     @Environment(Model.self) private var model
     @Environment(\.dynamicTypeSize) private var size
 
     /// Where its words begin in a well.
     static let inWell: CGFloat = 14
-    private var hasBin: Bool { session.safeToRemove && !isArranging }
+    private var hasBin: Bool { session.safeToRemove }
+    private var waitLine: String? {
+        guard !isOff, session.isWaiting, let waits = session.waits else { return nil }
+        return WaitedFor.words(what: waits.what, untilMs: waits.untilMs)
+    }
     private var answerWaits: Bool { isOff && model.isAnswered(session) }
     private var standing: Mark { answerWaits ? .idle : session.mark }
     /// A row in a well has one only for what the owner has to know of it.
@@ -28,8 +30,9 @@ struct SessionRow: View {
 
     var body: some View {
         let project = namesProject && !session.project.isEmpty ? session.project : nil
-        let hasLine = project != nil || device != nil
-        Button { if !isArranging { model.path.append(.chat(thread: session.threadId)) } } label: {
+        let waitLine = waitLine
+        let hasLine = waitLine != nil || project != nil || device != nil
+        Button { model.path.append(.chat(thread: session.threadId)) } label: {
             HStack(spacing: namesProject ? 14 : 10) {
                 if hasMark { mark.frame(width: namesProject ? 34 : 20) }
                 VStack(alignment: .leading, spacing: 2) {
@@ -40,14 +43,17 @@ struct SessionRow: View {
                             .lineLimit(size.isAccessibilitySize ? 3 : 1)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                        if !isArranging {
-                            if !hasLine, let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
-                            if !hasBin { Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3) }
-                        }
+                        if !hasLine, let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
+                        if !hasBin { Ago(ms: session.atMs).type(14).foregroundStyle(Color.text3) }
                     }
                     if hasLine {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            if let project { Text(project).lineLimit(size.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading) }
+                            if let waitLine {
+                                Text(waitLine).lineLimit(1)
+                                    .accessibilityLabel([waitLine, project].compactMap(\.self).joined(separator: ", "))
+                            } else if let project {
+                                Text(project).lineLimit(size.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading)
+                            }
                             if let device { DeviceLabel(device: device).fixedSize() }
                             Spacer(minLength: 0)
                             if let pull = session.pull { PullBadge(pull: pull, isOff: isOff) }
@@ -60,7 +66,7 @@ struct SessionRow: View {
             }
             .padding(.vertical, namesProject ? 11 : 8)
             .padding(.leading, namesProject ? 16 : Self.inWell)
-            .padding(.trailing, isArranging ? Grip.width : hasBin ? BinButton.width : namesProject ? 16 : 12)
+            .padding(.trailing, hasBin ? BinButton.width : namesProject ? 16 : 12)
             .frame(minHeight: namesProject ? (hasLine ? 66 : 54) : 48)
             .overlay(alignment: .top) {
                 if !isFirst { Rectangle().fill(Color.hair).frame(height: 1).padding(.leading, namesProject ? Self.text : Self.inWell) }
@@ -77,11 +83,11 @@ struct SessionRow: View {
                 .accessibilityElement()
                 .accessibilityLabel("Moved to \(place)")
         } else if namesProject, !session.project.isEmpty {
-            SessionFace(session: session, mark: standing, isOff: isOff, icon: session.icon.flatMap { model.icons.here.contains($0) ? $0 : nil })
+            SessionFace(session: session, mark: standing, isOff: isOff, isWaiting: waitLine != nil, icon: model.icon(of: session))
         } else if isOff {
             StatusMark(kind: standing == .running ? .idle : standing.kind).grayscale(1).compositingGroup().opacity(0.6)
         } else {
-            StatusMark(kind: session.mark.kind)
+            StatusMark(kind: waitLine == nil ? session.mark.kind : .waiting)
         }
     }
 }
@@ -92,13 +98,14 @@ private struct SessionFace: View {
     let session: HomeSession
     let mark: Mark
     let isOff: Bool
+    let isWaiting: Bool
     let icon: String?
     @Environment(\.accessibilityReduceMotion) private var still
     private static let size: CGFloat = 34
     private static let line: CGFloat = 2.5
     private static let around = size + 8
 
-    private var works: Bool { mark == .running && !isOff }
+    private var works: Bool { mark == .running && !isOff && !isWaiting }
 
     var body: some View {
         ProjectFace(project: session.project, icon: icon, size: Self.size)
@@ -106,7 +113,7 @@ private struct SessionFace: View {
             .opacity(isOff ? 0.55 : 1)
             .overlay { if works { edge.frame(width: Self.around, height: Self.around) } }
             .overlay(alignment: .bottomTrailing) {
-                if mark != .running, mark != .idle {
+                if mark != .running, mark != .idle, !isWaiting {
                     StatusMark(kind: mark.kind, size: 13)
                         .grayscale(isOff ? 1 : 0)
                         .frame(width: 20, height: 20)
@@ -115,7 +122,7 @@ private struct SessionFace: View {
                 }
             }
             .accessibilityElement()
-            .accessibilityLabel((isOff && mark == .running ? .idle : mark.kind).words)
+            .accessibilityLabel((isWaiting ? .waiting : isOff && mark == .running ? .idle : mark.kind).words)
             .accessibilityValue(works ? session.plan.map { Steps($0).words } ?? "" : "")
     }
 

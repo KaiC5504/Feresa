@@ -37,6 +37,23 @@ nonisolated struct QuietOrder: Codable, Equatable {
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key) }
 }
 
+nonisolated enum WaitedFor {
+    static func words(what: String?, untilMs: Int64?, now: Date = .now) -> String {
+        if let what { return "Waits for \(what)" }
+        guard let untilMs else { return "Waits" }
+        let until = Date(timeIntervalSince1970: Double(untilMs) / 1000), calendar = Calendar.current
+        let time = until.formatted(date: .omitted, time: .shortened)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: until)).day
+        let day: String? = switch days {
+        case 0: nil
+        case 1: "tomorrow"
+        case .some(2..<7): until.formatted(.dateTime.weekday(.wide))
+        default: until.formatted(.dateTime.day().month(.abbreviated))
+        }
+        return "Waits until " + [day, time].compactMap(\.self).joined(separator: ", ")
+    }
+}
+
 /// Rows below each other, one of which the finger holds.
 nonisolated struct LiftedRows {
     var order: [String]
