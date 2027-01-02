@@ -22,12 +22,12 @@ cargo fmt --all
 cargo clippy -p <crate> --all-targets -- -D warnings  # -p for each crate changed or using it
 cargo test -p <crate> --test <file> -- <test names>   # --lib for tests in src
 node tools/ci/waits.mjs                               # Rust tests changed: none may sleep by itself
-(cd apps/desktop && npm run typecheck && npm test)    # window changes, about 20 s
+npm --prefix apps/desktop run typecheck && npm --prefix apps/desktop test  # window changes, about 20 s
 ```
 
 Never the full suite here: CI runs it. A new or renamed crate, program or test file also needs its shard (`CLAUDE.md`, "Passing CI"), which then replaces the `cargo test` line.
 
-For a change to the window's speed or motion, also `npx vite build` then `npm run measure`. Never `npm run smoke` or `tools\measure-start.ps1`.
+For a change to the window's speed or motion, also `npm --prefix apps/desktop run build`, then `npm --prefix apps/desktop run measure`. Never `npm run smoke` or `tools\measure-start.ps1`.
 
 ## 3. PR or straight to main
 
@@ -45,11 +45,7 @@ Judge it (`docs/decisions.md` §2). Push once either way, so CI runs once.
 
 ## 4. Stage it for the owner
 
-Feresa does this after each merge, with the command in the project's Start settings:
-
-```
-git fetch origin && git merge --ff-only origin/main && pwsh -NoProfile -File tools/update.ps1 -AfterCI
-```
+Feresa does this after each merge, with the command in the project's Start settings. It fast-forwards the main checkout to `origin/main` and runs `tools/update.ps1 -AfterCI` there.
 
 After a push straight to `main`, call `merge_when_passed` as well: it finds the work on `main` and runs the command. Never run it yourself, and never `tools\update.ps1` without `-AfterCI` to get past a red CI.
 

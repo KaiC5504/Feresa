@@ -25,7 +25,7 @@ crates/launcher/       feresa.exe as installed: opens the window, and stands in 
 crates/shell/          what the window asks of Windows: updates, notifications, files, sign-ins, downloads
 crates/shell-node/     the same as a native module for Electron
 crates/helper/         feresa-helper: holds agent processes and terminals
-crates/protocol/       the window <-> core protocol, exported to TypeScript
+crates/protocol/       the window <-> core protocol, exported to TypeScript in apps/desktop/src/protocol by `cargo run -p feresa-protocol --bin export-bindings`
 crates/helper-protocol/ the core <-> helper protocol
 crates/link/           the link between paired computers
 crates/service/        what Feresa's two Windows services share: putting one in, running it, its pipe
@@ -173,9 +173,9 @@ Every pull request and push to `main` runs fmt, typecheck, `npm test`, clippy an
 |---|---|---|
 | Rust tests | `cargo test --workspace` | all pass on GitHub Actions |
 | Lints and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | clean |
-| Interface tests | `npm test` in `apps\desktop` | 965 pass |
-| Types | `npm run typecheck` | clean |
-| Measured checks (headless browser) | `npm run measure` | 298 pass in the last full run (2026-12-27); four timings are not judged on a busy PC (below); one file at a time, about 5 minutes |
+| Interface tests | `npm --prefix apps/desktop test` | 965 pass |
+| Types | `npm --prefix apps/desktop run typecheck` | clean |
+| Measured checks (headless browser) | `npm --prefix apps/desktop run measure` | 298 pass in the last full run (2026-12-27); four timings are not judged on a busy PC (below); one file at a time, about 5 minutes |
 
 Measured numbers from the last runs, at 100 to 175 % display scale:
 
