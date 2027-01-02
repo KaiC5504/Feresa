@@ -42,9 +42,11 @@ const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-hel
 // Fills every core by itself, and others have time limits, so it runs after them.
 const ALONE = ["feresa-agents:replay"];
 // Tests that wait for one another, as there is one screen. Among the program's others they would hold
-// every thread while one of them runs, so they run beside those, as a program of their own. They
-// alone run at normal priority, as Windows and the programs on the screen do.
+// every thread while one of them runs, so they run beside those, as a program of their own, at
+// normal priority, as Windows and the programs on the screen do.
 const APART = { "feresa-core:feresa_core": "programs::" };
+// With `--repeat`, a second program with such tests would take the screen from the repeated ones.
+const ON_SCREEN = { ...APART, "feresa-shell:feresa_shell": "app_window::" };
 // Twice what the slowest program needs. A test that hangs would otherwise use up the job's own
 // limit, which ends it without the output that names the test.
 const LIMIT_MS = 5 * 60_000;
@@ -167,61 +169,76 @@ async function repeat() {
   for (const [program, names] of Object.entries(repeated)) {
     if (!wanted.some((t) => programOf(t) === program)) console.log(`${program} is built without ${names.join(", ")}`);
   }
-  if (!wanted.length) return [];
-  const crowd = keepCrowded();
+  const alone = (t) => ALONE.includes(programOf(t));
+  const groups = [wanted.filter((t) => !alone(t)), wanted.filter(alone)].filter((group) => group.length);
+  const results = [];
+  for (const group of groups) {
+    const crowd = group.some(alone) ? null : keepCrowded();
+    results.push(...(await repeatTests(group, REPEAT_MS / groups.length)));
+    crowd?.end();
+  }
+  return results;
+}
+
+async function repeatTests(wanted, within) {
+  const from = Date.now();
   const results = [];
   let [rounds, bad, longest] = [0, 0, 0];
   // After a long build there may be no time for another round before CI's own limit.
-  const time = () => Math.min(running + REPEAT_MS, started + JOB_MS - 2 * longest) - Date.now();
+  const time = () => Math.min(from + within, started + JOB_MS - 2 * longest) - Date.now();
   while (!rounds || (rounds < ROUNDS && bad < 3 && time() > 0)) {
-    const from = Date.now();
-    const round = await pool(wanted.map((t) => () => runRepeated(t)), PROGRAMS);
-    longest = Math.max(longest, Date.now() - from);
+    const begun = Date.now();
+    const round = await pool(wanted.flatMap(repeatsOf), PROGRAMS);
+    longest = Math.max(longest, Date.now() - begun);
     rounds++;
     if (round.some((r) => !r.ok)) bad++;
     results.push(...round);
   }
-  crowd.end();
-  console.log(`${bad ? "::error::" : ""}the new and edited tests failed in ${bad} of ${rounds} rounds`);
+  console.log(`${bad ? "::error::" : ""}the new and edited tests of ${wanted.map(programOf).join(", ")} failed in ${bad} of ${rounds} rounds`);
   return results;
 }
 
-function runRepeated(test) {
+/** Runs of the tests to repeat in one program, each at the priority it has in the shard's own job. */
+function repeatsOf(test) {
+  const isApart = (name) => APART[programOf(test)] && name.startsWith(APART[programOf(test)]);
   const names = namedIn(test);
-  const apart = APART[programOf(test)];
-  return runTest(test, { which: ["--exact", ...names], label: "repeated", yields: !names.some((it) => apart && it.startsWith(apart)) });
+  const run = (which, label, yields) => (which.length ? [() => runTest(test, { which: ["--exact", ...which], label, yields })] : []);
+  return [...run(names.filter(isApart), "repeated apart", false), ...run(names.filter((it) => !isApart(it)), "repeated", true)];
 }
 
 /**
- * Runs the shard's tests over and over beside the repeated ones, which meet the same crowd as in
- * the shard's own job. Whether these pass is for that job to tell.
+ * Runs the shard's other tests over and over beside the repeated ones, as many programs as in the
+ * shard's own job and never two of the same. Whether they pass is for that job to tell.
  */
 function keepCrowded() {
   const others = tests.filter((t) => !ALONE.includes(programOf(t))).flatMap((test) => {
     const names = repeated[programOf(test)] ? namedIn(test) : [];
-    const skipped = [...names, APART[programOf(test)]].filter(Boolean);
+    const skipped = [...names, ON_SCREEN[programOf(test)]].filter(Boolean);
     const left = (shard.part ? partOf(test) : listed(test)).filter((it) => !skipped.some((name) => it.startsWith(name)));
     if (!left.length) return [];
     // The names of all would be too long for a command line.
     return [{ test, which: shard.part ? ["--exact", ...left] : skipped.flatMap((name) => ["--skip", name]) }];
   });
   const children = new Set();
-  let [next, ended] = [0, false];
+  let ended = false;
   const start = () => {
-    const { test, which } = others[next++ % others.length];
-    const child = spawn(test.exe, which, { cwd: test.dir, env: envOf(test), stdio: "ignore" });
+    const next = others.shift();
+    const child = spawn(next.test.exe, next.which, { cwd: next.test.dir, env: envOf(next.test), stdio: "ignore" });
     giveWay(child);
     children.add(child);
     child.on("exit", () => {
       children.delete(child);
+      others.push(next);
       if (!ended) start();
     });
   };
-  if (others.length) for (let i = 1; i < PROGRAMS; i++) start();
+  for (let i = Math.min(others.length, PROGRAMS - 1); i > 0; i--) start();
   const end = () => {
     ended = true;
     children.forEach(endTree);
   };
+  // Also when this script gives up in between.
+  process.on("exit", end);
   return { end };
 }
 

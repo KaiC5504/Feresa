@@ -15,7 +15,9 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 /// An installer still at work after this goes on by itself.
 const INSTALL_MAX: Duration = Duration::from_secs(10 * 60);
 /// How long a look at what is on the device may keep the list waiting.
-pub(super) const LOOK_MAX: Duration = Duration::from_secs(10);
+/// Tests run on debug builds, on machines so busy that a program alone can take longer than that to start.
+pub(super) const LOOK_MAX: Duration =
+    Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 10 });
 const FIND_LIBRARIES: &str = "import importlib.util, sys
 for name in sys.argv[1:]:
     if importlib.util.find_spec(name): print(name)";

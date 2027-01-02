@@ -16,7 +16,7 @@ use crate::meanwhile::{Moment, reached};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Tests run on debug builds, on machines so busy that Git alone can take longer than that to start.
 pub(crate) const GIT_TIMEOUT: Duration =
-    Duration::from_secs(if cfg!(debug_assertions) { 120 } else { 10 });
+    Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 10 });
 
 pub(crate) fn is_repo(folder: &Path) -> bool {
     folder.join(".git").exists()
