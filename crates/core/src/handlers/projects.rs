@@ -56,19 +56,16 @@ pub(super) fn register(router: &mut Router) {
         .await
     });
     router.on::<ProjectStartSettings, _, _>(async |ctx, params| {
-        in_project(&ctx.core, params.project_id, |db, id| {
-            start_settings::shown(db, id)
-        })
-        .await
+        start_settings::with_found(&ctx.core, &params.project_id).await
     });
     router.on::<ProjectSetStartSettings, _, _>(async |ctx, params| {
         let id = params.project_id.clone();
         let asked = start_settings::checked(params)?;
-        in_project(&ctx.core, id, move |db, id| {
-            start_settings::change(db, id, asked)?;
-            start_settings::shown(db, id)
+        in_project(&ctx.core, id.clone(), move |db, id| {
+            start_settings::change(db, id, asked)
         })
-        .await
+        .await?;
+        start_settings::with_found(&ctx.core, &id).await
     });
     router.on::<ProjectUntracked, _, _>(untracked);
     router.on::<ProjectUpdate, _, _>(update);

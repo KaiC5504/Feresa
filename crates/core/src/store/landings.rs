@@ -57,11 +57,12 @@ pub enum Job {
 }
 
 impl Step {
-    pub fn merged(at_ms: i64) -> Step {
+    /// `installs` is whether the project has an iPhone app to install.
+    pub fn merged(at_ms: i64, installs: bool) -> Step {
         Step::Merged {
             at_ms,
             ran: false,
-            installed: false,
+            installed: !installs,
         }
     }
 

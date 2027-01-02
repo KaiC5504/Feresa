@@ -202,10 +202,22 @@ impl Work {
     }
 
     async fn with(set_up: fn(&mut CoreConfig)) -> Work {
-        let mut lab = Lab::with(set_up).await;
+        let lab = Lab::with(set_up).await;
         lab.git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
         runs_are(&[SUCCEEDED]);
         gh().reply(MERGES, "");
+        let work = Work::begins(lab).await;
+        work.is_pushed();
+        work.lab.github();
+        work
+    }
+
+    /// The same in a project without a remote.
+    async fn local() -> Work {
+        Work::begins(Lab::with(set_up).await).await
+    }
+
+    async fn begins(mut lab: Lab) -> Work {
         let mut client = lab.client().await;
         let project = client.project(&lab.repo()).await;
         let session = client.session(&project, true).await;
@@ -226,8 +238,6 @@ impl Work {
             head: head.trim().to_owned(),
         };
         assert_eq!(work.is_told().await, "go");
-        work.is_pushed();
-        work.lab.github();
         work
     }
 
@@ -365,6 +375,19 @@ impl Work {
     }
 
     fn commits(&mut self, file: &str) {
+        self.commits_here(file);
+        self.is_pushed();
+        self.is_on_github();
+    }
+
+    /// For the next commit.
+    fn writes(&self, file: &str, text: &str) {
+        let path = Path::new(&self.session.workdir).join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn commits_here(&mut self, file: &str) {
         let folder = Path::new(&self.session.workdir);
         let path = folder.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -372,8 +395,19 @@ impl Work {
         lab::git(folder, &["add", "-A"]);
         lab::git(folder, &["commit", "-q", "-m", file]);
         self.head = lab::git(folder, &["rev-parse", "HEAD"]).trim().to_owned();
-        self.is_pushed();
-        self.is_on_github();
+    }
+
+    /// Merges the work into the main branch in the project's folder, and returns its newest commit.
+    fn is_merged_here(&self) -> String {
+        self.lab.git(&[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge: it works",
+            &self.head,
+        ]);
+        self.lab.git_says(&["rev-parse", "main"]).trim().to_owned()
     }
 
     fn passes(&self) {
@@ -1579,6 +1613,322 @@ async fn an_iphone_that_is_away_is_tried_until_it_is_there() {
     let lines = work.lines().await;
     assert_eq!(count(&lines, says), 2, "once for each merge");
     assert_eq!(count(&lines, "installed build 8"), 1);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn without_github_the_app_is_installed_once_the_work_is_on_main_here() {
+    let mut work = Work::local().await;
+    let (built, file) = work.beside("built.txt");
+    let (go, goes) = work.beside("go.txt");
+    let command = format!(
+        "until [ -f '{goes}' ]; do sleep 0.1; done; git rev-parse HEAD >> '{file}'; cat ios/a; echo; echo installed build 7"
+    );
+    work.installs_after_a_merge(&command).await;
+    let refused = async |work: &mut Work| work.hands_over().await.unwrap_err().message;
+
+    let draft = Path::new(&work.session.workdir).join("draft.txt");
+    std::fs::write(&draft, "").unwrap();
+    let said = refused(&mut work).await;
+    assert!(said.contains("is not all committed"), "{said}");
+    std::fs::remove_file(draft).unwrap();
+    work.commits_here("ios/a");
+    let said = refused(&mut work).await;
+    assert!(said.contains("is not in it yet"), "{said}");
+    assert!(work.waiting().await.is_empty());
+
+    let merged = work.is_merged_here();
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("on the main branch already"), "{said}");
+    let report = work.finishes().await;
+    assert!(report.later, "{report:?}");
+    work.ends_turn().await;
+    std::fs::write(go, "").unwrap();
+    let card = work.until_card().await;
+    let fact = "iPhone app: installed build 7".to_owned();
+    assert!(facts(&card).contains(&fact), "{card:?}");
+    assert_eq!(lines_of(&built), [merged]);
+
+    work.commits_here("ios/b");
+    work.lab.git(&["merge", "-q", "--squash", &work.head]);
+    work.lab.git(&["commit", "-q", "-m", "squashed"]);
+    work.hands_over().await.unwrap();
+    until("it is installed again", || lines_of(&built).len() == 2).await;
+    let main = work.lab.git_says(&["rev-parse", "main"]);
+    assert_eq!(lines_of(&built)[1], main.trim());
+    work.until_nothing_waits().await;
+    let report = work.finishes().await;
+    assert!(report.safe, "{report:?}");
+    assert!(merges().is_empty());
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn with_another_host_the_main_branch_here_counts_too() {
+    let lab = Lab::with(set_up).await;
+    // As git knows a remote it cannot reach.
+    lab.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://git.example.invalid/o/app.git",
+    ]);
+    lab.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    let head = [
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ];
+    lab.git(&head);
+    let mut work = Work::begins(lab).await;
+    let base = work.session.worktree.as_ref().map(|it| it.base.clone());
+    assert_eq!(base.as_deref(), Some("origin/main"));
+    work.commits_here("a");
+    let left = work.finishes().await.left.join("\n");
+    assert!(left.contains("is not merged into main."), "{left}");
+    work.is_merged_here();
+    let report = work.finishes().await;
+    assert!(report.safe, "{report:?}");
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn the_card_names_the_branch_the_work_is_in() {
+    let lab = Lab::with(set_up).await;
+    lab.git(&["switch", "-q", "-c", "wip"]);
+    let mut work = Work::begins(lab).await;
+    let base = work.session.worktree.as_ref().map(|it| it.base.clone());
+    assert_eq!(base.as_deref(), Some("wip"));
+    work.commits_here("a");
+    work.lab.git(&["switch", "-q", "main"]);
+    work.is_merged_here();
+    let report = work.finishes().await;
+    let fact = "All work is committed and merged into main";
+    assert!(report.safe && report.facts[0] == fact, "{report:?}");
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn files_left_out_in_the_projects_own_folder_are_told() {
+    let mut work = Work::local().await;
+    work.runs_after_a_merge("echo ran").await;
+    let project = work.project.clone();
+    let session = work.client.session(&project, false).await;
+    let (chat, _agent) = work.lab.chat(&mut work.client, &session).await;
+    work.chat = chat;
+    let said = work.hands_over().await.unwrap();
+    assert!(!said.contains("Not committed"), "{said}");
+    std::fs::write(work.lab.repo().join("draft.txt"), "").unwrap();
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("not part of this: 1 file."), "{said}");
+    work.follows(Some(String::new()), None).await;
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("nothing runs after a merge"), "{said}");
+    assert!(said.contains("not part of this: 1 file."), "{said}");
+    work.lab.stop().await;
+}
+
+/// A script that says what its app is built from, and leaves the commit it runs on in `log`.
+fn script(names: &str, log: &str) -> String {
+    format!(
+        "# Feresa installs this app after a merge that changes: {names}
+import subprocess, sys
+head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True)
+open('{log}', 'a').write(head)
+print('installed build 7 by', *sys.argv[1:])
+"
+    )
+}
+
+#[tokio::test]
+async fn the_line_in_the_code_installs_the_app_by_itself() {
+    let mut work = Work::new().await;
+    let (built, log) = work.beside("built.txt");
+    work.writes("scripts/mac.py", &script("ios, scripts/mac.py", &log));
+    work.commits("docs/a");
+    pull_is("OPEN", &work.head, &[RUNS]);
+    let said = work.hands_over().await.unwrap();
+    let what = "installs the iPhone app if the merge changes ios, scripts/mac.py";
+    assert!(said.contains(what), "{said}");
+    work.passes();
+    work.until_line("iPhone app: installed build 7 by phone")
+        .await;
+    assert_eq!(lines_of(&built), [work.head.clone()]);
+
+    work.lands("docs/b").await;
+    work.passes();
+    work.until_lines("Merged #12", 2).await;
+    work.until_nothing_waits().await;
+    assert_eq!(lines_of(&built).len(), 1, "nothing of the app changed");
+    work.was_told_nothing();
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_merge_without_the_line_installs_what_main_already_names() {
+    let mut work = Work::new().await;
+    let (built, log) = work.beside("built.txt");
+    let (before, branch) = (work.head.clone(), work.session.workdir.clone());
+    work.writes("scripts/mac.py", &script("ios", &log));
+    work.commits("docs/a");
+    work.passes();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app: installed build 7").await;
+    work.until_nothing_waits().await;
+
+    // Work that began before the line was there, merged beside it on GitHub.
+    let named = work.head.clone();
+    lab::git(Path::new(&branch), &["reset", "-q", "--hard", &before]);
+    work.commits_here("ios/a");
+    work.is_pushed();
+    lab::git(Path::new(&branch), &["branch", "both", &named]);
+    let merged = ["commit-tree", "-p", &named, "-p", &work.head, "-m", "both"];
+    let tree = ["merge-tree", "--write-tree", &named, &work.head];
+    let tree = work.lab.git_says(&tree).trim().to_owned();
+    let merged = work.lab.git_says(&[&merged[..], &[&tree]].concat());
+    let to = format!("{}:refs/heads/main", merged.trim());
+    work.lab.git(&["push", "-q", &work.lab.github(), &to]);
+    work.passes();
+    work.hands_over().await.unwrap();
+    until("it is installed again", || lines_of(&built).len() == 2).await;
+    assert_eq!(lines_of(&built)[1], merged.trim());
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_line_that_came_or_went_on_github_counts_as_it_is_there() {
+    let mut work = Work::new().await;
+    let (built, log) = work.beside("built.txt");
+    work.writes("scripts/mac.py", "print('no line yet')");
+    work.commits("ios/a");
+    let without = work.head.clone();
+    work.passes();
+    work.hands_over().await.unwrap();
+    work.until_line("Merged #12").await;
+    work.until_nothing_waits().await;
+    assert!(!built.exists());
+
+    // The line is merged from elsewhere, so nothing here knows of it.
+    let branch = work.session.workdir.clone();
+    let branch = Path::new(&branch);
+    work.writes("scripts/mac.py", &script("ios", &log));
+    work.commits_here("docs/a");
+    let named = work.head.clone();
+    lab::git(branch, &["reset", "-q", "--hard", &without]);
+    work.commits_here("ios/b");
+    work.is_pushed();
+    let tree = ["merge-tree", "--write-tree", &named, &work.head];
+    let tree = work.lab.git_says(&tree).trim().to_owned();
+    let merged = ["commit-tree", "-p", &named, "-p", &work.head, "-m", "both"];
+    let merged = work.lab.git_says(&[&merged[..], &[&tree]].concat());
+    let merged = merged.trim().to_owned();
+    let to = format!("{merged}:refs/heads/main");
+    work.lab.git(&["push", "-q", &work.lab.github(), &to]);
+    work.passes();
+    work.hands_over().await.unwrap();
+    until("the app is installed", || lines_of(&built).len() == 1).await;
+    assert_eq!(lines_of(&built), [&*merged]);
+    work.until_nothing_waits().await;
+
+    lab::git(branch, &["reset", "-q", "--hard", &merged]);
+    work.writes("scripts/mac.py", "print('the line is gone')");
+    work.commits("ios/c");
+    pull_is("OPEN", &work.head, &[RUNS]);
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("Nothing runs after a merge"), "{said}");
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn without_github_the_line_installs_too_and_the_owner_has_the_last_word() {
+    let mut work = Work::local().await;
+    let (built, log) = work.beside("built.txt");
+    let params = StartSettingsParams {
+        project_id: work.project.id.clone(),
+    };
+    let settings = async |work: &mut Work| {
+        let asked = work.client.call::<ProjectStartSettings>(params.clone());
+        asked.await.unwrap()
+    };
+    work.commits_here("docs/a");
+    work.is_merged_here();
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("nothing runs after a merge"), "{said}");
+    assert_eq!(settings(&mut work).await.app_install, None);
+
+    work.writes("scripts/mac.py", &script("ios, scripts/mac.py", &log));
+    work.commits_here("docs/b");
+    let suggested = AfterMergeProposeParams {
+        thread_id: work.chat.clone(),
+        command: "python scripts/mac.py phone".into(),
+        why: "The app is new.".into(),
+        about: None,
+        app_paths: Some(vec!["ios".into(), "scripts/mac.py".into()]),
+    };
+    let refused = work.client.call::<AfterMergePropose>(suggested).await;
+    let refused = refused.unwrap_err().message;
+    assert!(refused.contains("already runs"), "{refused}");
+    let merged = work.is_merged_here();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app: installed build 7 by phone")
+        .await;
+    assert_eq!(lines_of(&built), [merged]);
+    let found = AppInstall {
+        command: "python scripts/mac.py phone".into(),
+        paths: vec!["ios".into(), "scripts/mac.py".into()],
+    };
+    let now = settings(&mut work).await;
+    assert_eq!(
+        (now.app_install, now.app_install_found),
+        (Some(found), true)
+    );
+
+    work.follows(None, None).await;
+    assert!(
+        settings(&mut work).await.app_install_found,
+        "left to the code"
+    );
+    work.installs_after_a_merge("echo installed the owner\\'s way")
+        .await;
+    assert!(!settings(&mut work).await.app_install_found);
+    work.commits_here("ios/a");
+    work.is_merged_here();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app: installed the owner's way")
+        .await;
+    work.until_nothing_waits().await;
+
+    work.installs_after_a_merge("").await;
+    work.follows(None, None).await;
+    let now = settings(&mut work).await;
+    assert_eq!((now.app_install, now.app_install_found), (None, false));
+    work.commits_here("ios/b");
+    work.is_merged_here();
+    let said = work.hands_over().await.unwrap();
+    assert!(said.contains("nothing runs after a merge"), "{said}");
+    assert!(work.waiting().await.is_empty());
+    assert_eq!(lines_of(&built).len(), 1);
+    work.lab.stop().await;
+}
+
+#[tokio::test]
+async fn without_github_an_iphone_that_is_away_is_tried_again_too() {
+    let mut work = Work::local().await;
+    let (here, flag) = work.beside("here.txt");
+    let (tries, log) = work.beside("tries.txt");
+    let command = format!(
+        "echo try >> '{log}'; [ -f '{flag}' ] && echo installed build 8 || {{ echo unlock the iPhone; exit 75; }}"
+    );
+    work.installs_after_a_merge(&command).await;
+    work.commits_here("ios/a");
+    work.is_merged_here();
+    work.hands_over().await.unwrap();
+    work.until_line("iPhone app not installed yet: unlock the iPhone")
+        .await;
+    until("it is tried again", || lines_of(&tries).len() > 2).await;
+    std::fs::write(&here, "").unwrap();
+    work.until_line("iPhone app: installed build 8").await;
+    work.until_nothing_waits().await;
     work.lab.stop().await;
 }
 

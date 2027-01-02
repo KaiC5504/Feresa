@@ -242,7 +242,7 @@ async fn a_merge_still_to_come_keeps_a_finished_session() {
         card: None,
     };
     let after = Kept {
-        step: Step::merged(1),
+        step: Step::merged(1, true),
         ..waits.clone()
     };
     let core = desk.lab.running.core.clone();

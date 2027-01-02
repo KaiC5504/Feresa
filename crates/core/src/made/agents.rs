@@ -101,12 +101,8 @@ pub(crate) async fn clear_unused(
 
 /// The project's main branch, here and on `origin` as last fetched.
 async fn main_branches(project: &Path) -> anyhow::Result<Vec<String>> {
-    let names = match worktrees::origin_head(project).await? {
-        Some(head) => vec![head.trim_start_matches("origin/").to_owned()],
-        None => vec!["main".into(), "master".into()],
-    };
     let mut found = Vec::new();
-    for name in names {
+    for name in worktrees::main_names(project).await? {
         for place in ["refs/heads", "refs/remotes/origin"] {
             let branch = format!("{place}/{name}");
             if worktrees::commit_exists(project, &branch).await? {

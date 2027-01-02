@@ -1,6 +1,7 @@
-//! Puts what was merged into a project's iPhone app on the owner's iPhone, with the command the
-//! owner approved. That runs in a checkout of its own, so that neither the project's folder nor
-//! another command there matters. An iPhone that is not there is tried again until it is.
+//! Puts what was merged into a project's iPhone app on the owner's iPhone, with the owner's own
+//! command or the one the project's script asks for. That runs in a checkout of its own, so that
+//! neither the project's folder nor another command there matters. An iPhone that is not there is
+//! tried again until it is.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::after::{End, Runs};
+use super::after::{End, Runs, checked_paths};
 use super::{show_now, shown_after};
 use crate::outside::code::project_hooks;
 use crate::store::landings::{Job, Kept};
@@ -39,6 +40,126 @@ const SAID_CHARS: usize = 300;
 /// Starts every line a chat gets.
 const APP: &str = "iPhone app";
 const STOPPED: &str = "You stopped the install of the iPhone app";
+
+/// What builds and installs the iPhone app in each of the owner's projects that has one.
+const SCRIPT: &str = "scripts/mac.py";
+/// A line in it that starts so goes on with the files and folders the app is built from.
+const NAMES: &str = "# Feresa installs this app after a merge that changes:";
+const COMMAND: &str = "python scripts/mac.py phone";
+
+/// The install that holds at this commit: the owner's own, else the one the code names, unless the
+/// owner turned it off.
+async fn holds(
+    project: &Project,
+    settings: &start_settings::Kept,
+    commit: &str,
+) -> anyhow::Result<Option<AppInstall>> {
+    if settings.leaves_install_to_code() {
+        return named_in(Path::new(&project.path), commit).await;
+    }
+    Ok(settings.app_install.clone())
+}
+
+/// The install that holds as far as this PC knows without asking GitHub. `head` is work that may
+/// not be in the main branch here yet.
+pub(crate) async fn known(
+    core: &Core,
+    project: &Project,
+    settings: &start_settings::Kept,
+    head: Option<&str>,
+) -> anyhow::Result<Option<AppInstall>> {
+    let repo = Path::new(&project.path);
+    if !settings.leaves_install_to_code() || !git::is_repo(repo) {
+        return Ok(settings.app_install.clone());
+    }
+    let main = main_known(core, project).await?;
+    let Some(head) = head else {
+        return named_in(repo, &main).await;
+    };
+    let named = named_in(repo, head).await?;
+    if named.is_some() || !worktrees::commit_exists(repo, &main).await? {
+        return Ok(named);
+    }
+    // Where the two parted says whether the work took the line out or main got it since.
+    let parted = git::output(repo, &["merge-base", head, &main]).await?;
+    let parted = String::from_utf8_lossy(&parted.stdout).trim().to_owned();
+    if !parted.is_empty() && named_in(repo, &parted).await?.is_some() {
+        return Ok(None);
+    }
+    named_in(repo, &main).await
+}
+
+/// Whether only GitHub can tell if the merge of `head` is to be installed: the project has the
+/// script, and the line may have come into it there.
+pub(super) async fn may_be_named(
+    core: &Core,
+    project: &Project,
+    settings: &start_settings::Kept,
+    head: &str,
+) -> anyhow::Result<bool> {
+    if project.github.is_none() || !settings.leaves_install_to_code() {
+        return Ok(false);
+    }
+    let repo = Path::new(&project.path);
+    for commit in [head, &main_known(core, project).await?] {
+        if worktrees::commit_exists(repo, commit).await? {
+            let listed = git::run(repo, &["ls-tree", "--name-only", commit, "--", SCRIPT]).await?;
+            if !listed.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The newest the main branch is known as here.
+async fn main_known(core: &Core, project: &Project) -> anyhow::Result<String> {
+    let repo = Path::new(&project.path);
+    let main = match (&project.github, core.pull_lookups.default_of(&project.id)) {
+        (None, _) => return Ok(format!("refs/heads/{}", worktrees::main_here(repo).await?)),
+        (Some(_), Some(main)) => format!("refs/remotes/origin/{main}"),
+        (Some(_), None) => "refs/remotes/origin/HEAD".into(),
+    };
+    // An install fetches without moving `origin/main`.
+    let is_newer = worktrees::commit_exists(repo, FETCHED).await?
+        && (!worktrees::commit_exists(repo, &main).await?
+            || worktrees::is_ancestor(repo, &main, FETCHED).await?);
+    Ok(if is_newer { FETCHED.into() } else { main })
+}
+
+/// Read with git, as a script that is run or imported to ask it could do anything.
+async fn named_in(repo: &Path, commit: &str) -> anyhow::Result<Option<AppInstall>> {
+    let line = format!("^{NAMES}");
+    let mut args = vec!["grep", "-h", "-G", "--no-color", "--no-line-number"];
+    args.extend(["--no-column", "-e", &line, commit, "--", SCRIPT]);
+    let found = git::output(repo, &args).await?;
+    match found.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(None),
+        _ if !worktrees::commit_exists(repo, commit).await? => return Ok(None),
+        _ => anyhow::bail!(
+            "git grep in {commit}: {}",
+            String::from_utf8_lossy(&found.stderr).trim()
+        ),
+    }
+    let found = String::from_utf8_lossy(&found.stdout);
+    Ok(found.lines().next().and_then(named_by))
+}
+
+fn named_by(line: &str) -> Option<AppInstall> {
+    let paths = line.strip_prefix(NAMES)?.split(',').map(str::to_owned);
+    match checked_paths(&paths.collect::<Vec<_>>()) {
+        Ok(paths) => Some(AppInstall {
+            command: COMMAND.into(),
+            paths,
+        }),
+        Err(err) => {
+            let why = err.message;
+            tracing::warn!("{SCRIPT} does not say what its app is built from: {why}");
+            None
+        }
+    }
+}
 
 /// What Feresa knows of a project's app.
 #[derive(Default, Serialize, Deserialize)]
@@ -265,12 +386,12 @@ pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
     let core = &runs.core;
     let id = runs.project.clone();
     let read = core.store.call(move |db| {
-        let install = start_settings::get(db, &id)?.app_install;
-        let found = projects::get(db, &id)?.zip(install);
+        let settings = start_settings::get(db, &id)?;
+        let project = projects::get(db, &id)?;
         let merged = Runs::still_due(Job::Install, db, &ids)?;
-        Ok((found, merged, read(db, &id)?))
+        Ok((project, settings, merged, read(db, &id)?))
     });
-    let (found, merged, state) = read.await?;
+    let (project, settings, merged, state) = read.await?;
     let waited = state.last.filter(|last| last.how == How::Away);
     if merged.is_empty() && waited.is_none() {
         lock(&core.landings.away).remove(&runs.project);
@@ -289,17 +410,11 @@ pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
         });
     }
 
-    let target = match &found {
-        Some((project, _)) => Some(newest(core, project).await),
-        None => None,
+    let due = match &project {
+        Some(project) => due(core, project, &settings, state.commit.as_deref()).await,
+        None => Ok(None),
     };
-    let is_due = match (&found, &target) {
-        (Some((project, install)), Some(Ok(target))) => {
-            is_changed(project, install, state.commit.as_deref(), target).await
-        }
-        (_, target) => target.is_some(),
-    };
-    let (Some((project, install)), Some(target), true) = (found, target, is_due) else {
+    let (Some(project), Some(due)) = (project, due.transpose()) else {
         if has_waited {
             keep(runs, state.commit, None).await?;
         }
@@ -311,13 +426,17 @@ pub(super) async fn run(runs: &Runs, ids: Vec<i64>) -> anyhow::Result<()> {
     let (stop, stopped) = oneshot::channel();
     let sessions = of.iter().map(|kept| (kept.session.clone(), kept.pull));
     runs.shows(sessions.collect(), Some(stop), &of).await;
-    let tried = match target {
+    let tried = match due {
         _ if runs.is_halted() => Tried::Stopped,
-        Ok(target) => attempt(runs, &project, &install, target, stopped).await,
+        Ok((commit, install)) => attempt(runs, &project, &install, commit, stopped).await,
         Err(err) => {
-            tracing::warn!("fetching what to install failed: {err:#}");
+            tracing::warn!("finding what to install failed: {err:#}");
+            let said = match project.github {
+                Some(_) => "what was merged could not be fetched from GitHub",
+                None => "the project's main branch could not be read",
+            };
             Tried::Away {
-                said: "what was merged could not be fetched from GitHub".into(),
+                said: said.into(),
                 by_command: false,
             }
         }
@@ -400,9 +519,31 @@ async fn save(runs: &Runs, commit: Option<String>, last: Option<Last>) -> anyhow
     store.call(move |db| stored::set(db, &key, &state)).await
 }
 
-/// The newest commit of the main branch on GitHub.
+/// The commit that is to be installed now, and how; `None` when none is.
+async fn due(
+    core: &Core,
+    project: &Project,
+    settings: &start_settings::Kept,
+    installed: Option<&str>,
+) -> anyhow::Result<Option<(String, AppInstall)>> {
+    if settings.app_install.is_none() && !settings.leaves_install_to_code() {
+        return Ok(None);
+    }
+    let now = newest(core, project).await?;
+    let Some(install) = holds(project, settings, &now).await? else {
+        return Ok(None);
+    };
+    let is_changed = is_changed(project, &install, installed, &now).await;
+    Ok(is_changed.then_some((now, install)))
+}
+
+/// The newest commit of the main branch on GitHub, or on this PC in a project without.
 async fn newest(core: &Core, project: &Project) -> anyhow::Result<String> {
     let repo = Path::new(&project.path);
+    if project.github.is_none() {
+        let main = format!("refs/heads/{}", worktrees::main_here(repo).await?);
+        return Ok(worktrees::rev(repo, &main).await?.trim().to_owned());
+    }
     let main = match core.pull_lookups.default_of(&project.id) {
         Some(main) => main,
         // Not known yet since the core started.
@@ -526,6 +667,16 @@ fn last_line(printed: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_names_what_its_app_is_built_from_or_nothing() {
+        let named = |list: &str| named_by(&format!("{NAMES}{list}")).map(|it| it.paths);
+        let paths = ["ios", "Core", "scripts/mac.py"].map(str::to_owned);
+        assert_eq!(named(" ios, Core,./scripts/mac.py\r"), Some(paths.into()));
+        for bad in ["", "  ", " ios,,Core", " ../other", " C:\\app"] {
+            assert_eq!(named(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn the_last_line_with_words_is_what_the_command_says() {

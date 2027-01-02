@@ -1140,7 +1140,7 @@ pub(crate) fn tools(
         ),
         tool(
             "merge_when_passed",
-            "Hand this session's pull request to Feresa, which merges it with a merge commit once all of its checks have passed. Call it right after the push and the pull request, where the project's rules or the owner let you merge, instead of waiting for the checks and merging yourself; then end your turn. Feresa writes in this chat only if a check fails or the merge does not work. Call it again after another push. Work that is on the main branch already, such as a small change pushed straight there: call it too, and what the project runs after a merge runs. That command runs once for the newest of several merges.",
+            "Hand this session's pull request to Feresa, which merges it with a merge commit once all of its checks have passed. Call it right after the push and the pull request, where the project's rules or the owner let you merge, instead of waiting for the checks and merging yourself; then end your turn. Feresa writes in this chat only if a check fails or the merge does not work. Call it again after another push. Work that is on the main branch already, such as a small change pushed straight there, or in a project without a GitHub remote once it is in the main branch on this PC: call it too, and what the project runs after a merge runs. That command runs once for the newest of several merges.",
             json!({
                 "subject": text("The merge commit's first line, by the project's own rules for it."),
                 "body": text("What the merge brings, in a line or two."),
@@ -1150,7 +1150,7 @@ pub(crate) fn tools(
         ),
         tool(
             "propose_after_merge",
-            "Suggest the command that Feresa runs after every merge in this project, such as a build of the newest version, or a new one when the one that runs now is out of date. With app_paths it is a second command of its own, which puts the project's iPhone app on the owner's iPhone: suggest that one where the project has such an app and Feresa does not install it yet. It shows in the chat as a card with the command; the one the owner approved before keeps running until they approve this.",
+            "Suggest the command that Feresa runs after every merge in this project, such as a build of the newest version, or a new one when the one that runs now is out of date. With app_paths it is a second command of its own, which puts the project's iPhone app on the owner's iPhone: suggest that one where the project has such an app and Feresa does not install it yet. Where it has scripts/mac.py, do not suggest it: put this line there, with what the app is built from: # Feresa installs this app after a merge that changes: ios, Core, scripts/mac.py It shows in the chat as a card with the command; the one the owner approved before keeps running until they approve this.",
             json!({
                 "command": text("For Git Bash, run in the project's own folder, not in this session's worktree. It has to end by itself and fail with an exit code. With app_paths it runs in a fresh checkout of what was merged, without submodules. Its last line then tells the owner the build on the iPhone, or what they can do. It ends with exit code 75 when the iPhone is locked or away or the Mac cannot be reached, and Feresa tries again until it works; with any other code for a fault, which this chat is told of."),
                 "why": text("One line for the owner: what it does, and what is new about it."),

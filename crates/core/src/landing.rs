@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AfterMergeStep, CheckState, Empty, ErrorCode, FinishCard, GithubRepo, GithubState, ItemBody,
-    Landing, LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged, LandingCheck,
-    NoticeKind, OnLandingChanged, OnSessionChanged, ProjectId, RpcError, Session, SessionId,
-    StepStatus,
+    AfterMergeStep, AppInstall, CheckState, Empty, ErrorCode, FinishCard, GithubRepo, GithubState,
+    ItemBody, Landing, LandingAnswer, LandingAskParams, LandingCancelParams, LandingChanged,
+    LandingCheck, NoticeKind, OnLandingChanged, OnSessionChanged, Project, ProjectId, RpcError,
+    Session, SessionId, StepStatus,
 };
 use rusqlite::Connection;
 use tokio::sync::Notify;
@@ -23,14 +23,17 @@ use tokio::time::Instant;
 
 use crate::events::Outbox;
 use crate::github::{self, PullNow};
-use crate::router::{bad_request, conflict, github_unavailable, internal, refuse as said};
+use crate::router::{bad_request, conflict, internal, refuse as said};
 use crate::session_work::not_here;
 use crate::store::landings::{self as store, Job, Kept, Step};
-use crate::store::{now_ms, sessions, threads, work_through as by_itself};
-use crate::{Core, finish, git, lock, start_settings, trips, work_through};
+use crate::store::{now_ms, projects, sessions, threads, work_through as by_itself};
+use crate::{
+    Core, finish, git, local_issues, lock, start_settings, trips, work_through, worktrees,
+};
 
 /// GitHub can refuse a merge for a moment, such as while it works out whether there are conflicts.
 const MOST_REFUSED: u8 = 3;
+const NO_GIT: &str = "This project has no git repository, so nothing is merged in it.";
 
 #[derive(Debug, Clone)]
 pub struct LandingTimes {
@@ -381,18 +384,19 @@ async fn hand_over(
             "Give the merge commit a subject of one line and a body.",
         ));
     }
+    local_issues::look_for_remote(core, &session.project_id).await?;
     let project = core.project(&session.project_id).await?;
-    let repo = project.github.ok_or_else(|| {
-        github_unavailable("This project has no GitHub repository, so there is no pull request.")
-    })?;
+    if !git::is_repo(Path::new(&project.path)) {
+        return Err(conflict(NO_GIT));
+    }
     let folder = Path::new(session.folder());
     let head = git::text(folder, &["rev-parse", "HEAD"]);
     let head = head.await.map_err(internal)?.trim().to_owned();
-    let follows = {
-        let id = session.project_id.clone();
-        let settings = core.db(move |db| start_settings::get(db, &id));
-        follows(&settings.await?)
-    };
+    let id = session.project_id.clone();
+    let settings = core.db(move |db| start_settings::get(db, &id)).await?;
+    let install = install::known(core, &project, &settings, Some(&head)).await;
+    let install = install.map_err(internal)?;
+    let follows = follows(&settings, install.as_ref());
     let mut kept = Kept {
         id: 0,
         project: session.project_id.clone(),
@@ -402,16 +406,18 @@ async fn hand_over(
         head,
         subject: subject.to_owned(),
         body: body.to_owned(),
-        step: Step::merged(now_ms()),
+        step: Step::merged(now_ms(), install.is_some()),
         card: None,
     };
 
-    let pull = github::session_pull_now(core, session).await?;
-    let now = match &pull {
-        Some(pull) => Some((
-            pull.number,
-            github::pull_now(core, &repo, pull.number).await?,
-        )),
+    let now = match &project.github {
+        Some(repo) => match github::session_pull_now(core, session).await? {
+            Some(pull) => Some((
+                pull.number,
+                github::pull_now(core, repo, pull.number).await?,
+            )),
+            None => None,
+        },
         None => None,
     };
     if let Some((number, now)) = &now
@@ -448,26 +454,31 @@ async fn hand_over(
 
     let merged = now.filter(|(_, now)| now.state == GithubState::Merged && now.head == kept.head);
     kept.pull = merged.map(|(number, _)| number);
-    if kept.pull.is_none() && !is_on_main(core, session, &kept.head).await? {
+    let mut beside = String::new();
+    if project.github.is_none() {
+        beside = ensure_on_main_here(&project, session).await?;
+    } else if kept.pull.is_none() && !is_on_main(core, session, &kept.head).await? {
         return Err(conflict(
             "This session's branch has no open pull request, and its work is not on the main branch. Push it and open a pull request first.",
         ));
     }
     let Some(follows) = follows else {
-        return Ok("This work is on the main branch already, and nothing runs after a merge in this project.".into());
+        return Ok(format!(
+            "This work is on the main branch already, and nothing runs after a merge in this project.{beside}"
+        ));
     };
     keep(core, kept).await?;
     Ok(format!(
-        "This work is on the main branch already. Feresa now does what follows a merge in this project. {follows}\nDo not wait for it: Feresa writes in this chat if it fails. If the work is finished, call finish_session now: Feresa shows the owner that the session is safe to remove once that has ended, and never say so before."
+        "This work is on the main branch already. Feresa now does what follows a merge in this project. {follows}\nDo not wait for it: Feresa writes in this chat if it fails. If the work is finished, call finish_session now: Feresa shows the owner that the session is safe to remove once that has ended, and never say so before.{beside}"
     ))
 }
 
 /// What Claude is told of what follows a merge; `None` when nothing does.
-fn follows(settings: &start_settings::Kept) -> Option<String> {
+fn follows(settings: &start_settings::Kept, install: Option<&AppInstall>) -> Option<String> {
     let command = settings.after_merge.as_ref().map(|command| {
         format!("It runs this project's command, so do not run it yourself: {command}")
     });
-    let install = settings.app_install.as_ref().map(|install| {
+    let install = install.map(|install| {
         let when = match install.paths.is_empty() {
             true => String::new(),
             false => format!(" if the merge changes {}", install.paths.join(", ")),
@@ -491,6 +502,35 @@ async fn is_on_main(core: &Core, session: &Session, head: &str) -> Result<bool, 
     let args = ["merge-base", "--is-ancestor", head, &main];
     let said = git::output(Path::new(session.folder()), &args).await;
     Ok(said.map_err(internal)?.status.success())
+}
+
+/// Without GitHub, work counts as merged once it is in the main branch on this PC. Answers what
+/// Claude is told of files it may have left out.
+async fn ensure_on_main_here(project: &Project, session: &Session) -> Result<String, RpcError> {
+    let folder = Path::new(session.folder());
+    let main = worktrees::main_here(Path::new(&project.path)).await;
+    let main = main.map_err(internal)?;
+    let uncommitted = github::uncommitted(folder).await?;
+    // In the project's own folder they may be the owner's.
+    let its_own = session.worktree.is_some() || session.works_in.is_some();
+    let is_in = worktrees::is_work_in(folder, "HEAD", &main).await;
+    let left = if its_own && uncommitted > 0 {
+        "all committed"
+    } else if !is_in.map_err(internal)? {
+        "in it yet"
+    } else {
+        return Ok(match uncommitted {
+            0 => String::new(),
+            n => format!(
+                "\nNot committed in {}, so not part of this: {n} file{}. If they are this session's, commit them and call merge_when_passed again.",
+                folder.display(),
+                if n == 1 { "" } else { "s" }
+            ),
+        });
+    };
+    Err(conflict(format!(
+        "This project has no GitHub repository, so work counts as merged once it is in {main} on this PC, and this session's is not {left}. Commit it, bring it into {main}, then call merge_when_passed again."
+    )))
 }
 
 /// In place of what the session handed over before and still waits.
@@ -868,10 +908,30 @@ async fn merged(
         let by_itself = by_itself::is_by_itself(db, &of.session)?;
         let now = store::get(db, of.id)?;
         let finished = now.is_some_and(|now| now.card.is_some());
-        Ok((follows(&settings).is_some(), by_itself, finished))
+        let project = projects::get(db, &of.project)?;
+        Ok((settings, project, by_itself, finished))
     });
-    let (follows, by_itself, finished) = read.await?;
-    let due = follows.then(|| Step::merged(now_ms()));
+    let (settings, project, by_itself, finished) = read.await?;
+    let install = match &project {
+        Some(project) => install::known(core, project, &settings, Some(&kept.head)).await,
+        None => Ok(None),
+    };
+    let install = install.unwrap_or_else(|err| {
+        tracing::error!("whether the merge is to be installed cannot be told: {err:#}");
+        None
+    });
+    let installs = match &project {
+        Some(project) if install.is_none() => {
+            let asked = install::may_be_named(core, project, &settings, &kept.head).await;
+            asked.unwrap_or_else(|err| {
+                tracing::error!("whether the project has an iPhone app cannot be told: {err:#}");
+                false
+            })
+        }
+        _ => install.is_some(),
+    };
+    let is_due = installs || settings.after_merge.is_some();
+    let due = is_due.then(|| Step::merged(now_ms(), installs));
     if by_itself && !finished {
         // Told while it still counts as waiting, or it would be asked to go on in between.
         github::link_session_pull_or_log(core, &session.id).await;

@@ -30,4 +30,8 @@ after_merge_about?: string,
 /**
  * How the project's iPhone app is installed after one.
  */
-app_install?: AppInstall, };
+app_install?: AppInstall, 
+/**
+ * Whether Feresa found that in the project's code, and the owner set none.
+ */
+app_install_found?: boolean, };
