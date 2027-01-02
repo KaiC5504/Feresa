@@ -462,7 +462,8 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
             Duration::from_millis(500),
             "without the guard the windows stay up, however long it takes",
         );
-        assert!(is_front(owners_window));
+        // Terminal can bring one up again just now.
+        until_blocking("the owner's window in front", || is_front(owners_window));
         end(chat.family());
         owners.take_front();
     }
@@ -814,10 +815,11 @@ fn terminal_shows_the_tab_again_that_was_shown_before() {
         return;
     };
     let before = all_shown();
+    let named = clock();
     let open_tab = || {
         let mut shell = Shell::start();
-        // One that a run before left open is not this one.
-        let name = format!("feresa-test-{}", std::process::id());
+        // One that a run before left open is not this one, and Windows gives its process id out again.
+        let name = format!("feresa-test-{named}");
         shell.run(&format!("wt -w {name} new-tab cmd /d /k rem"));
         shell
     };

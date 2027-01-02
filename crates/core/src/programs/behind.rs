@@ -315,6 +315,8 @@ struct Guard {
     before: HWND,
     /// The same without the taskbar and Alt+Tab: where the owner was.
     home: HWND,
+    /// The one in front, as long as it does not show yet.
+    unshown: HWND,
     /// When a press of the mouse was last noticed.
     pressed: Option<Instant>,
     /// Where the mouse was last seen, and when it had moved there if that was seen too.
@@ -345,6 +347,7 @@ impl Guard {
             tabs: HashMap::new(),
             before: front,
             home: front,
+            unshown: ptr::null_mut(),
             pressed: None,
             moved: None,
             told_at: None,
@@ -468,6 +471,7 @@ impl Guard {
 
     fn came_to_front(&mut self, window: HWND) {
         let (before, home) = (self.before, self.home);
+        self.unshown = ptr::null_mut();
         self.notice_press();
         let is_kept = self.known(window).is_some_and(|it| it.kept());
         // A press is for one window only.
@@ -504,6 +508,7 @@ impl Guard {
             return;
         }
         if !is_whole_and_shown(window) {
+            self.unshown = window;
             return;
         }
         if self.rises_for_a_chat(window) {
@@ -905,6 +910,10 @@ fn hear() {
                     if owner_may_open(guard.before) {
                         OPENING.set(clock());
                     }
+                }
+                // A chat's may have taken the front since, which then goes back to this one.
+                EVENT_OBJECT_SHOW if is_whole_and_shown(window) && window == guard.unshown => {
+                    guard.came_to_front(window);
                 }
                 EVENT_OBJECT_SHOW if is_whole_and_shown(window) => guard.shown(window),
                 _ => {}
