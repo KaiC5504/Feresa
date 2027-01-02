@@ -18,7 +18,8 @@ const CHATS: &str = "Chats";
 
 const SELECT: &str =
     "SELECT id, name, path, is_git, github_owner, github_repo, created_ms, position,
-    collapsed, chats FROM projects";
+    collapsed, chats, (SELECT small FROM project_icons i WHERE i.project_id = projects.id)
+    FROM projects";
 
 /// In the sidebar's order.
 pub fn list(db: &Connection) -> anyhow::Result<Vec<Project>> {
@@ -66,6 +67,7 @@ pub fn insert(db: &Connection, new: NewProject) -> anyhow::Result<Option<Project
         position: first_position(db, Ordered::Projects)?,
         collapsed: false,
         chats: false,
+        icon: None,
         created_ms: now_ms(),
     };
     let (owner, repo) = match &project.github {
@@ -142,5 +144,6 @@ fn from_row(row: &Row) -> rusqlite::Result<Project> {
         position: row.get(7)?,
         collapsed: row.get(8)?,
         chats: row.get(9)?,
+        icon: row.get(10)?,
     })
 }

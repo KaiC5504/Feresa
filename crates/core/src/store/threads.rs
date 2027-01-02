@@ -152,6 +152,7 @@ pub fn create_as(
         agent_session_id: None,
         background_agents: 0,
         background_commands: 0,
+        waiting: None,
         read: Some(ReadMark {
             to_ms: now,
             after: Vec::new(),

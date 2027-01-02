@@ -10,6 +10,7 @@ import type { RateLimit } from "./RateLimit";
 import type { RemoteControl } from "./RemoteControl";
 import type { Rewound } from "./Rewound";
 import type { SlashCommand } from "./SlashCommand";
+import type { WakeUp } from "./WakeUp";
 
 export type ThreadMeta = { model?: string, effort?: string, mode?: string, models: Array<Choice>, 
 /**
@@ -45,6 +46,10 @@ background_agents?: number,
  * the last few seconds.
  */
 background_tasks?: Array<BackgroundTask>, 
+/**
+ * The times at which the agent has Claude Code wake it, as of the end of its last turn.
+ */
+wake_ups?: Array<WakeUp>, 
 /**
  * The chat was taken back to an earlier message, which can be undone until the next is sent.
  */

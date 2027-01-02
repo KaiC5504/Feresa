@@ -4,6 +4,7 @@ import type { ProjectId } from "./ProjectId";
 import type { SessionId } from "./SessionId";
 import type { SessionPlace } from "./SessionPlace";
 import type { SessionStatus } from "./SessionStatus";
+import type { Waiting } from "./Waiting";
 import type { Worktree } from "./Worktree";
 
 export type Session = { id: SessionId, project_id: ProjectId, title: string, workdir: string, worktree?: Worktree, 
@@ -17,6 +18,11 @@ works_in?: string,
  * is detached, and absent outside a repository.
  */
 branch?: string, pinned: boolean, archived: boolean, status: SessionStatus, 
+/**
+ * Present while no chat of it is in a turn and something is still waited for: by a chat, which
+ * counts as running, or by Feresa for its pull request's checks, which does not.
+ */
+waiting?: Waiting, 
 /**
  * Whether any of its chats is unread; like `status`, it follows from its threads.
  */

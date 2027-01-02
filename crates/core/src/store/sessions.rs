@@ -142,6 +142,7 @@ pub fn create_as(
         pinned: false,
         archived: false,
         status: SessionStatus::Idle,
+        waiting: None,
         unread: false,
         position: first_position(db, Ordered::Sessions)?,
         pinned_position: None,

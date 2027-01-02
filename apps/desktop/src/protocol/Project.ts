@@ -15,4 +15,8 @@ collapsed: boolean,
  * Holds the chats without a project, each in a folder of its own inside this one's. There is
  * one at most.
  */
-chats?: boolean, created_ms: number, };
+chats?: boolean, 
+/**
+ * Its own app icon as a small picture, in a `data:` address.
+ */
+icon?: string, created_ms: number, };
