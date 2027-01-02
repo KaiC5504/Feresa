@@ -25,7 +25,7 @@ crates/launcher/       feresa.exe as installed: opens the window, and stands in 
 crates/shell/          what the window asks of Windows: updates, notifications, files, sign-ins, downloads
 crates/shell-node/     the same as a native module for Electron
 crates/helper/         feresa-helper: holds agent processes and terminals
-crates/protocol/       the window <-> core protocol, exported to TypeScript
+crates/protocol/       the window <-> core protocol, exported to TypeScript in apps/desktop/src/protocol by `cargo run -p feresa-protocol --bin export-bindings`
 crates/helper-protocol/ the core <-> helper protocol
 crates/link/           the link between paired computers
 crates/service/        what Feresa's two Windows services share: putting one in, running it, its pipe
