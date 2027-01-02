@@ -6,11 +6,11 @@ import { constants, setPriority } from "node:os";
 const PROGRAMS = 2;
 
 /** Until this process ends. */
-export function makeBusy(priority = constants.priority.PRIORITY_NORMAL) {
+export function makeBusy() {
   const programs = Array.from({ length: PROGRAMS }, () => {
     const child = spawn(process.execPath, ["-e", "for(;;);"], { stdio: "ignore" });
-    // A child starts below normal on a runner, as this does, and would then give way to the tests.
-    setPriority(child.pid, priority);
+    // As the tests: at normal it would leave them far less than a busy machine does.
+    setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
     // Or it would keep this process from ending.
     child.unref();
     return child;

@@ -2,12 +2,15 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Output, Stdio};
 
 use feresa_protocol::SessionPlace;
-use feresa_testing::until_blocking;
+use feresa_testing::{look_again, until_blocking};
 
 use super::*;
 use crate::store::projects::NewProject;
 use crate::store::sessions::Place;
 use crate::{CoreConfig, Stop, base_router};
+
+/// Only a test that fails waits this long.
+const LIMIT: Duration = Duration::from_secs(120);
 
 fn write(path: PathBuf, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -66,6 +69,20 @@ fn write_app(folder: &Path, version: u32) {
         "pub fn one() -> u32 { 1 }\n",
     );
     write(folder.join("part").join("build.rs"), "fn main() {}\n");
+}
+
+/// Clears until nothing is busy, and gives where it all went. A virus scanner or an indexer can have
+/// one of the new files open, and the folder then stays for that moment.
+fn clear_all_of(app: &Path, target: &Path) -> PathBuf {
+    let mut cleared = Outcome::Busy;
+    until_blocking("the folder to be no longer in use", || {
+        cleared = clear_all(app, target).unwrap();
+        cleared != Outcome::Busy
+    });
+    let Outcome::Done(Some(aside)) = cleared else {
+        panic!("nothing was cleared");
+    };
+    aside
 }
 
 fn copies_of(target: &Path, package: &str) -> usize {
@@ -160,10 +177,7 @@ fn a_repository_put_into_cargos_folder_keeps_it() {
     assert!(target.join("debug").exists() && compared.join(".git").exists());
 
     fs::remove_dir_all(target.join("compare")).unwrap();
-    assert!(matches!(
-        clear_all(&app, &target).unwrap(),
-        Outcome::Done(Some(_))
-    ));
+    clear_all_of(&app, &target);
 }
 
 #[test]
@@ -203,9 +217,7 @@ fn a_running_build_is_left_alone_and_one_that_starts_meanwhile_waits() {
     drop(locks);
     succeeded(build);
 
-    let Outcome::Done(Some(aside)) = clear_all(&app, &target).unwrap() else {
-        panic!("nothing was cleared");
-    };
+    let aside = clear_all_of(&app, &target);
     assert!(!target.exists() && aside.join(TAG).exists());
     succeeded(cargo(&app, &["build"]));
 }
@@ -338,7 +350,11 @@ async fn a_sessions_worktree_loses_its_build_files_and_nothing_else() {
     assert!(!keep(&rules).await);
     assert!(worktree.join("target").exists());
     rules.limit = 0;
-    assert!(!keep(&rules).await);
+    let started = Instant::now();
+    while keep(&rules).await {
+        assert!(started.elapsed() < LIMIT, "it stays busy");
+        look_again().await;
+    }
     assert!(!worktree.join("target").exists());
     until_blocking("the files are deleted", || {
         worktrees::set_aside_in(&root).is_empty()
@@ -388,6 +404,20 @@ async fn with_builds(dir: &Path, builds: &[&str]) -> (crate::RunningCore, PathBu
     (running, target)
 }
 
+/// Clears until only `left` is there, for the reason `clear_all_of` has.
+async fn clears_to(target: &Path, left: &[&str], clear: impl AsyncFn()) {
+    let started = Instant::now();
+    loop {
+        clear().await;
+        let names = names(target);
+        if names == left {
+            return;
+        }
+        assert!(started.elapsed() < LIMIT, "{names:?} instead of {left:?}");
+        look_again().await;
+    }
+}
+
 fn names(target: &Path) -> Vec<String> {
     let mut names: Vec<String> = folders(target)
         .iter()
@@ -421,10 +451,10 @@ async fn a_projects_old_builds_go_and_what_is_used_or_kept_stays() {
     file.set_modified(made + Duration::from_secs(60)).unwrap();
     drop(file);
     let since = made + Duration::from_secs(30);
-    clear(since).await;
-    assert_eq!(names(&target), ["debug", "next", "notes", "scratch"]);
-    clear(made + Duration::from_secs(90)).await;
-    assert_eq!(names(&target), ["next", "notes", "scratch"]);
+    let left = ["debug", "next", "notes", "scratch"];
+    clears_to(&target, &left, async || clear(since).await).await;
+    let later = made + Duration::from_secs(90);
+    clears_to(&target, &left[1..], async || clear(later).await).await;
     until_blocking("the files are deleted", || {
         worktrees::set_aside_in(&target).is_empty()
     });
@@ -452,11 +482,9 @@ async fn a_projects_old_build_stays_while_something_uses_it_or_others_work_is_in
     let building = lock(std::slice::from_ref(&debug)).unwrap().unwrap();
     let compared = target.join("side").join("debug").join("compare");
     write(compared.join(".git"), "gitdir: x");
-    clear().await;
-    assert_eq!(names(&target), ["debug", "side"]);
+    clears_to(&target, &["debug", "side"], clear).await;
     drop(building);
-    clear().await;
-    assert_eq!(names(&target), ["side"]);
+    clears_to(&target, &["side"], clear).await;
 
     // What to keep cannot be told.
     fs::remove_dir_all(compared).unwrap();
@@ -466,8 +494,7 @@ async fn a_projects_old_build_stays_while_something_uses_it_or_others_work_is_in
     clear().await;
     assert_eq!(names(&target), ["side"]);
     write(manifest, &text);
-    clear().await;
-    assert_eq!(names(&target), [] as [&str; 0]);
+    clears_to(&target, &[], clear).await;
     running.stop(Stop::Quit).await;
 }
 

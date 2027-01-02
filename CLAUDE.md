@@ -32,7 +32,7 @@ CI enforces it:
 
 - A Rust test may not call `sleep`: `node tools/ci/waits.mjs` (under a second) fails on it. Wait with `feresa_testing::until("what", || it_is_there).await`. Only where time itself is the point (nothing may happen, a limit runs out) use `feresa_testing::pause(time, "why a slow machine can't fail this")`, and never to give Feresa time to get something done.
 - A test in `crates/core/tests` takes its temp folder from `feresa_testing::tempdir()`, not from `tempfile`: a core that still runs keeps its database open, and only that one deletes the folder once it is closed.
-- The Rust tests a pull request adds or edits run up to 20 times on a busy machine (the `repeat` jobs; also for a push straight to `main`), and one failure means do not merge: it is the test or the code that is wrong, so do not just run the job again.
+- The Rust tests a pull request adds or edits run up to 20 times beside the other tests of their shard (the `repeat` jobs; also for a push straight to `main`), and one failure means do not merge: it is the test or the code that is wrong, so do not just run the job again.
 
 A test that acts in the middle of a landing, an undo or a retry does it with `meanwhile` or `cut_off` (`crates/core/src/meanwhile.rs`), never from a second thread that has to hit the moment. The nightly run (`.github/workflows/nightly.yml`) repeats every Rust test on busy machines and blocks nothing: a failure there is such a bug too, and it opens an issue or adds to the open one.
 
@@ -41,7 +41,7 @@ CI runs the Rust tests through `tools/ci/rust-tests.mjs`, which splits them into
 - A new test file or crate is picked up by itself. One that starts the fake claude belongs in a shard with `fakeClaude: true`: add it to that shard's `claims`, or CI builds the fake a second time.
 - A renamed or deleted test file that a shard names must be changed there too. A new shard must also go into `rust-shards` in `.github/workflows/ci.yml`.
 - A program (`[[bin]]`) whose `required-features` are off is left out by the script, which says so in its log. A test file like that fails, as it would never run.
-- GitHub starts a job below normal Windows priority. The script puts the Rust tests back at normal, as they run here, so a test need not work around it. Only in `core` do all but the window tests (`programs::`) run below normal, to leave those CPU: a test there that looks at a priority sets it itself.
+- The Rust tests run below normal Windows priority on GitHub, as what a chat starts does everywhere: beside tests at normal it gets no CPU until they end. Only the core's window tests (`programs::`) run at normal. So a test that looks at a priority sets it itself.
 - Commit `Cargo.lock` with every dependency change: CI builds with `--locked`.
 - New dependencies make a pull request's CI slower (several minutes more) until it is merged, since only `main` writes the caches. That is no fault to fix.
 

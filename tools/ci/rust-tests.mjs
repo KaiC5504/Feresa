@@ -1,5 +1,5 @@
 // Builds and runs one share of the workspace's Rust tests: node tools/ci/rust-tests.mjs <shard>
-// `<shard> --repeat` runs only the tests named in $REPEAT, over and over on a busy machine, and
+// `<shard> --repeat` runs only the tests named in $REPEAT, over and over beside the shard's others, and
 // `changed <commit>` prints the jobs that do so for the tests new or edited since that commit.
 // Every test target belongs to exactly one shard, and one no shard names falls to its package's
 // `*` shard or to `*`, so a new test file or crate can't be left out.
@@ -7,7 +7,6 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import path from "node:path";
-import { makeBusy } from "./busy.mjs";
 import { cargo } from "./cargo.mjs";
 import { changedTests } from "./changed-tests.mjs";
 
@@ -41,9 +40,8 @@ const SLOW = ["feresa-helper:server", "feresa-agents:claude_driver", "feresa-hel
 // Fills every core by itself, and others have time limits, so it runs after them.
 const ALONE = ["feresa-agents:replay"];
 // Tests that wait for one another, as there is one screen. Among the program's others they would hold
-// every thread while one of them runs, so they run beside those, as a program of their own. Feresa
-// puts what a chat starts below normal priority, where it gets no CPU beside tests that fill every
-// core at normal. So the rest of the shard runs below normal too.
+// every thread while one of them runs, so they run beside those, as a program of their own. They
+// alone run at normal priority, as Windows and the programs on the screen do.
 const APART = { "feresa-core:feresa_core": "programs::" };
 // Twice what the slowest program needs. A test that hangs would otherwise use up the job's own
 // limit, which ends it without the output that names the test.
@@ -53,6 +51,9 @@ const JOB_MS = 8.5 * 60_000;
 // With `--repeat`: how often, unless the time is up first, which keeps CI fast.
 const ROUNDS = 20;
 const REPEAT_MS = 2 * 60_000;
+// Most of a test's time is spent waiting for the programs it starts, so whole test programs side by
+// side keep the runner's four cores busy.
+const PROGRAMS = Number(process.env.RUST_TEST_PROGRAMS ?? 4);
 // The program of feresa-agents some core tests start. Cargo builds a package's programs only for
 // its own integration tests, so a shard that needs it also builds this small one.
 const FAKE_CLAUDE = { pkg: "feresa-agents", bin: "feresa-fake-claude", via: "fake_claude_draft" };
@@ -121,7 +122,7 @@ if (shard.fakeClaude) {
   env.FERESA_TEST_FAKE_CLAUDE = built.find((b) => !b.test && b.name === FAKE_CLAUDE.bin).exe;
 }
 if (shard.threads) env.RUST_TEST_THREADS = String(shard.threads);
-// GitHub starts a job's steps below normal priority, and whatever a test starts would take that over.
+// GitHub starts a job's steps below normal priority, which those of `APART` would take over.
 const given = getPriority();
 setPriority(constants.priority.PRIORITY_NORMAL);
 console.log(`rust-tests: priority ${given}, now ${getPriority()}`);
@@ -140,28 +141,21 @@ if (failed.length) fail(`failed: ${failed.map((r) => r.label).join(", ")}`);
 
 async function runAll(tests, others = []) {
   const alone = (t) => ALONE.includes(`${t.pkg}:${t.name}`);
-  const yields = tests.some(apartOf);
-  const jobs = [...tests.filter((t) => !alone(t)).flatMap((t) => runsOf(t, yields)), ...others];
-  // Most of a test's time is spent waiting for the programs it starts, so whole test programs
-  // side by side keep the runner's four cores busy.
-  const results = await pool(jobs, Number(process.env.RUST_TEST_PROGRAMS ?? 4));
+  const jobs = [...tests.filter((t) => !alone(t)).flatMap(runsOf), ...others];
+  const results = await pool(jobs, PROGRAMS);
   for (const t of tests.filter(alone)) results.push(await runTest(t));
   return results;
 }
 
-function apartOf(test) {
-  return !repeated && APART[programOf(test)];
-}
-
-function runsOf(test, yields) {
-  const apart = apartOf(test);
-  if (!apart) return [() => runTest(test, [], yields)];
+function runsOf(test) {
+  const apart = APART[programOf(test)];
+  if (!apart) return [() => runTest(test)];
   const own = async () => {
-    const result = await runTest(test, [apart]);
+    const result = await runTest(test, { which: [apart], yields: false });
     if (result.ok && !result.passed) fail(`${programOf(test)} has no ${apart} to run apart`);
     return result;
   };
-  return [own, () => runTest(test, ["--skip", apart], yields)];
+  return [own, () => runTest(test, { which: ["--skip", apart] })];
 }
 
 async function repeat() {
@@ -171,21 +165,61 @@ async function repeat() {
     if (!wanted.some((t) => programOf(t) === program)) console.log(`${program} is built without ${names.join(", ")}`);
   }
   if (!wanted.length) return [];
-  makeBusy();
+  const crowd = keepCrowded();
   const results = [];
   let [rounds, bad, longest] = [0, 0, 0];
   // After a long build there may be no time for another round before CI's own limit.
   const time = () => Math.min(running + REPEAT_MS, started + JOB_MS - 2 * longest) - Date.now();
   while (!rounds || (rounds < ROUNDS && bad < 3 && time() > 0)) {
     const from = Date.now();
-    const round = await runAll(wanted);
+    const round = await pool(wanted.map((t) => () => runRepeated(t)), PROGRAMS);
     longest = Math.max(longest, Date.now() - from);
     rounds++;
     if (round.some((r) => !r.ok)) bad++;
     results.push(...round);
   }
+  crowd.end();
   console.log(`${bad ? "::error::" : ""}the new and edited tests failed in ${bad} of ${rounds} rounds`);
   return results;
+}
+
+function runRepeated(test) {
+  const names = namedIn(test);
+  const apart = APART[programOf(test)];
+  return runTest(test, { which: ["--exact", ...names], label: "repeated", yields: !names.some((it) => apart && it.startsWith(apart)) });
+}
+
+/**
+ * Runs the shard's tests over and over beside the repeated ones, which meet the same crowd as in
+ * the shard's own job. Whether these pass is for that job to tell.
+ */
+function keepCrowded() {
+  const others = tests.filter((t) => !ALONE.includes(programOf(t))).flatMap((test) => {
+    const names = repeated[programOf(test)] ? namedIn(test) : [];
+    const skipped = [...names, APART[programOf(test)]].filter(Boolean);
+    const left = (shard.part ? partOf(test) : listed(test)).filter((it) => !skipped.some((name) => it.startsWith(name)));
+    if (!left.length) return [];
+    // The names of all would be too long for a command line.
+    return [{ test, which: shard.part ? ["--exact", ...left] : skipped.flatMap((name) => ["--skip", name]) }];
+  });
+  const children = new Set();
+  let [next, ended] = [0, false];
+  const start = () => {
+    const { test, which } = others[next++ % others.length];
+    const child = spawn(test.exe, which, { cwd: test.dir, env: envOf(test), stdio: "ignore" });
+    setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
+    children.add(child);
+    child.on("exit", () => {
+      children.delete(child);
+      if (!ended) start();
+    });
+  };
+  if (others.length) for (let i = 1; i < PROGRAMS; i++) start();
+  const end = () => {
+    ended = true;
+    children.forEach(endTree);
+  };
+  return { end };
 }
 
 /** Which shards repeat which tests, as the matrix of a job. */
@@ -297,22 +331,25 @@ function config() {
   return (shard.optimised ?? []).flatMap((p) => ["--config", `profile.dev.package.${p}.opt-level=1`]);
 }
 
-function runTest(test, which = [], yields = false) {
-  const pkg = packages.find((p) => p.name === test.pkg);
+function runTest(test, { which = [], label = which.join(" "), yields = true } = {}) {
   const args = ["-Z", "unstable-options", "--format=json", "--report-time", ...which];
   if (shuffle) args.push("--shuffle");
-  if (repeated) args.push("--exact", ...namedIn(test));
-  else if (shard.part) args.push("--exact", ...partOf(test));
-  const share = which.length ? ` (${which.join(" ")})` : "";
-  return run(`${test.pkg} ${test.kind} ${test.name}${share}`, test.exe, args, test.dir, {
+  if (shard.part && !which.length) args.push("--exact", ...partOf(test));
+  const share = label ? ` (${label})` : "";
+  return run(`${test.pkg} ${test.kind} ${test.name}${share}`, test.exe, args, test.dir, envOf(test), { yields });
+}
+
+function envOf(test) {
+  const pkg = packages.find((p) => p.name === test.pkg);
+  return {
     ...env,
-    // For the options above.
+    // For the unstable options of `runTest`.
     RUSTC_BOOTSTRAP: "1",
     CARGO_MANIFEST_DIR: test.dir,
     CARGO_MANIFEST_PATH: pkg.manifest_path,
     CARGO_PKG_NAME: pkg.name,
     CARGO_PKG_VERSION: pkg.version,
-  }, { yields });
+  };
 }
 
 /** This shard's share of the tests one program lists. */
@@ -341,13 +378,15 @@ function runDoctests() {
 }
 
 /** Output goes to files: a pipe stays open for as long as any program a test left behind. */
-function run(label, exe, args, cwd, childEnv, { summaries = 1, yields = false } = {}) {
+function run(label, exe, args, cwd, childEnv, { summaries = 1, yields = true } = {}) {
   const from = Date.now();
   // Apart, or what the programs of a test say would come in the middle of a line about another.
   const logs = ["out", "err"].map((it) => path.join(logFolder, `${label.replace(/\W+/g, "-")}.${it}.txt`));
   const files = logs.map((it) => openSync(it, "w"));
   const child = spawn(exe, args, { cwd, env: childEnv, stdio: ["ignore", ...files] });
   files.forEach(closeSync);
+  // Feresa puts what a chat starts below normal priority, where it would get no CPU beside tests that
+  // fill every core at normal.
   if (yields && child.pid) setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
   return new Promise((resolve) => {
     let sizes = null;
