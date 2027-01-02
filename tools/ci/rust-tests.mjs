@@ -12,9 +12,6 @@ import { makeBusy } from "./busy.mjs";
 import { cargo } from "./cargo.mjs";
 import { changedTests } from "./changed-tests.mjs";
 
-// Both chat shards take a half of each.
-const CHATS = ["threads", "work_through", "works_in", "rewind", "device_files"].map((it) => `feresa-core:${it}`);
-
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
 // tests that write databases wait on one disk, so their programs are spread over the shards.
 // Shards with the same claims share its tests out, each taking the `part` it names.
@@ -25,10 +22,10 @@ const CHATS = ["threads", "work_through", "works_in", "rewind", "device_files"].
 const SHARDS = {
   window: { claims: ["feresa-shell:*"], threads: 8 },
   github: { claims: ["feresa-core:github", "feresa-core:phone", "feresa-core:finish", "feresa-core:skills"], fakeClaude: true, threads: 8 },
-  "chats-1": { claims: CHATS, part: "1/2", fakeClaude: true, threads: 8 },
-  "chats-2": { claims: CHATS, part: "2/2", fakeClaude: true, threads: 8 },
+  chats: { claims: ["threads", "work_through", "works_in", "rewind", "device_files"].map((it) => `feresa-core:${it}`), fakeClaude: true, threads: 8 },
   // `outside` starts Git all the time, which the window tests in `core` are too slow beside.
-  terminals: { claims: ["feresa-core:terminals", "feresa-core:outside"], threads: 8, normal: true },
+  "terminals-1": { claims: ["feresa-core:terminals", "feresa-core:outside"], part: "1/2", threads: 8, normal: true },
+  "terminals-2": { claims: ["feresa-core:terminals", "feresa-core:outside"], part: "2/2", threads: 8, normal: true },
   server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point", "feresa-core:runs"], threads: 8 },
   reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes", "feresa-core:made"], fakeClaude: true, threads: 8 },
   moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest", "feresa-core:kept_rules"], fakeClaude: true, threads: 8 },
