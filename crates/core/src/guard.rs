@@ -92,7 +92,7 @@ impl Folder {
         if moves {
             return match self.whose {
                 Whose::Project => format!(
-                    "Feresa stopped this move: {why}. A file in it can only get another name in the folder it is in. It has to be there before this command runs, and nothing may have the new name yet or get it earlier in the command. Write both names out, one `mv` for each file, such as `mv shots/a.png shots/b.png`. What is in .git, and a folder with a worktree in it, keep their names. To have a file elsewhere, copy it."
+                    "Feresa stopped this: {why}. A move can only give a file in it another name in the folder it is in. It has to be there before this command runs, and nothing may have the new name yet or get it earlier in the command. Write both names out, one `mv` for each file, such as `mv shots/a.png shots/b.png`. What is in .git, and a folder with a worktree in it, keep their names. To have a file elsewhere, copy it."
                 ),
                 _ => left_there(&why),
             };
@@ -116,7 +116,7 @@ fn refusal(why: &str) -> String {
 /// As `refusal`, for what would be moved or renamed.
 fn left_there(why: &str) -> String {
     format!(
-        "Feresa stopped this move: {why}. Leave its place and name as they are, and copy what you need from it. If it has to move, ask the owner to do it."
+        "Feresa stopped this: {why}. Leave its place and name as they are, and copy what you need from it. If it has to move, ask the owner to do it."
     )
 }
 
@@ -1044,7 +1044,7 @@ mod tests {
             (
                 "mv /q/Repos/app/a x",
                 "belongs to the project.",
-                "can only get another name",
+                "A move can only give a file in it another name",
             ),
             (
                 "mv ../issue-8/a x",

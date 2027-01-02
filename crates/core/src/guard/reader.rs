@@ -1165,7 +1165,7 @@ impl<'a> Reader<'a> {
         if names.is_empty() || names.iter().any(|name| name.contains([UNKNOWN, '*'])) {
             let does = if moves { "renames" } else { "deletes" };
             return Some(format!(
-                "Feresa stopped this: it does not say which branches it {does}, and some belong to other sessions. Name each branch."
+                "Feresa stopped this: it does not name the branches it {does}, and some belong to other sessions. Name each branch."
             ));
         }
         names.iter().find_map(|name| {
