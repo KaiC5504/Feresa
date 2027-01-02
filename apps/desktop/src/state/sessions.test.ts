@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
-import { firstSession, groupSessions } from "./sessions";
+import { countWorking, firstSession, groupSessions, markHere } from "./sessions";
 
 const project: Project = {
   id: "p1",
@@ -77,6 +77,27 @@ describe("grouping the sidebar", () => {
       ],
     );
     expect(groups.projects[0]!.sessions.map((s) => s.id)).toEqual(["moving", "moved", "here"]);
+  });
+
+  it("keeps one that waits for something among the active, whatever its last turn was", () => {
+    const waiting = { what: "the checks of #12" };
+    const device = { device_id: "d1", device: "Laptop" };
+    const sessions = [
+      session("idle", { position: 0 }),
+      session("finished", { position: 1, unread: true }),
+      session("moved", { position: 2, waiting, place: { type: "moved", ...device } }),
+      session("failed", { position: 3, status: "failed", waiting }),
+      session("rests", { position: 4, waiting }),
+      session("asks", { position: 5, status: "needs_you", waiting }),
+    ];
+    const groups = groupSessions([project], sessions);
+    expect(groups.projects[0]!.sessions.map((s) => s.id)).toEqual(["failed", "rests", "asks", "finished", "idle", "moved"]);
+    expect(sessions.map(markHere)).toEqual(["idle", "idle", "idle", "waiting", "waiting", "needs_you"]);
+  });
+
+  it("does not count one at rest that waits for its checks as at work", () => {
+    const waiting = { what: "the checks of #12" };
+    expect(countWorking([session("rests", { waiting }), session("runs", { status: "running", waiting: { what: "Build" } })])).toBe(1);
   });
 
   it("leaves the pinned out of the groups", () => {

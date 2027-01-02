@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use feresa_agents::Input;
 use feresa_agents::driver::Output;
-use feresa_protocol::{ItemBody, ItemId, RpcError, RunningKind, ThreadEvent, ThreadStatus};
+use feresa_protocol::{
+    BackgroundTask, ItemBody, ItemId, RpcError, RunningKind, TaskKind, ThreadEvent, ThreadStatus,
+};
 use tokio::time::Instant;
 
 use super::{KILL_WAIT, ThreadTask, Work, is_waiting, now_ms};
@@ -16,7 +18,7 @@ use crate::router::{internal, no_such_chat, not_found};
 use crate::session_work::not_here;
 use crate::store::sessions;
 use crate::threads::store as thread_store;
-use crate::threads::{Doing, Lifted, lock};
+use crate::threads::{Doing, Lifted, lock, notices};
 
 impl ThreadTask {
     /// The session runs on another device: an agent the host still runs for this chat is ended,
@@ -258,9 +260,21 @@ impl ThreadTask {
         } else {
             None
         };
+        // They end with the agent like the rest.
+        let wake_ups = meta.wake_ups.iter().map(|it| BackgroundTask {
+            id: it.id.clone(),
+            kind: TaskKind::Other,
+            name: notices::wake_up(it),
+            detail: None,
+            by_subagent: false,
+            for_good: false,
+            item_id: None,
+            started_ms: now_ms(),
+            ended: None,
+        });
         Doing {
             turn,
-            background: self.tasks_running().cloned().collect(),
+            background: self.tasks_running().cloned().chain(wake_ups).collect(),
             unsent,
         }
     }

@@ -110,6 +110,7 @@ import UserNotifications
             self.phone = phone
             trouble = nil
             home = phone.home()
+            icons.homeChanged(home)
             paired = phone.isPaired()
             readUnsent()
             Log.shared.keep(in: phone)

@@ -10,6 +10,7 @@ import type { GithubView, StartFailure } from "../state/app";
 import { below } from "../shell/menuPoint";
 import { byPosition } from "../state/order";
 import { Icon } from "../ui/Icon";
+import { ProjectIcon } from "../ui/ProjectIcon";
 import { kindWords } from "./format";
 import { GithubList } from "./GithubList";
 import { GhIcon, GithubMark } from "./icons";
@@ -163,7 +164,9 @@ export function GithubPage(props: {
             aria-expanded={menuAt() !== undefined}
             onClick={(event) => setMenuAt(below(event.currentTarget, 0, 6))}
           >
-            <Icon name="folder" />
+            <ProjectIcon picture={project()?.icon}>
+              <Icon name="folder" />
+            </ProjectIcon>
             {project()?.name ?? "Pick a project"}
           </button>
           <Show when={project()}>

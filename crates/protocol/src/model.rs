@@ -31,6 +31,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub chats: bool,
+    /// Its own app icon as a small picture, in a `data:` address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub icon: Option<String>,
     pub created_ms: i64,
 }
 
@@ -62,6 +66,11 @@ pub struct Session {
     pub pinned: bool,
     pub archived: bool,
     pub status: SessionStatus,
+    /// Present while no chat of it is in a turn and something is still waited for: by a chat, which
+    /// counts as running, or by Feresa for its pull request's checks, which does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub waiting: Option<Waiting>,
     /// Whether any of its chats is unread; like `status`, it follows from its threads.
     #[serde(default)]
     pub unread: bool,
@@ -241,6 +250,19 @@ pub enum SessionStatus {
     Failed,
 }
 
+/// What is waited for while the main agent rests. One of the two is there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Waiting {
+    /// Words that go after "Waits for": a command's name, "2 agents", "the checks of #12".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub what: Option<String>,
+    /// When the agent wakes by itself, with nothing else to wait for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub until_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Thread {
     pub id: ThreadId,
@@ -252,14 +274,18 @@ pub struct Thread {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agent_session_id: Option<String>,
-    /// What the chat waits for in the background, after its turn too: agents, and commands and
-    /// monitors that end by themselves. While there is any, the chat counts as working. Other
-    /// devices know it by this name.
+    /// What the chat waits for in the background, after its turn too: agents, commands and
+    /// monitors that end by themselves, and times it wakes at. While there is any, the chat counts
+    /// as working. Other devices know it by this name.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_agents: u32,
-    /// How many of those are commands and monitors.
+    /// How many of those are not agents.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_commands: u32,
+    /// Those in words, once its turn is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub waiting: Option<Waiting>,
     /// Missing from a Feresa that does not keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -339,10 +365,25 @@ pub struct ThreadMeta {
     /// the last few seconds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_tasks: Vec<BackgroundTask>,
+    /// The times at which the agent has Claude Code wake it, as of the end of its last turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<WakeUp>>", optional)]
+    pub wake_ups: Vec<WakeUp>,
     /// The chat was taken back to an earlier message, which can be undone until the next is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rewound: Option<Rewound>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WakeUp {
+    pub id: String,
+    /// What the agent told itself to do then, shortened.
+    pub prompt: String,
+    pub at_ms: i64,
+    /// It comes again after that.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub repeats: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -361,27 +402,46 @@ impl Thread {
 }
 
 impl ThreadMeta {
-    /// The commands and monitors in the background that the chat waits for: what a subagent
-    /// started is that one's to wait for.
-    pub fn commands_waited_for(&self) -> impl Iterator<Item = &BackgroundTask> {
+    /// The commands, monitors and other tasks in the background that the chat waits for: what a
+    /// subagent started is that one's to wait for.
+    pub fn commands_waited_for(&self) -> impl DoubleEndedIterator<Item = &BackgroundTask> {
         self.background_tasks.iter().filter(|task| {
             task.ended.is_none()
                 && !task.for_good
                 && !task.by_subagent
-                && matches!(task.kind, TaskKind::Command | TaskKind::Monitor)
+                && !matches!(task.kind, TaskKind::Agent | TaskKind::Workflow)
         })
     }
 
     /// How much runs in the background that wakes the agent when it ends.
     pub fn waits_for(&self) -> u32 {
-        let commands = self.commands_waited_for().count();
-        self.background_agents + u32::try_from(commands).unwrap_or(u32::MAX)
+        let rest = self.commands_waited_for().count() + self.wake_ups.len();
+        self.background_agents + u32::try_from(rest).unwrap_or(u32::MAX)
+    }
+
+    /// The same in words. What ends by itself goes before a time, which is often set only to look
+    /// after it.
+    pub fn waiting(&self) -> Option<Waiting> {
+        let mut commands = self.commands_waited_for().map(|task| task.name.trim());
+        let what = match (self.background_agents, commands.next_back()) {
+            (0, Some("")) => Some("a command".to_owned()),
+            (0, Some(name)) => Some(name.to_owned()),
+            (0, None) => None,
+            (1, _) => Some("1 agent".to_owned()),
+            (agents, _) => Some(format!("{agents} agents")),
+        };
+        let until_ms = match what {
+            Some(_) => None,
+            None => Some(self.wake_ups.iter().map(|it| it.at_ms).min()?),
+        };
+        Some(Waiting { what, until_ms })
     }
 
     /// Ends every background task still running, as when the agent's process goes; true when
     /// anything changed.
     pub fn stop_background(&mut self, at_ms: i64) -> bool {
         let mut changed = std::mem::take(&mut self.background_agents) > 0;
+        changed |= !std::mem::take(&mut self.wake_ups).is_empty();
         for task in &mut self.background_tasks {
             if task.ended.is_none() {
                 task.ended = Some(TaskEnd {

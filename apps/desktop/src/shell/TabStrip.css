@@ -55,7 +55,8 @@
 }
 
 /* The light pill would swallow the marks, so they take deeper cuts of their colours there. */
-.tab-selected .status-mark-running {
+.tab-selected .status-mark-running,
+.tab-selected .status-mark-waiting {
   color: var(--accent-on-light);
 }
 

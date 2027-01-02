@@ -4,18 +4,23 @@ import type { ReadMark } from "./ReadMark";
 import type { SessionId } from "./SessionId";
 import type { ThreadId } from "./ThreadId";
 import type { ThreadStatus } from "./ThreadStatus";
+import type { Waiting } from "./Waiting";
 
 export type Thread = { id: ThreadId, session_id: SessionId, agent: AgentKind, title: string, status: ThreadStatus, unread: boolean, agent_session_id?: string, 
 /**
- * What the chat waits for in the background, after its turn too: agents, and commands and
- * monitors that end by themselves. While there is any, the chat counts as working. Other
- * devices know it by this name.
+ * What the chat waits for in the background, after its turn too: agents, commands and
+ * monitors that end by themselves, and times it wakes at. While there is any, the chat counts
+ * as working. Other devices know it by this name.
  */
 background_agents?: number, 
 /**
- * How many of those are commands and monitors.
+ * How many of those are not agents.
  */
 background_commands?: number, 
+/**
+ * Those in words, once its turn is over.
+ */
+waiting?: Waiting, 
 /**
  * Missing from a Feresa that does not keep it.
  */

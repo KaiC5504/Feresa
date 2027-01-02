@@ -1097,6 +1097,67 @@ fn feed(mapper: &mut Mapper, replay: &mut Replay, line: Value, at_ms: i64) {
     replay.take(effects);
 }
 
+#[test]
+fn a_turns_end_tells_which_wake_ups_are_set() {
+    let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+    let mut replay = Replay::default();
+    let stop = |crons: Value| {
+        json!({"type": "control_request", "request_id": "r1", "request": {
+            "subtype": "hook_callback", "callback_id": "turn-stop",
+            "input": {"hook_event_name": "Stop", "background_tasks": [], "session_crons": crons},
+        }})
+    };
+    let hourly = json!({"id": "c1", "schedule": "7 * * * *", "recurring": true,
+        "prompt": "say two\nand more", "next_fire_at": 1_798_885_818_776.383_3});
+    let once = json!({"id": "a3", "schedule": "48 17 * * *", "recurring": false,
+        "prompt": "say three", "loop": true, "next_fire_at": 1_798_883_280_000_i64});
+    let effects = mapper.line(&stop(json!([hourly, once])).to_string(), 1);
+    let answered = |it: &Effect| matches!(it, Effect::Write(line) if line.contains("\"r1\""));
+    assert!(
+        effects.iter().any(answered),
+        "Claude Code waits for an answer"
+    );
+    replay.take(effects);
+    let set = &replay.state.meta.wake_ups;
+    let set: Vec<_> = set
+        .iter()
+        .map(|it| (it.prompt.as_str(), it.at_ms, it.repeats))
+        .collect();
+    assert_eq!(
+        set,
+        [
+            ("say three", 1_798_883_280_000, false),
+            ("say two", 1_798_885_818_776, true)
+        ]
+    );
+
+    let deletes = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1",
+        "role": "assistant", "content": [
+            {"type": "tool_use", "id": "d1", "name": "CronDelete", "input": {"id": "c1"}}]}});
+    let deleted = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "d1", "content": "Cancelled"}]}});
+    feed(&mut mapper, &mut replay, deletes, 2);
+    feed(&mut mapper, &mut replay, deleted, 3);
+    let left: Vec<_> = replay.state.meta.wake_ups.iter().map(|it| &it.id).collect();
+    assert_eq!(left, ["a3"]);
+
+    let sets = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m2",
+        "role": "assistant", "content": [{"type": "tool_use", "id": "d2", "name": "CronCreate",
+            "input": {"cron": "7 * * * *", "prompt": "say two", "recurring": true}}]}});
+    let set = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "d2", "content": "Scheduled"}]},
+        "tool_use_result": {"id": "b2", "recurring": true, "durable": false,
+            "nextFireAt": 1_798_885_818_776.383_3}});
+    feed(&mut mapper, &mut replay, sets, 4);
+    feed(&mut mapper, &mut replay, set, 5);
+    let left = &replay.state.meta.wake_ups;
+    let left: Vec<_> = left.iter().map(|it| (it.id.as_str(), it.repeats)).collect();
+    assert_eq!(left, [("a3", false), ("b2", true)]);
+
+    feed(&mut mapper, &mut replay, stop(json!([])), 6);
+    assert!(replay.state.meta.wake_ups.is_empty());
+}
+
 /// A real run: a background command, a monitor and a background agent that starts a
 /// background command of its own and runs one in the foreground.
 #[test]

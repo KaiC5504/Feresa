@@ -80,6 +80,7 @@ import type { WorkPick } from "../protocol/WorkPick";
 import type { WorkThrough } from "../protocol/WorkThrough";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { firstPosition, groupOf, reorder } from "../state/order";
+import { markHere } from "../state/sessions";
 import { type Connection, RpcFailure } from "./connection";
 import { applied } from "../github/applied";
 import { createFakeLocalIssues, refuseChange } from "./fakeLocalIssues";
@@ -1091,7 +1092,7 @@ export function createFakeConnection(seed: {
       if (session !== undefined) {
         const seen = withUnread(session);
         // As in the core, a session that joins another group goes first.
-        if (groupOf(seen.status, true) !== groupOf(seen.status, seen.unread)) {
+        if (groupOf(markHere(seen), true) !== groupOf(markHere(seen), seen.unread)) {
           seen.position = firstPosition(sessions);
           sessions = sessions.map((s) => (s.id === seen.id ? { ...s, position: seen.position } : s));
         }

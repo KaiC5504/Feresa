@@ -1417,6 +1417,7 @@ mod tests {
                 agent_session_id: None,
                 background_agents: 0,
                 background_commands: 0,
+                waiting: None,
                 read: None,
                 created_ms: 0,
                 updated_ms: 0,

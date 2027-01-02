@@ -466,6 +466,16 @@ pub const MIGRATIONS: &[&str] = &[
         at INTEGER NOT NULL
     ) WITHOUT ROWID;
     ",
+    // 35: each project's own icon: what names it to phones, the picture for them, and the small one
+    // for the window
+    "
+    CREATE TABLE project_icons (
+        project_id TEXT PRIMARY KEY REFERENCES projects (id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        picture BLOB NOT NULL,
+        small TEXT NOT NULL
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -552,7 +562,7 @@ mod tests {
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
         for schema in [
-            9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31,
+            9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 34,
         ] {
             moves_up_from(schema).await;
         }

@@ -2,6 +2,8 @@ import type { Move } from "../protocol/Move";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionStatus } from "../protocol/SessionStatus";
+import type { Waiting } from "../protocol/Waiting";
+import type { MarkStatus } from "../ui/StatusMark";
 import { createList } from "./collections";
 import { byGroup, byPinnedPosition, byPosition, firstPosition, groupOf } from "./order";
 
@@ -35,7 +37,7 @@ export function groupSessions(
 ): SessionGroups {
   const known = new Set(projects.map((p) => p.id));
   const shown = sessions.filter((s) => !s.archived && known.has(s.project_id)).sort(byPosition);
-  const group = new Map(shown.map((s) => [s.id, groupOf(statusHere(s), isUnread(s))]));
+  const group = new Map(shown.map((s) => [s.id, groupOf(markHere(s), isUnread(s))]));
   const grouped = shown.filter((s) => !s.pinned).sort((a, b) => byGroup(group.get(a.id)!, group.get(b.id)!));
   const here: Session[] = [];
   const devices = new Map<string, Session[]>();
@@ -63,6 +65,15 @@ export function statusHere(session: Session): SessionStatus {
   if (session.place?.type === "moving") return "running";
   return session.place === undefined ? session.status : "idle";
 }
+
+/** What the session waits for on this device while its agents rest; nothing once it needs the owner. */
+export function waitsHere({ place, status, waiting }: Session): Waiting | undefined {
+  return place === undefined && status !== "needs_you" ? waiting : undefined;
+}
+
+/** The status its mark shows. */
+export const markHere = (session: Session): MarkStatus =>
+  waitsHere(session) === undefined ? statusHere(session) : "waiting";
 
 /** A move under way as the window tells it. */
 export type Going = {

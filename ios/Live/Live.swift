@@ -59,7 +59,18 @@ struct Shown {
     init(_ context: ActivityViewContext<FeresaCard>) {
         state = context.state
         device = context.attributes.device
-        words = Secrets.unseal(state.sealed, as: CardWords.self)
+        var words = Secrets.unseal(state.sealed, as: CardWords.self)
+        let (memory, device) = (IconFiles.memory, device)
+        func drawn(_ line: CardWords.Line) -> CardWords.Line {
+            var line = line
+            line.icon = memory.icon(line.icon, of: line.project ?? "", on: device, isHere: IconFiles.has)
+            return line
+        }
+        if let sent = words {
+            words?.sessions = sent.sessions.map(drawn)
+            words?.asks = sent.asks.map(drawn)
+        }
+        self.words = words
     }
 
     var waits: Bool { state.kind != .working }
