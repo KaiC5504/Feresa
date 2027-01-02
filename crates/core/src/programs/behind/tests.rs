@@ -277,9 +277,15 @@ fn tap(window: HWND) {
     }
 }
 
+/// Waits until no test needs the screen, and keeps it so. Also for a test that holds a chat's state:
+/// the guard asks every chat, and sees no window while it waits for one. Before `only_one_asking`.
+pub(in crate::programs) fn nobody_on_screen() -> MutexGuard<'static, ()> {
+    static SCREEN: Mutex<()> = Mutex::new(());
+    SCREEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The screen, for one test at a time; `None` when the test must not run here.
 fn screen(test: &str) -> Option<MutexGuard<'static, ()>> {
-    static SCREEN: Mutex<()> = Mutex::new(());
     if std::env::var_os(MAY_SHOW).is_none() {
         assert!(std::env::var_os("CI").is_none(), "CI has to set {MAY_SHOW}");
         // Past the capture, which hides the words of a test that passes.
@@ -287,7 +293,7 @@ fn screen(test: &str) -> Option<MutexGuard<'static, ()>> {
         writeln!(io::stderr(), "{said}").unwrap();
         return None;
     }
-    Some(SCREEN.lock().unwrap_or_else(PoisonError::into_inner))
+    Some(nobody_on_screen())
 }
 
 #[test]
