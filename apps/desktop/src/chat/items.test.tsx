@@ -886,12 +886,19 @@ describe("a held command", () => {
     const view = await one(held(failed));
     within(top(view)).getByText("Claude could not check this. It gave no answer.");
     expect(box(view)).not.toBeNull();
-    fireEvent.click(view.row.getByRole("button", { name: "Try again" }));
-    expect((view.row.getByRole("button", { name: "Asking…" }) as HTMLButtonElement).disabled).toBe(true);
-    await settle();
-    expect(view.conn.calls.filter((c) => c.method === "thread.check_held").map((c) => c.params)).toEqual([{ thread_id: "chat-thread", item_id: "x" }]);
-    view.row.getByText(/A separate Claude is reading this command/);
-    await vi.waitFor(() => view.row.getByText("Claude: looks fine"), 5000);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(view.row.getByRole("button", { name: "Try again" }));
+      expect((view.row.getByRole("button", { name: "Asking…" }) as HTMLButtonElement).disabled).toBe(true);
+      await settle();
+      expect(view.conn.calls.filter((c) => c.method === "thread.check_held").map((c) => c.params)).toEqual([{ thread_id: "chat-thread", item_id: "x" }]);
+      view.row.getByText(/A separate Claude is reading this command/);
+      await vi.advanceTimersByTimeAsync(1500);
+      await settle();
+      view.row.getByText("Claude: looks fine");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says_when_try_again_did_not_send", async () => {
