@@ -313,10 +313,12 @@ def push() -> str:
         git("add", "-A", env=env)
         tree = git("write-tree", env=env)
     commit = git("commit-tree", tree, "-m", "working tree")
-    sent = subprocess.run(["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"], cwd=ROOT)
-    if sent.returncode:
+    send = ["git", "push", "-q", "--force", REMOTE, f"{commit}:refs/heads/build"]
+    if subprocess.run(send, cwd=ROOT).returncode:
+        # Ends here when the Mac is away. One that dropped the connection and is back gets it once more.
         must_on_mac("plain", "true")
-        sys.exit(1)
+        if subprocess.run(send, cwd=ROOT).returncode:
+            sys.exit(1)
     return tree
 
 
