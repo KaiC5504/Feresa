@@ -26,7 +26,7 @@ use crate::Core;
 use crate::events::Conn;
 use crate::handlers::images;
 use crate::router::{bad_request, unavailable};
-use crate::store::is_id;
+use crate::store::{is_id, projects};
 use crate::threads::Command;
 
 const MOST_FILES: usize = 5_000;
@@ -243,8 +243,9 @@ pub(super) fn act(
             })
         }
         Request::ProjectIcon { icon } => {
-            let picture = core.phones.icons.picture(&icon);
+            let core = core.clone();
             replied(async move {
+                let picture = core.db(move |db| projects::icon_picture(db, &icon)).await?;
                 let picture = picture.ok_or_else(|| unavailable("That icon has changed."))?;
                 Ok(Reply::Picture {
                     size: picture.len() as u64,

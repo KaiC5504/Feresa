@@ -540,6 +540,7 @@ impl ThreadTask {
             compacting: None,
             background_agents: 0,
             background_tasks: Vec::new(),
+            wake_ups: Vec::new(),
             rewound: None,
             ..self.state.meta.clone()
         };

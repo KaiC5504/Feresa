@@ -1,15 +1,21 @@
 import FeresaLink
 import SwiftUI
 
-/// Fetches the icons of the projects on Home that this iPhone does not have yet.
+/// Fetches the icons of the projects on Home that this iPhone does not have yet, and keeps them for when their device is off.
 @Observable final class ProjectIcons {
     /// Those that are here, by id.
     private(set) var here: Set<String> = []
+    /// Nil until Home is there: before the first unlock its file can't be read, and would be written over.
+    private var memory: IconMemory?
     @ObservationIgnored private var asked: Set<String> = []
 
+    func icon(_ sent: String?, of project: String, on device: String?) -> String? {
+        (memory ?? IconMemory()).icon(sent, of: project, on: device, isHere: here.contains)
+    }
+
     func homeChanged(_ home: HomeView) {
-        let wanted = Set(home.sessions.compactMap(\.icon))
-        for id in wanted.subtracting(here) where IconFiles.has(id) { here.insert(id) }
+        for id in used(by: home).subtracting(here) where IconFiles.has(id) { here.insert(id) }
+        remember(home)
         let current = Set(home.devices.filter(\.current).map(\.id))
         for session in home.sessions {
             let device = home.on[session.sessionId]
@@ -17,6 +23,23 @@ import SwiftUI
                   device.map(current.contains) ?? home.current, asked.insert(id).inserted else { continue }
             Task { await fetch(id, from: device) }
         }
+    }
+
+    private func used(by home: HomeView) -> Set<String> {
+        Set(home.sessions.compactMap(\.icon)).union((memory ?? IconFiles.memory).all)
+    }
+
+    private func remember(_ home: HomeView) {
+        let old = memory ?? IconFiles.memory
+        var new = old
+        for session in home.sessions {
+            if let id = session.icon, here.contains(id), let device = home.device(of: session) {
+                new.keep(id, of: session.project, on: device)
+            }
+        }
+        if !home.devices.isEmpty { new.keep(only: Set(home.devices.map(\.id))) }
+        if new != old { IconFiles.memory = new }
+        if new != memory { memory = new }
     }
 
     private func fetch(_ id: String, from device: String?) async {
@@ -28,7 +51,8 @@ import SwiftUI
         guard !Model.shared.isUnpaired, IconFiles.keep(data, as: id) else { return }
         withAnimation(.glide) { _ = here.insert(id) }
         logLine("icons", "\(id) came, \(data.count) bytes")
-        let used = Set(Model.shared.home.sessions.compactMap(\.icon))
+        remember(Model.shared.home)
+        let used = used(by: Model.shared.home)
         IconFiles.removeAll(but: used)
         here.formIntersection(used)
         asked.formIntersection(used)
@@ -36,7 +60,8 @@ import SwiftUI
     }
 
     func forget() {
-        (here, asked) = ([], [])
+        (here, asked, memory) = ([], [], IconMemory())
+        IconFiles.memory = IconMemory()
         IconFiles.removeAll()
     }
 
@@ -55,6 +80,18 @@ import SwiftUI
             }
             if IconFiles.keep(picture, as: id) { here.insert(id) }
         }
+        remember(home)
     }
     #endif
+}
+
+private extension HomeView {
+    /// With a single device Home need not say where a session is.
+    func device(of session: HomeSession) -> String? { on[session.sessionId] ?? devices.first?.id }
+}
+
+extension Model {
+    func icon(of session: HomeSession) -> String? {
+        icons.icon(session.icon, of: session.project, on: home.device(of: session))
+    }
 }

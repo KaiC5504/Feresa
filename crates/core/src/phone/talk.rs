@@ -127,7 +127,7 @@ enum Open {
     Asked {
         turn: u64,
         held: Vec<ThreadEventData>,
-        thread: Option<Thread>,
+        thread: Option<Box<Thread>>,
     },
     Ready(Box<Chat>),
 }
@@ -620,7 +620,7 @@ impl Talk {
                 chat.apply(data).map_err(|Missed| End::Behind)?;
             }
             if let Some(thread) = thread.filter(|t| t.updated_ms >= chat.thread.updated_ms) {
-                chat.thread = thread;
+                chat.thread = *thread;
             }
         }
         // The devices may have changed since the name was read.
@@ -649,7 +649,7 @@ impl Talk {
                 self.each_open(|chat| chat.hear_of(&now) && chat.thread.id != now.id);
                 let id = now.id.clone();
                 match self.chats.get_mut(&id) {
-                    Some(Open::Asked { thread, .. }) => *thread = Some(now),
+                    Some(Open::Asked { thread, .. }) => *thread = Some(Box::new(now)),
                     Some(Open::Ready(chat)) => {
                         let unread = now.unread;
                         chat.thread = now;

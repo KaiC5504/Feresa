@@ -129,7 +129,7 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     # What it can check without the app is built into it.
-    sources: [Check, App/FilmedPlace.swift, App/LiveRules.swift]
+    sources: [Check, App/FilmedPlace.swift, App/LiveRules.swift, Shared/IconMemory.swift]
     dependencies:
       - target: Feresa
     settings:

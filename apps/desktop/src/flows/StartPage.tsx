@@ -19,6 +19,7 @@ import { writeStored } from "../state/stored";
 import { Button } from "../ui/Button";
 import { Constellation } from "../ui/Constellation";
 import { Icon } from "../ui/Icon";
+import { ProjectIcon } from "../ui/ProjectIcon";
 import { TripList, type TripPlace } from "./TripList";
 import "./StartPage.css";
 
@@ -251,9 +252,11 @@ export function StartPage(props: {
         />
         <h1 class="start-title">{title()}</h1>
         <p class="start-project ui-inline">
-          <Show when={props.project.chats} fallback={<ChatIcon name="folder" />}>
-            <Icon name="telescope" />
-          </Show>
+          <ProjectIcon picture={props.project.icon}>
+            <Show when={props.project.chats} fallback={<ChatIcon name="folder" />}>
+              <Icon name="telescope" />
+            </Show>
+          </ProjectIcon>
           {props.project.chats ? "No project" : props.project.name}
         </p>
         <Show when={from}>

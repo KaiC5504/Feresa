@@ -42,6 +42,7 @@ export type Afar = {
 };
 
 const KEPT_KEY = "feresa.afar.";
+const ICONS_KEY = "feresa.afarIcons.";
 const FOLDED_KEY = "feresa.afarFolded";
 const KEEP_AFTER_MS = 1_000;
 /** A connection that drops and comes back sooner than this greys nothing. */
@@ -50,6 +51,20 @@ const AWAY_AFTER_MS = 3_000;
 const CHATS_KEPT = 20;
 
 type Kept = { projects: Project[]; sessions: Session[] };
+/** By project. They are kept apart from the lists, which are written again at every change of a session. */
+type Icons = Record<string, string>;
+
+/** What the window last knew of a device. */
+function readKept(deviceId: string): Kept | undefined {
+  const kept = readStored<Kept | undefined>(KEPT_KEY + deviceId, undefined);
+  const icons = readStored<Icons>(ICONS_KEY + deviceId, {});
+  return kept && { ...kept, projects: kept.projects.map((p) => (icons[p.id] === undefined ? p : { ...p, icon: icons[p.id] })) };
+}
+
+function forgetKept(deviceId: string) {
+  localStorage.removeItem(KEPT_KEY + deviceId);
+  localStorage.removeItem(ICONS_KEY + deviceId);
+}
 type Params = Record<string, unknown>;
 
 /** Told only by the device that has the session. */
@@ -178,7 +193,7 @@ function createFar(
     const { id } = first;
     const [device, setDevice] = createSignal(first);
     const [dialed, setDialed] = createSignal<Dialed>();
-    const { lists, load, follow } = createLists(readStored<Kept | undefined>(KEPT_KEY + id, undefined));
+    const { lists, load, follow } = createLists(readKept(id));
     const speaker = createSpeaker();
     /** The session of each chat and terminal it has told of. */
     const sessions = new Map<string, string>();
@@ -228,13 +243,20 @@ function createFar(
       return typeof value.project_id === "string" ? { ...value, project_id: idOf(id, value.project_id) } : value;
     }
 
+    const iconsOf = () => JSON.stringify(Object.fromEntries(lists.projects.flatMap((p) => (p.icon === undefined ? [] : [[p.id, p.icon]]))));
+    let iconsKept = iconsOf();
     let keeping: ReturnType<typeof setTimeout> | undefined;
     onCleanup(() => clearTimeout(keeping));
     function changed() {
       clearTimeout(keeping);
       keeping = setTimeout(() => {
-        const kept: Kept = { projects: lists.projects, sessions: lists.sessions.filter((s) => !s.archived) };
+        const projects = lists.projects.map((p) => ({ ...p, icon: undefined }));
+        const kept: Kept = { projects, sessions: lists.sessions.filter((s) => !s.archived) };
         writeStored(KEPT_KEY + id, JSON.stringify(kept));
+        const icons = iconsOf();
+        if (icons === iconsKept) return;
+        iconsKept = icons;
+        writeStored(ICONS_KEY + id, icons);
       }, KEEP_AFTER_MS);
       told.changed();
     }
@@ -387,6 +409,8 @@ function joinCores(local: Connection, dial: Dial) {
     const before = view();
     const next = emptyView();
     const shown = [...own.lists.projects];
+    /** Another device's icon for a project that has none where it is shown from. */
+    const icons = new Map<string, string>();
     let last = Math.max(0, ...shown.map((p) => p.position));
     for (const far of fars().values()) {
       const ids = new Map<string, string>();
@@ -394,14 +418,26 @@ function joinCores(local: Connection, dial: Dial) {
       for (const project of [...far.lists.projects].sort(byPosition)) {
         const known = sameProject(shown, project);
         ids.set(project.id, known?.id ?? project.id);
-        if (known !== undefined) continue;
+        if (known !== undefined) {
+          if (project.icon !== undefined && !icons.has(known.id)) icons.set(known.id, project.icon);
+          continue;
+        }
         const added = { ...project, position: ++last };
         const was = before.projects.get(project.id);
         shown.push(was !== undefined && same(was, added) ? was : added);
         next.only.set(project.id, far.id);
       }
     }
-    for (const project of shown) next.projects.set(project.id, project);
+    for (const project of shown) {
+      const icon = project.icon ?? icons.get(project.id);
+      if (icon === project.icon) {
+        next.projects.set(project.id, project);
+        continue;
+      }
+      const was = before.projects.get(project.id);
+      const shared = { ...project, icon };
+      next.projects.set(project.id, was !== undefined && same(was, shared) ? was : shared);
+    }
 
     for (const session of own.lists.sessions) next.sessions.set(session.id, { session, from: undefined, source: session });
     for (const far of fars().values()) {
@@ -486,7 +522,7 @@ function joinCores(local: Connection, dial: Dial) {
       if (devices.some((d) => d.id === id)) continue;
       known.delete(id);
       far.dispose();
-      localStorage.removeItem(KEPT_KEY + id);
+      forgetKept(id);
     }
     if (known.size === fars().size && [...known.keys()].every((id) => fars().has(id))) return;
     setFars(known);

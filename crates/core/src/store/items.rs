@@ -15,7 +15,7 @@ pub struct Stored {
     pub items: Vec<Item>,
     /// The key of the agent's child and how far into its records the saved chat reaches.
     pub agent: Option<(String, Position)>,
-    /// Work ran in the background when it was saved.
+    /// Work ran in the background when it was saved, or a wake-up was set.
     pub in_background: bool,
 }
 
@@ -241,7 +241,8 @@ pub fn save_in(
              in_background)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
              EXISTS (SELECT 1 FROM json_each(?3, '$.background_tasks')
-                     WHERE json_extract(value, '$.ended') IS NULL))
+                     WHERE json_extract(value, '$.ended') IS NULL)
+             OR coalesce(json_array_length(?3, '$.wake_ups'), 0) > 0)
          ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq,
             meta_json = excluded.meta_json, agent_key = excluded.agent_key,
             tape_seq = excluded.tape_seq, tape_out = excluded.tape_out,

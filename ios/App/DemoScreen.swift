@@ -11,7 +11,7 @@ enum DemoScreen: String {
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
     case turns, thinking, compacting, rewound, rewind, videos, select
     case nonotify, nonotifydevices
-    case bins, remove
+    case bins, remove, waiting, waitingoff
     case laptopoff, answeroff, files, send, sendgone, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
@@ -22,10 +22,11 @@ enum DemoScreen: String {
         let scene = switch self {
         case .filesaway: "away"
         case .laptopoff, .answeroff, .filesoff: "laptop_off"
+        case .waitingoff: "waiting_off"
         case .nonotify, .nonotifydevices: "no_notify"
         case .fullscreen: "full_screen"
         case .taken: "taken"
-        case .calm, .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards, .proposals: rawValue
+        case .calm, .working, .waiting, .quiet, .away, .chat, .question, .plan, .unsent, .cards, .proposals: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .held, .heldhome, .heldwaits: "held"
         case .heldfine, .heldfinehome, .heldfinewaits: "held_fine"

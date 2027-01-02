@@ -3,12 +3,13 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use feresa_protocol::{
     GithubLink, Project, ProjectId, Session, SessionId, SessionPlace, SessionStatus, ThreadStatus,
-    Worktree,
+    Waiting, Worktree,
 };
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::threads::UNDER_WAY;
 use super::{
     Ordered, drafts, exec, first_position, from_sql_json, from_sql_name, made, new_id, now_ms,
     projects, refused, row, rows,
@@ -24,7 +25,11 @@ const SELECT: &str =
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
         s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
-        s.safe_to_remove, s.place_json, s.works_in, s.left_json, s.became, s.epoch
+        s.safe_to_remove, s.place_json, s.works_in, s.left_json, s.became, s.epoch,
+        (SELECT tb.shown FROM threads t JOIN temp.thread_background tb ON tb.thread_id = t.id
+            WHERE t.session_id = s.id AND tb.shown IS NOT NULL ORDER BY t.updated_ms DESC LIMIT 1),
+        (SELECT json_extract(l.json, '$.pull') FROM landings l
+            WHERE l.json ->> '$.session' = s.id AND l.json -> '$.step.checks' IS NOT NULL LIMIT 1)
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -142,6 +147,7 @@ pub fn create_as(
         pinned: false,
         archived: false,
         status: SessionStatus::Idle,
+        waiting: None,
         unread: false,
         position: first_position(db, Ordered::Sessions)?,
         pinned_position: None,
@@ -599,7 +605,7 @@ pub fn reorder(db: &mut Connection, ids: &[SessionId]) -> anyhow::Result<Option<
 /// ones, in `state/order.ts`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
-    /// A turn under way, waiting on the owner included.
+    /// A turn under way, waiting on the owner included, or one that waits for something.
     Active,
     /// Finished or failed, and not yet seen.
     Done,
@@ -609,10 +615,11 @@ enum Group {
 fn group(session: &Session) -> Group {
     let active = match session.place {
         SessionPlace::Here => {
-            matches!(
-                session.status,
-                SessionStatus::Running | SessionStatus::NeedsYou
-            )
+            session.waiting.is_some()
+                || matches!(
+                    session.status,
+                    SessionStatus::Running | SessionStatus::NeedsYou
+                )
         }
         SessionPlace::Moving { .. } => true,
         // Its status can still be that of a turn the move cut off.
@@ -661,6 +668,25 @@ pub(super) fn lift_if_regrouped(
     };
     let sql = "UPDATE sessions SET position = ?2 WHERE id = ?1";
     exec(db, sql, params![after.id.0, after.position])
+}
+
+/// Runs `act`, which may start or end what Feresa waits for in the session. Gives the session when
+/// it did, first among the ones it now belongs to.
+pub fn with_waits<T>(
+    db: &Connection,
+    id: &SessionId,
+    act: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<(T, Option<Session>)> {
+    let before = get(db, id)?;
+    let done = act()?;
+    let (Some(before), Some(mut after)) = (before, get(db, id)?) else {
+        return Ok((done, None));
+    };
+    if before.waiting == after.waiting {
+        return Ok((done, None));
+    }
+    lift_if_regrouped(db, &before, &mut after, now_ms())?;
+    Ok((done, Some(after)))
 }
 
 /// `false` when there is no such session. Its threads go with it.
@@ -714,6 +740,18 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
             ))
         })
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let in_a_turn = statuses.iter().any(|(it, _)| UNDER_WAY.contains(it));
+    let status = derive_status(statuses);
+    let waiting = match status {
+        SessionStatus::Running if !in_a_turn => from_json(row, 25)?,
+        SessionStatus::Idle => row.get::<_, Option<u32>>(26)?.map(|pull| Waiting {
+            what: Some(format!("the checks of #{pull}")),
+            until_ms: None,
+        }),
+        _ => None,
+    };
+    let place: SessionPlace = from_json(row, 20)?.unwrap_or_default();
+    let waiting = waiting.filter(|_| place.is_here());
     let works_in: Option<String> = row.get(21)?;
     let mut pull = from_json(row, 16)?;
     if pull.is_none() && works_in.is_none() {
@@ -733,7 +771,8 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         works_in,
         pinned: row.get(7)?,
         archived: row.get(8)?,
-        status: derive_status(statuses),
+        status,
+        waiting,
         unread: row.get(13)?,
         position: row.get(14)?,
         pinned_position: row.get(17)?,
@@ -741,7 +780,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         issue: from_json(row, 15)?,
         more_issues: from_json(row, 18)?.unwrap_or_default(),
         pull,
-        place: from_json(row, 20)?.unwrap_or_default(),
+        place,
         epoch: u64::try_from(row.get::<_, i64>(24)?).unwrap_or_default(),
         became: row.get(23)?,
         created_ms: row.get(9)?,

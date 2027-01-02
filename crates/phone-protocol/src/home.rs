@@ -42,9 +42,24 @@ pub struct HomeSession {
     /// can tell the newer one. `None` from a Feresa that does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
+    /// It works only in that it waits for this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
     /// Its work is done and checked, and `DeleteSession` may delete it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub safe_to_remove: bool,
+}
+
+/// What a session waits for while its agent rests. One of the two is there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Waits {
+    /// Words that go after "Waits for": a command's name, "2 agents", "the checks of #12".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    /// When the agent wakes by itself, with nothing else to wait for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

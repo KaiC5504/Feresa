@@ -99,7 +99,7 @@ private struct SessionTitle: View {
     var body: some View {
         let page = model.chat(thread)
         ChatBar(
-            title: page?.title ?? "", project: model.place(page?.project ?? "", of: thread), mark: page?.mark.kind,
+            title: page?.title ?? "", project: model.place(page?.project ?? "", of: thread), mark: page.map { model.kind($0.mark, of: thread) },
             open: page?.about == nil ? nil : open)
     }
 }

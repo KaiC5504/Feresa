@@ -38,6 +38,18 @@ nonisolated enum IconFiles {
         }
         if kept.isEmpty { drawn.removeAllObjects() }
     }
+
+    /// Which of them is whose.
+    static var memory: IconMemory {
+        get {
+            guard let file = Common.file("icons.json"), let data = try? Data(contentsOf: file) else { return IconMemory() }
+            return (try? JSONDecoder().decode(IconMemory.self, from: data)) ?? IconMemory()
+        }
+        set {
+            guard let file = Common.file("icons.json"), let data = try? JSONEncoder().encode(newValue) else { return }
+            try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
 }
 
 /// How far an agent is through its own list of steps.

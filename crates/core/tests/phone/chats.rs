@@ -682,7 +682,10 @@ async fn a_session_that_waits_for_a_command_stays_among_the_working_ones_and_nam
     let mut home = link.watch_home().await;
     link.home_until(&mut home, |home| {
         home.iter().any(|it| {
-            it.group == Group::Working && it.line.as_deref() == Some("Wait for the checks")
+            let waits = it.waits.as_ref().and_then(|it| it.what.as_deref());
+            it.group == Group::Working
+                && it.line.as_deref() == Some("Wait for the checks")
+                && waits == Some("Wait for the checks")
         })
     })
     .await;

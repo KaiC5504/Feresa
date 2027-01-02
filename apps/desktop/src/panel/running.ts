@@ -8,19 +8,20 @@ export const ENDED_SHOWN_MS = 4_000;
 /** The fade's length, as `.panel-task` in panel.css has it. */
 export const FADE_MS = 600;
 
-const ORDER: TaskKind[] = ["agent", "command", "monitor", "workflow"];
+const ORDER: TaskKind[] = ["agent", "command", "monitor", "workflow", "other"];
 
 /** Whether a row that ended, if it did, still shows how. */
 const lingers = (ended_ms: number | undefined, now: number) =>
   ended_ms === undefined || now - ended_ms < ENDED_SHOWN_MS + FADE_MS;
 
-/** Agents whoever started them; commands, monitors and workflows only the main agent's. */
+/** Agents whoever started them; the rest only the main agent's, and of an unknown kind only what it waits for. */
 function shown(task: BackgroundTask, now: number): boolean {
-  if (task.kind === "other" || (task.by_subagent === true && task.kind !== "agent")) return false;
+  if (task.by_subagent === true && task.kind !== "agent") return false;
+  if (task.kind === "other" && task.for_good === true) return false;
   return lingers(task.ended?.at_ms, now);
 }
 
-/** Agents first, then commands, monitors and workflows. */
+/** Agents first, then commands, monitors, workflows and the rest. */
 export function runningTasks(tasks: BackgroundTask[] | undefined, now: number): BackgroundTask[] {
   const list = (tasks ?? []).filter((task) => shown(task, now));
   return ORDER.flatMap((kind) => list.filter((task) => task.kind === kind));

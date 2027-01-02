@@ -5,19 +5,21 @@ import type { Point } from "../flows/Menu";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
-import type { SessionStatus } from "../protocol/SessionStatus";
+import type { Waiting } from "../protocol/Waiting";
+import { dayTime } from "../chat/clock";
 import { useNow } from "../state/clock";
 import { PullMark, stateWord } from "../drafts/icons";
 import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
 import { groupOf, type SessionGroup } from "../state/order";
 import { withoutChats } from "../state/projects";
-import { type Elsewhere, groupSessions, isComingProject, statusHere } from "../state/sessions";
+import { type Elsewhere, groupSessions, isComingProject, markHere, waitsHere } from "../state/sessions";
 import { Each, idOf } from "../ui/Each";
 import { Icon, type IconName } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import { createPixelRatio } from "../ui/pixelRatio";
-import { StatusMark } from "../ui/StatusMark";
+import { ProjectIcon } from "../ui/ProjectIcon";
+import { type MarkStatus, StatusMark } from "../ui/StatusMark";
 import { logoPath } from "./logo";
 import { menuPoint, under } from "./menuPoint";
 import { prefersReducedMotion } from "./panelMotion";
@@ -25,12 +27,12 @@ import { SidebarSky } from "./SidebarSky";
 import { createSortable, keepFocus, slideFrom, step } from "./sortable";
 import "./Sidebar.css";
 
-
 /** What a folded project's row says for the sessions it hides, most pressing first. */
-const hiddenMarks: { status: SessionStatus; label: string }[] = [
+const hiddenMarks: { status: MarkStatus; label: string }[] = [
   { status: "needs_you", label: "A session needs you" },
   { status: "running", label: "A session is running" },
   { status: "failed", label: "A session failed" },
+  { status: "waiting", label: "A session is waiting" },
 ];
 const hiddenFinished = { status: "idle", label: "A session finished" } as const;
 
@@ -160,14 +162,14 @@ export function Sidebar(props: SidebarProps) {
     onCleanup(() => sortable.dispose());
   });
 
-  // A session that stops running with nothing waiting on the owner sends a star across the sky; one
-  // that a move stopped did not finish.
+  // A session that comes to rest, with nothing waiting on the owner or waited for, sends a star across
+  // the sky; one that a move stopped did not finish.
   const [shots, setShots] = createSignal(0);
-  let running = new Set<string>();
+  let busy = new Set<string>();
   createEffect(() => {
     const there = props.sessions.filter((s) => s.place === undefined && props.deviceOf?.(s.id)?.away === undefined);
-    const finished = there.some((s) => s.status === "idle" && running.has(s.id));
-    running = new Set(there.filter((s) => s.status === "running").map((s) => s.id));
+    const finished = there.some((s) => markHere(s) === "idle" && busy.has(s.id));
+    busy = new Set(there.filter((s) => markHere(s) === "running" || markHere(s) === "waiting").map((s) => s.id));
     if (finished) setShots((n) => n + 1);
   });
 
@@ -217,6 +219,7 @@ export function Sidebar(props: SidebarProps) {
                 folder={{
                   id,
                   icon: group().project.chats ? "telescope" : undefined,
+                  picture: group().project.icon,
                   collapsed: group().project.collapsed,
                   movable: props.onReorderProjects !== undefined && !isComingProject(id),
                   onToggle: () => props.onCollapse?.(id, !group().project.collapsed),
@@ -339,7 +342,7 @@ function createFold(collapsed: () => boolean) {
 function Section(props: Within & {
   label: string;
   /** A project's own section, or another `device`'s: its first row folds the others away, and a project's moves whole. */
-  folder?: { id: string; device?: DeviceKind; icon?: IconName; collapsed: boolean; movable: boolean; onToggle(): void };
+  folder?: { id: string; device?: DeviceKind; icon?: IconName; picture?: string; collapsed: boolean; movable: boolean; onToggle(): void };
   sessions: Session[];
   movable: boolean;
   /** Its rows are sorted by status: the list a row is held in now, and whether the owner is moving one. */
@@ -389,7 +392,7 @@ function Section(props: Within & {
   const hidden = createMemo(() => {
     if (!collapsed()) return undefined;
     const reached = props.sessions.filter((s) => props.sidebar.deviceOf?.(s.id)?.away === undefined);
-    const statuses = new Set(reached.map(statusHere));
+    const statuses = new Set<MarkStatus>(reached.map(markHere));
     const unread = reached.some((s) => isUnread(s.id));
     return {
       mark: hiddenMarks.find((m) => statuses.has(m.status)) ?? (unread ? hiddenFinished : undefined),
@@ -403,7 +406,9 @@ function Section(props: Within & {
       <Show when={props.folder}>
         {(folder) => (
           <span class="sidebar-folder">
-            <Icon name={folder().device ?? folder().icon ?? (folder().collapsed ? "folder" : "folder-open")} />
+            <ProjectIcon picture={folder().picture}>
+              <Icon name={folder().device ?? folder().icon ?? (folder().collapsed ? "folder" : "folder-open")} />
+            </ProjectIcon>
           </span>
         )}
       </Show>
@@ -504,7 +509,7 @@ function Section(props: Within & {
                     movable={props.movable && afar() === undefined}
                     afar={afar()}
                     project={props.projectOf?.(session())}
-                    group={props.grouped ? groupOf(statusHere(session()), isUnread(id)) : undefined}
+                    group={props.grouped ? groupOf(markHere(session()), isUnread(id)) : undefined}
                   />
                 );
               }}
@@ -535,8 +540,10 @@ function Row(props: Within & {
     return place?.type === "moved" || place?.type === "arriving" ? place : undefined;
   };
   const away = () => props.afar?.away;
+  const waits = () => (away() === undefined ? waitsHere(props.session) : undefined);
   const where = () => {
     if (away() !== undefined) return away();
+    if (waits() !== undefined) return waitingWords(waits()!, now());
     const place = props.session.place;
     if (place?.type === "moving") return `Moving to ${place.device}`;
     if (place?.type === "moved") return `Moved to ${place.device}`;
@@ -572,7 +579,7 @@ function Row(props: Within & {
         when={device()}
         fallback={
           <StatusMark
-            status={away() === undefined ? statusHere(props.session) : "idle"}
+            status={away() === undefined ? markHere(props.session) : "idle"}
             unread={props.unread && away() === undefined}
             label={props.session.place === undefined ? undefined : "Moving"}
           />
@@ -631,7 +638,7 @@ function Row(props: Within & {
             </>
           )}
         </Show>
-        <span class="sidebar-row-branch" data-truncate>
+        <span class="sidebar-row-branch" data-truncate title={waits() && where()}>
           {where()}
         </span>
         <Show when={props.session.pull}>
@@ -653,6 +660,9 @@ function Row(props: Within & {
     </button>
   );
 }
+
+const waitingWords = ({ what, until_ms }: Waiting, now: number) =>
+  what === undefined && until_ms !== undefined ? `Waits until ${dayTime(until_ms, now)}` : `Waits for ${what}`;
 
 function age(ms: number, now: number): string {
   const minutes = Math.floor((now - ms) / 60_000);

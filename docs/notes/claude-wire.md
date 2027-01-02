@@ -406,6 +406,12 @@ Claude Code then sends `hook_callback` for each matching call. `input` holds `ho
 - `SubagentStart` [obs, 2.1.358], without a matcher for every kind of agent, `{hookSpecificOutput:
   {hookEventName, additionalContext}}`: the subagent reads the text before its task, `Explore` too,
   and the main agent does not. `input` has `cwd`, `agent_id` and `agent_type`, and no tool.
+- `Stop` [obs, 2.1.358], at the end of every turn but an interrupted one and before its `result`:
+  `input.session_crons` lists the wake-ups that are set, both `ScheduleWakeup` and `CronCreate`:
+  `{id, schedule, recurring, prompt, next_fire_at}`, `next_fire_at` in ms, at times with a fraction,
+  and `loop: true` for a `ScheduleWakeup`. One that has come is gone from the next list. A
+  `CronCreate` with `durable` is not in it. Its turn starts with a `command_lifecycle` `started` that
+  has `wakeup_source` (`loop_wakeup` or `schedule_wakeup`). Nothing tells of one that does not come.
 - From the docs, not observed: a call that failed, a command with a non-zero exit code included,
   sends `PostToolUseFailure` in place of `PostToolUse`, with `error` for `tool_response` and the same
   answer under its own `hookEventName`.

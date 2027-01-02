@@ -24,9 +24,9 @@ use feresa_protocol::{
     AgentKind, AlertKind, BackgroundTask, Compacted, ContextReport, Decision, Empty,
     FileAttachment, HeldCheck, ImageInput, Item, ItemBody, ItemId, McpServer, NoticeKind,
     OnSessionChanged, OnThreadAlert, OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError,
-    SessionId, SlashCommand, StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId,
-    ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, ToolResult,
-    ToolStep, TurnId, TurnOutcome, UPDATING,
+    SessionId, SlashCommand, StepStatus, TaskKind, ThreadAlert, ThreadEvent, ThreadEventData,
+    ThreadId, ThreadMeta, ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind,
+    ToolResult, ToolStep, TurnId, TurnOutcome, UPDATING, WakeUp,
 };
 use rusqlite::Connection;
 use tokio::runtime::Handle;
@@ -58,7 +58,7 @@ use crate::router::{
     agent_busy, agent_missing, conflict, internal, no_such_chat, not_found, unavailable,
 };
 use crate::store::outside::Pull;
-use crate::store::threads::{self, ThreadChange};
+use crate::store::threads::{self, ThreadChange, Waits};
 use crate::store::{landings, new_id, now_ms, sessions};
 use crate::titles;
 use crate::works_in::{self, Step};
@@ -66,6 +66,8 @@ use crate::{Core, areas, guard, made, moves, outside, runs, trips};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
+/// Claude Code drops a repeating wake-up by itself after as long.
+const REPEATS_FOR: Duration = Duration::from_hours(30 * 24);
 /// How long a killed agent gets to report its exit; the driver waits for its whole tree first.
 const KILL_WAIT: Duration = Duration::from_secs(5);
 /// How long after background work has ended the agent may still start the turn that reports it.
@@ -250,6 +252,8 @@ struct ThreadTask {
     /// Those that kept a port open when last looked at, by their calls, and when to look again.
     listened: HashSet<ItemId>,
     look_at: Option<Instant>,
+    /// When the next wake-up that has not come is given up.
+    missed_at: Option<Instant>,
     /// The chat was saved with work running in the background.
     left_in_background: bool,
     told: Told,
@@ -329,6 +333,7 @@ pub(super) async fn run(
         let reports = task.reports_until;
         let overdue = task.unread_due();
         let look_at = task.look_at;
+        let missed_at = task.missed_at;
         tokio::select! {
             command = commands.recv() => match command {
                 Some(command) => task.command(command).await,
@@ -346,6 +351,7 @@ pub(super) async fn run(
             () = until(reports) => task.reports_until = None,
             () = until(overdue) => task.passed_over().await,
             () = until(look_at) => task.look_for_servers().await,
+            () = until(missed_at) => task.wake_up_missed().await,
             Some(_) = task.taking.join_next() => task.copied().await,
             Some(done) = task.checking.join_next() => task.checked(done).await,
         }
@@ -446,6 +452,7 @@ impl ThreadTask {
             servers,
             listened: HashSet::new(),
             look_at: None,
+            missed_at: None,
             left_in_background: stored.in_background,
             told: Told::default(),
             context: None,
@@ -1465,7 +1472,7 @@ impl ThreadTask {
     fn resting(&self) -> bool {
         let meta = &self.state.meta;
         !self.busy()
-            && meta.background_agents == 0
+            && meta.waits_for() == 0
             && self.tasks_running().next().is_none()
             && meta.compacting.is_none()
             && !self.state.items.iter().any(|item| is_waiting(&item.body))
@@ -1621,7 +1628,10 @@ impl ThreadTask {
 
     /// What runs in the background, by name.
     fn in_background(&self) -> Vec<String> {
-        names(self.tasks_running())
+        let mut names = names(self.tasks_running());
+        let wake_ups = self.state.meta.wake_ups.iter();
+        names.extend(wake_ups.map(notices::wake_up));
+        names
     }
 
     /// Starts the agent of a chat at rest again to tell it what was `lost`: nothing else would
@@ -2417,12 +2427,12 @@ impl ThreadTask {
     async fn emit(&mut self, mut event: ThreadEvent) {
         if let ThreadEvent::Meta { meta } = &mut event {
             self.tell_servers(meta);
+            self.drop_missed(meta);
         }
         let turn_ended = matches!(event, ThreadEvent::TurnEnded { .. });
         let seq = self.state.seq + 1;
         let before = self.state.status;
         let waits_before = self.waits();
-        let background_before = self.state.meta.background_agents;
         let of_running = |task: &BackgroundTask| (task.id.clone(), task.item_id.clone());
         let were_running: Vec<_> = self.tasks_running().map(of_running).collect();
         let running_before = were_running.len();
@@ -2442,9 +2452,8 @@ impl ThreadTask {
         });
         if self.waits() != waits_before {
             self.waits_changed().await;
-        }
-        if self.state.meta.background_agents != background_before {
-            self.set_idle(self.state.meta.background_agents == 0);
+            // What no longer waits is idle only from now on.
+            self.set_idle(!self.is_held());
         }
         let running = self.tasks_running().count();
         if running < running_before && self.agent.is_some() {
@@ -2546,17 +2555,52 @@ impl ThreadTask {
         }
     }
 
-    /// How much the chat waits for in the background, and how much of it is commands.
-    fn waits(&self) -> (u32, u32) {
-        let waits = self.state.meta.waits_for();
-        (waits, waits - self.state.meta.background_agents)
+    /// It waits for something that is known to end or to come. Of a task of a kind Feresa does not
+    /// know nobody can tell, so that one has the limit of a server.
+    fn is_held(&self) -> bool {
+        let meta = &self.state.meta;
+        let mut known = meta.commands_waited_for();
+        meta.background_agents > 0
+            || !meta.wake_ups.is_empty()
+            || known.any(|task| task.kind != TaskKind::Other)
+    }
+
+    fn waits(&self) -> Waits {
+        let meta = &self.state.meta;
+        let all = meta.waits_for();
+        Waits {
+            all,
+            commands: all - meta.background_agents,
+            shown: meta.waiting(),
+        }
+    }
+
+    /// Claude Code says nothing of a wake-up that did not come, so one is only waited for until
+    /// `wake_up_grace` after its time. One that repeats is kept: its time is an old one after a turn
+    /// that was stopped, and the next turn to end brings the new one.
+    fn drop_missed(&mut self, meta: &mut ThreadMeta) {
+        let once = self.core.config.policy.wake_up_grace;
+        let left = |it: &WakeUp| {
+            let grace = if it.repeats { REPEATS_FOR } else { once };
+            let left = u64::try_from(it.at_ms - now_ms()).unwrap_or_default();
+            let late = u64::try_from(now_ms() - it.at_ms).unwrap_or_default();
+            (grace + Duration::from_millis(left)).saturating_sub(Duration::from_millis(late))
+        };
+        meta.wake_ups.retain(|it| !left(it).is_zero());
+        let next = meta.wake_ups.iter().map(left).min();
+        self.missed_at = next.map(|left| Instant::now() + left);
+    }
+
+    async fn wake_up_missed(&mut self) {
+        self.missed_at = None;
+        self.set_meta(|_| {}).await;
     }
 
     /// While the chat waits for something in the background, it counts as working.
     async fn waits_changed(&mut self) {
-        let (waits, commands) = self.waits();
+        let waits = self.waits();
         self.change("saving what the chat waits for", move |db, id| {
-            threads::set_background(db, id, waits, commands)
+            threads::set_background(db, id, &waits)
         })
         .await;
         moves::turn_ended(&self.core, &self.session_id);
@@ -2564,18 +2608,20 @@ impl ThreadTask {
 
     /// The count is kept only as long as a core runs, so one that takes an agent over sets it again.
     async fn restore_background(&mut self) {
-        // One that an earlier Feresa saved does not say what runs for good.
+        // One that an earlier Feresa saved does not say what runs for good, and a wake-up can
+        // have been missed since.
         let mut meta = self.state.meta.clone();
         self.tell_servers(&mut meta);
+        self.drop_missed(&mut meta);
         if meta != self.state.meta {
             self.emit(ThreadEvent::Meta { meta }).await;
         }
-        let (waits, commands) = self.waits();
-        if waits == 0 {
+        let waits = self.waits();
+        if waits.all == 0 {
             return;
         }
         self.change("restoring what the chat waits for", move |db, id| {
-            threads::restore_background(db, id, waits, commands)
+            threads::restore_background(db, id, &waits)
         })
         .await;
     }
@@ -2849,13 +2895,13 @@ impl ThreadTask {
         }
     }
 
-    /// The idle clock runs only while the agent has nothing to do.
+    /// The idle clock runs only while the agent has nothing to do and waits for nothing.
     fn set_idle(&mut self, idle: bool) {
         let idle = idle
             && self.agent.is_some()
             && !self.busy()
             && !self.holds_messages()
-            && self.state.meta.background_agents == 0;
+            && !self.is_held();
         let since = idle.then(Instant::now);
         if since.is_none() && self.idle_since.is_none() {
             return;

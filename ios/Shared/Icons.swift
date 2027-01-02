@@ -62,8 +62,6 @@ nonisolated enum IconName: CaseIterable {
     case forward
     /// globe in apps/desktop/src/ui/Icon.tsx
     case globe
-    /// own drawing in tools/phone-icons.mjs
-    case grip
     /// home in apps/desktop/src/ui/Icon.tsx
     case home
     /// image in apps/desktop/src/chat/icons.tsx
@@ -156,7 +154,6 @@ nonisolated enum IconName: CaseIterable {
         case .folder: "M3 7 C3 5.895 3.895 5 5 5 L9 5 L11 7.5 L19 7.5 C20.105 7.5 21 8.395 21 9.5 L21 17 C21 18.105 20.105 19 19 19 L5 19 C3.895 19 3 18.105 3 17 Z"
         case .forward: "M9 6 L15 12 L9 18"
         case .globe: "M12 4 C7.582 4 4 7.582 4 12 C4 16.418 7.582 20 12 20 C16.418 20 20 16.418 20 12 C20 7.582 16.418 4 12 4 Z M4 12 L20 12 M12 4 C17 9 17 15 12 20 M12 4 C7 9 7 15 12 20"
-        case .grip: "M5 9.5 L19 9.5 M5 14.5 L19 14.5"
         case .home: "M4 11 L12 4 L20 11 M6 9.5 L6 20 L18 20 L18 9.5"
         case .image: "M4 5 L20 5 L20 19 L4 19 Z M4 16 L9 11 L13 15 L15 13 L20 18 M15.5 9.5 L15.51 9.5"
         case .issue: "M12 20 C16.418 20 20 16.418 20 12 C20 7.582 16.418 4 12 4 C7.582 4 4 7.582 4 12 C4 16.418 7.582 20 12 20 Z M12 13.5 C12.828 13.5 13.5 12.828 13.5 12 C13.5 11.172 12.828 10.5 12 10.5 C11.172 10.5 10.5 11.172 10.5 12 C10.5 12.828 11.172 13.5 12 13.5 Z"

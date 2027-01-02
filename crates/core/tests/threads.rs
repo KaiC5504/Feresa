@@ -1851,6 +1851,10 @@ fn runs_in_background(command: &str, ended: Option<TaskOutcome>) -> ThreadEvent 
 
 /// A chat whose turn has ended while a command of it still runs.
 async fn waits_for_a_command(h: &mut Harness, a: &mut Client) -> Agent {
+    rests_with(h, a, builds(None)).await
+}
+
+async fn rests_with(h: &mut Harness, a: &mut Client, running: ThreadEvent) -> Agent {
     let thread_id = h.thread.id.clone();
     a.open(&thread_id).await;
     a.send(&thread_id, "Measure it in the background").await;
@@ -1858,10 +1862,34 @@ async fn waits_for_a_command(h: &mut Harness, a: &mut Client) -> Agent {
     agent.session("s1").await;
     agent.takes_next().await;
     turn_starts(&agent, "t1").await;
-    agent.emit(builds(None)).await;
+    agent.emit(running).await;
     turn_ends(&agent, "t1").await;
     a.thread_events_until(is_status(ThreadStatus::Idle)).await;
     agent
+}
+
+fn serves() -> ThreadEvent {
+    runs_in_background("npm run dev", None)
+}
+
+fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(since.unwrap().as_millis()).unwrap()
+}
+
+fn wakes_in(ms: i64) -> ThreadEvent {
+    let wake_up = WakeUp {
+        id: "w1".into(),
+        prompt: "Look at the build".into(),
+        at_ms: now_ms() + ms,
+        repeats: false,
+    };
+    ThreadEvent::Meta {
+        meta: ThreadMeta {
+            wake_ups: vec![wake_up],
+            ..ThreadMeta::default()
+        },
+    }
 }
 
 async fn session_status(a: &mut Client) -> SessionStatus {
@@ -1885,12 +1913,16 @@ async fn a_chat_works_while_it_waits_for_a_command_but_not_for_a_server() {
         (1, 1)
     );
     assert_eq!(thread.agents_at_work(), 0);
+    let waiting = thread.waiting.unwrap();
+    assert_eq!(waiting.what.as_deref(), Some("Measure the pages"));
 
     agent.emit(builds(Some(TaskOutcome::Done))).await;
-    a.event_where::<OnSessionChanged>(|session| session.status == SessionStatus::Idle)
-        .await;
+    a.event_where::<OnSessionChanged>(|session| {
+        session.status == SessionStatus::Idle && session.waiting.is_none()
+    })
+    .await;
 
-    agent.emit(runs_in_background("npm run dev", None)).await;
+    agent.emit(serves()).await;
     let events = a.thread_events_until(
         |e| matches!(e, ThreadEvent::Meta { meta } if meta.background_tasks[0].ended.is_none()),
     );
@@ -1926,7 +1958,7 @@ async fn a_background_command_keeps_its_agent_until_it_has_ended() {
 }
 
 #[tokio::test]
-async fn an_archived_sessions_background_command_ends_with_its_agent_and_wakes_nobody() {
+async fn an_archived_sessions_server_ends_with_its_agent_and_wakes_nobody() {
     ends_with_its_agent_once(|db, id| {
         feresa_core::store::sessions::update(db, id, None, None, Some(true))
     })
@@ -1947,7 +1979,7 @@ async fn ends_with_its_agent_once(
     let mut h =
         Harness::with(|config| config.policy.idle_timeout = Duration::from_millis(50)).await;
     let mut a = h.client().await;
-    let mut agent = waits_for_a_command(&mut h, &mut a).await;
+    let mut agent = rests_with(&mut h, &mut a, serves()).await;
     feresa_testing::pause(
         Duration::from_millis(400),
         "the agent may not be let go in this time",
@@ -1965,6 +1997,66 @@ async fn ends_with_its_agent_once(
     agent.dropped().await;
     a.sync().await;
     h.no_new_agent();
+    h.stop().await;
+}
+
+/// Nothing it waits for may be lost, also once the owner is done with the session.
+#[tokio::test]
+async fn a_chat_that_waits_is_closed_by_no_limit() {
+    for waits in [builds(None), background(1), wakes_in(60 * 60 * 1000)] {
+        let mut h = Harness::with(|config| {
+            config.policy.idle_timeout = Duration::from_millis(50);
+            config.policy.background_timeout = Duration::from_millis(50);
+            config.policy.max_idle_agents = 0;
+            config.policy.max_tape_bytes = 1;
+        })
+        .await;
+        let mut a = h.client().await;
+        let mut agent = rests_with(&mut h, &mut a, waits.clone()).await;
+        let id = h.thread.session_id.clone();
+        let core = h.running.as_ref().unwrap().core.clone();
+        core.commit(move |db, out| {
+            let done = feresa_core::store::sessions::update(db, &id, None, None, Some(true))?;
+            out.broadcast::<OnSessionChanged>(&done.unwrap());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        feresa_testing::pause(
+            Duration::from_millis(400),
+            "the agent may not be let go in this time",
+        )
+        .await;
+        assert!(agent.alive(), "let go while it waited: {waits:?}");
+        assert_eq!(session_status(&mut a).await, SessionStatus::Running);
+        h.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_wake_up_that_does_not_come_is_given_up() {
+    let mut h = Harness::with(|config| config.policy.wake_up_grace = Duration::from_secs(5)).await;
+    let mut a = h.client().await;
+    let agent = rests_with(&mut h, &mut a, background(0)).await;
+    agent.emit(wakes_in(0)).await;
+    let given_up = |session: &Session| session.status == SessionStatus::Idle;
+    a.event_where::<OnSessionChanged>(|it| {
+        it.status == SessionStatus::Running
+            && it.waiting.as_ref().is_some_and(|it| it.until_ms.is_some())
+    })
+    .await;
+    a.event_where::<OnSessionChanged>(given_up).await;
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_is_told_of_a_wake_up_that_was_lost_with_its_agent() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let agent = rests_with(&mut h, &mut a, wakes_in(60 * 60 * 1000)).await;
+    agent.exit_with(1, "").await;
+    let told = h.agent().await.message().await.1;
+    assert!(told.contains("to: Look at the build"), "{told}");
     h.stop().await;
 }
 
@@ -2055,11 +2147,11 @@ async fn starts_of_feresa_do_not_begin_the_count_of_cut_off_commands_anew() {
 }
 
 #[tokio::test]
-async fn a_chat_let_go_with_a_command_running_is_told_so() {
+async fn a_chat_let_go_with_a_server_running_is_told_so() {
     let mut h =
         Harness::with(|config| config.policy.background_timeout = Duration::from_millis(50)).await;
     let mut a = h.client().await;
-    let mut agent = waits_for_a_command(&mut h, &mut a).await;
+    let mut agent = rests_with(&mut h, &mut a, serves()).await;
     assert_eq!(agent.input().await, Input::Kill);
     agent.exit_with(0, "").await;
 

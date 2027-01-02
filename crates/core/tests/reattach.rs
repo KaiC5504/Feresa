@@ -817,6 +817,49 @@ async fn reattach_turns_remote_control_off_and_keeps_the_background_task() {
     lab.finish(second).await;
 }
 
+/// Claude Code starts that turn itself, so nothing may close the chat before.
+#[tokio::test]
+async fn a_chat_that_wakes_itself_up_works_until_it_has() {
+    let policy = Policy {
+        idle_timeout: Duration::from_millis(50),
+        max_idle_agents: 0,
+        ..Policy::default()
+    };
+    let (lab, running, mut a) = Lab::with(policy).await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "wake in 1").await;
+    let woke = |s: &ThreadState| {
+        let said = |item: &Item| matches!(&item.body, ItemBody::AssistantText { text, .. } if text == "Look again");
+        idle(s) && s.meta.wake_ups.is_empty() && s.items.iter().any(said)
+    };
+    a.until(&mut chat, woke).await;
+    a.session_until(SessionStatus::Idle).await;
+    assert_eq!(a.session().await.waiting, None);
+    lab.finish(running).await;
+}
+
+#[tokio::test]
+async fn a_wake_up_is_still_waited_for_after_an_update() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.send(&lab.thread, "wake in 3600").await;
+    let is_set = |s: &ThreadState| idle(s) && !s.meta.wake_ups.is_empty();
+    a.until(&mut chat, is_set).await;
+    let session = a.session().await;
+    assert_eq!(session.status, SessionStatus::Running);
+    let until_ms = session.waiting.unwrap().until_ms;
+    assert_eq!(until_ms, Some(chat.meta.wake_ups[0].at_ms));
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    b.open(&lab.thread).await;
+    let session = b.session().await;
+    assert_eq!(session.status, SessionStatus::Running);
+    assert_eq!(session.waiting.unwrap().until_ms, until_ms);
+    lab.finish(second).await;
+}
+
 #[tokio::test]
 async fn a_command_that_keeps_a_port_open_is_a_server_also_after_an_update() {
     let policy = Policy {

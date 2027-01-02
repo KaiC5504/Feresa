@@ -19,7 +19,8 @@
   fill: currentColor;
 }
 
-.status-mark-running {
+.status-mark-running,
+.status-mark-waiting {
   color: var(--accent-text);
 }
 

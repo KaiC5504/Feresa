@@ -7,6 +7,7 @@ import type { ProgramStopped } from "../protocol/ProgramStopped";
 import type { TaskKind } from "../protocol/TaskKind";
 import type { TaskOutcome } from "../protocol/TaskOutcome";
 import type { TodoEntry } from "../protocol/TodoEntry";
+import { dayTime } from "../chat/clock";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import type { ThreadStore } from "../chat/threadStore";
 import { RpcFailure, useConnection } from "../client/connection";
@@ -144,7 +145,7 @@ const stateLabels: Record<TaskOutcome | "running" | "ended", string> = {
   stopped: "Stopped",
 };
 
-/** What runs in the background, from the agent's own list and the PC's; hidden when nothing does. */
+/** What runs in the background, from the agent's own list and the PC's, and when the agent wakes by itself; hidden when there is none. */
 function RunningCard(props: {
   store: ThreadStore;
   shownAgent?: string;
@@ -179,10 +180,13 @@ function RunningCard(props: {
   const liveHelpers = () => helpers().filter((program) => program.ended === undefined);
   const others = createMemo(() => background().filter((program) => helperName(program) === undefined));
   const unsure = () => programs()?.unsure ?? [];
-  const shown: Accessor<boolean> = createMemo(() => listed().length > 0 || background().length > 0 || unsure().length > 0);
+  const wakeUps = () => props.store.meta().wake_ups ?? [];
+  const shown: Accessor<boolean> = createMemo(
+    () => listed().length > 0 || background().length > 0 || unsure().length > 0 || wakeUps().length > 0,
+  );
   const running = () => [...listed(), ...others()].filter((row) => row.ended === undefined).length;
-  // Leftovers alone are no work under way, so then there is no count.
-  const count = () => (running() === 0 && liveHelpers().length > 0 ? undefined : running());
+  // Leftovers and wake-ups alone are no work under way, so then there is no count.
+  const count = () => (running() === 0 && (liveHelpers().length > 0 || wakeUps().length > 0) ? undefined : running());
 
   const programOf = (task: BackgroundTask) =>
     task.item_id === undefined || (task.kind !== "command" && task.kind !== "monitor")
@@ -314,6 +318,23 @@ function RunningCard(props: {
               stop={stopHelpers}
             />
           </Show>
+          <Each of={wakeUps()} key={idOf}>
+            {(wakeUp) => (
+              <li class="panel-task panel-task-quiet">
+                <div class="panel-task-row">
+                  <span class="panel-task-icon ui-center">
+                    <ChatIcon name="clock" />
+                  </span>
+                  <span class="panel-task-name ui-cut" data-truncate title={wakeUp().prompt}>
+                    {wakeUp().prompt}
+                  </span>
+                  <span class="panel-task-time ui-inline">
+                    {wakeUp().repeats ? "Next" : "Wakes"} {dayTime(wakeUp().at_ms, now())}
+                  </span>
+                </div>
+              </li>
+            )}
+          </Each>
         </ul>
         <Show when={unsure().length > 0}>
           <p class="panel-unsure">{unsure().join(" ")}</p>

@@ -10,7 +10,7 @@ use feresa_phone_protocol::{
     PcFolders, PcPlace, PlanProgress, PlanState, PlanStep, Prompt, PromptOption, Proposal,
     PullMark, PullState, ReadMark, RewindCheck, RewindFile, Rewound, Row, RowBody, RunningTask,
     StartOptions, StartProject, Step, StepKind, StepState, TaskKind, TermLine, TermRun,
-    TerminalPage, TerminalScreen, TerminalTab, WebPages, Worked, card,
+    TerminalPage, TerminalScreen, TerminalTab, Waits, WebPages, Worked, card,
 };
 
 use crate::{
@@ -43,7 +43,7 @@ pub struct Demo {
     pub pages: PagesView,
 }
 
-/// `needs_you`, `calm` (some work, nothing else is new), `working`, `quiet`, `away`, `laptop_off`, `chat`, `question`, `plan`, `unsent`,
+/// `needs_you`, `calm` (some work, nothing else is new), `waiting` (and some sessions wait), `waiting_off` (with the laptop off), `working`, `quiet`, `away`, `laptop_off`, `chat`, `question`, `plan`, `unsent`,
 /// `held` (a long command Feresa held, which a separate Claude reads), `held_fine`, `held_dont`, `held_unsure`, `held_failed`
 /// (what came of that), `cards`, `proposals`, `turns`, `thinking`, `compacting`, `rewound`, `no_notify`, `full_screen` (a program that fills the
 /// terminal) or `taken` (the owner has the web page); anything else is as `needs_you`.
@@ -51,8 +51,9 @@ pub struct Demo {
 pub fn demo(scene: String) -> Demo {
     let now = state::ms(SystemTime::now());
     let waiting = match scene.as_str() {
-        "calm" | "working" | "quiet" | "unsent" | "cards" | "proposals" | "turns" | "thinking"
-        | "compacting" | "rewound" | "full_screen" | "taken" => None,
+        "calm" | "waiting" | "waiting_off" | "working" | "quiet" | "unsent" | "cards"
+        | "proposals" | "turns" | "thinking" | "compacting" | "rewound" | "full_screen"
+        | "taken" => None,
         "question" => Some(question(now)),
         "plan" => Some(plan(now)),
         "held" => Some(held(now, HeldCheck::Reading)),
@@ -74,6 +75,10 @@ pub fn demo(scene: String) -> Demo {
     };
     if scene == "calm" {
         sessions = [at_work(now), at_rest(now)].concat();
+        sessions.retain(|session| session.group != Group::Unread);
+    }
+    if scene.starts_with("waiting") {
+        sessions = [at_work(now), on_hold(now), at_rest(now)].concat();
         sessions.retain(|session| session.group != Group::Unread);
     }
     if let Some(ask) = &waiting {
@@ -107,7 +112,7 @@ pub fn demo(scene: String) -> Demo {
         },
     };
     let (laptop_link, laptop_seen_ms) = match scene.as_str() {
-        "laptop_off" => (LinkState::Away, now - 3 * HOUR),
+        "laptop_off" | "waiting_off" => (LinkState::Away, now - 3 * HOUR),
         _ => (link, seen_ms),
     };
     let devices = vec![
@@ -503,6 +508,42 @@ fn at_work(now: i64) -> Vec<HomeSession> {
             Some("Reading tides.rs"),
             now - 6 * MINUTE,
         ),
+    ]
+}
+
+fn on_hold(now: i64) -> Vec<HomeSession> {
+    let on_hold = |id, name, waits, at_ms| HomeSession {
+        waits: Some(waits),
+        ..session(id, name, Group::Working, None, at_ms)
+    };
+    let what = |what: &str| Waits {
+        what: Some(what.into()),
+        until_ms: None,
+    };
+    vec![
+        HomeSession {
+            pull: pull(43, PullState::Checking),
+            ..on_hold("queue", QUEUE, what("the checks of #43"), now - 7 * MINUTE)
+        },
+        on_hold(
+            "berths",
+            ("New berth plan", "Harbor"),
+            what("Measure every page of the harbour guide twice"),
+            now - 11 * MINUTE,
+        ),
+        // As a PC sends it that has not found its projects' icons yet.
+        HomeSession {
+            icon: None,
+            ..on_hold(
+                "ferries",
+                ("Ferry times", "Lighthouse"),
+                Waits {
+                    what: None,
+                    until_ms: Some(now + HOUR),
+                },
+                now - 18 * MINUTE,
+            )
+        },
     ]
 }
 
@@ -1502,6 +1543,11 @@ mod tests {
         assert!(matches!(held("held_failed"), HeldCheck::Failed { .. }));
         assert_eq!(kinds("working").0, Group::Working);
         assert_eq!(kinds("quiet").0, Group::Unread);
+        let waits = |scene: &str| {
+            let sessions = demo(scene.into()).home.sessions;
+            sessions.iter().filter(|it| it.waits.is_some()).count()
+        };
+        assert_eq!((waits("waiting"), waits("working")), (3, 0));
         assert_eq!(demo("away".into()).home.link, LinkState::Away);
         let quiet = demo("quiet".into());
         assert!(quiet.cards.iter().all(|device| device.card.is_none()));

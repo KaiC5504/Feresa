@@ -93,6 +93,7 @@ final class HomeCheck: XCTestCase {
         }
         let light = project("Lighthouse"), harbor = project("Harbor")
         XCTAssert(light.waitForExistence(timeout: 20), "Quiet did not show")
+        XCTAssertFalse(app.buttons["Back to newest first"].exists, "nothing is arranged yet")
         waitForSize(of: app)
         XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "the newest is not first at first")
         let above = light.frame.minY
@@ -112,16 +113,10 @@ final class HomeCheck: XCTestCase {
         XCTAssertGreaterThan(readme.frame.minY, session(names.last ?? "").frame.minY, "a held session did not go below the others")
         XCTAssertFalse(app.buttons["Back"].exists, "letting go opened its chat")
 
-        app.buttons["Arrange"].firstMatch.tap()
-        XCTAssert(app.buttons["Done"].firstMatch.waitForExistence(timeout: 5))
-        sleep(1)
-        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "quiet-arrange.png"))
-        let card = harbor.frame
-        app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: card.maxX - 26, dy: light.frame.midY)).press(
-            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: card.maxX - 26, dy: 40)),
-            withVelocity: 300, thenHoldForDuration: 0.3)
-        sleep(1)
-        XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "its grip does not move it")
+        XCTAssertFalse(app.buttons["Arrange"].exists)
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "quiet-arranged.png"))
+        drag(light, by: -300)
+        XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "a held open project does not go up")
         XCTAssertLessThan(readme.frame.minY, harbor.frame.minY, "its sessions did not go with it")
         XCTAssertGreaterThan(readme.frame.minY, light.frame.minY)
 
@@ -132,12 +127,11 @@ final class HomeCheck: XCTestCase {
         light.tap()
         XCTAssert(readme.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(readme.frame.minY, session(names.last ?? "").frame.minY, "the order is gone after a restart")
-        app.buttons["Arrange"].firstMatch.tap()
-        app.buttons["Back to newest first"].firstMatch.tap()
+        let back = app.buttons["Back to newest first"].firstMatch
+        back.tap()
+        XCTAssert(back.waitForNonExistence(timeout: 5), "it stays although there is no own order any more")
         sleep(1)
         XCTAssertLessThan(readme.frame.minY, session(names.last ?? "").frame.minY, "the newest is not first again")
-        app.buttons["Done"].firstMatch.tap()
-        XCTAssert(app.buttons["Arrange"].firstMatch.waitForExistence(timeout: 5))
 
         harbor.tap()
         let font = session("Try another font"), sketch = session("First sketch")
@@ -185,6 +179,55 @@ final class HomeCheck: XCTestCase {
         sleep(1)
         XCTAssertEqual(harbor.frame.minY, end, accuracy: 2, "the page moved as an open project was held")
         XCTAssertLessThan(light.frame.minY, harbor.frame.minY, "an open project that was only held has moved")
+    }
+
+    @MainActor
+    func testWhatWaitsHasAGroupOfItsOwn() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "waiting"]
+        app.launch()
+        @MainActor func row(_ session: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", session)).firstMatch
+        }
+        let title = app.staticTexts["Waiting"].firstMatch
+        XCTAssert(title.waitForExistence(timeout: 20), "nothing says what waits")
+        waitForSize(of: app)
+        XCTAssert(app.staticTexts["3 working, 3 waiting"].exists, "what waits counts as work")
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "waiting.png"))
+        XCTAssertGreaterThan(title.frame.minY, row("Tide warnings").frame.maxY - 1, "not below what works")
+        XCTAssertLessThan(row("Ferry times").frame.maxY, app.staticTexts["Quiet"].firstMatch.frame.minY, "not above Quiet")
+        for (session, line, project) in [
+            ("Retry failed uploads", "Waits for the checks of #43", "Lighthouse"),
+            ("New berth plan", "Waits for Measure every page", "Harbor"), ("Ferry times", "Waits until ", "Lighthouse"),
+        ] {
+            let label = row(session).label
+            XCTAssertGreaterThan(row(session).frame.minY, title.frame.minY, "\(session) is not in the group")
+            XCTAssert(label.hasPrefix("Waiting, "), "it does not say how it stands: \(label)")
+            XCTAssert(label.contains(line) && label.contains(project), "it does not say what for, or its project: \(label)")
+            XCTAssertEqual(row(session).frame.height, row("Tide warnings").frame.height, accuracy: 1, "its line takes two")
+        }
+        XCTAssert(row("Tide warnings").label.hasPrefix("Running, "), row("Tide warnings").label)
+
+        row("Retry failed uploads").tap()
+        XCTAssert(app.buttons["Back"].firstMatch.waitForExistence(timeout: 5), "its chat did not open")
+        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Waiting' AND label CONTAINS 'Retry failed uploads'")).firstMatch
+        XCTAssert(header.waitForExistence(timeout: 5), "its chat says that it works")
+        sleep(1)
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "waiting-chat.png"))
+
+        app.terminate()
+        app.launchArguments = ["-Screen", "waitingoff"]
+        app.launch()
+        XCTAssert(title.waitForExistence(timeout: 20))
+        XCTAssert(app.staticTexts["2 working, 2 waiting"].waitForExistence(timeout: 5), "what is on a device that is off counts")
+        let off = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Travel laptop is off'")).firstMatch
+        for _ in 0..<3 where !off.isHittable { app.swipeUp() }
+        off.tap()
+        let berths = row("New berth plan")
+        XCTAssert(berths.waitForExistence(timeout: 5))
+        XCTAssertFalse(berths.label.contains("Wait"), "it waits although its device is off: \(berths.label)")
+        XCTAssert(berths.label.contains("Harbor"), berths.label)
     }
 
     @MainActor
