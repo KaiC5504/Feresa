@@ -3,12 +3,14 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use feresa_agents::host::{
     BoxFuture, Child, ChildInfo, ChildKey, HostKind, LocalHost, ProcessHost, SpawnSpec,
 };
 use feresa_agents::{ClaudeDriver, Input, Install, find_claude};
+use feresa_core::outside::{Advice, HeldQuestion, OutsideAdvisor};
 use feresa_core::store::sessions;
 use feresa_core::{CoreConfig, PhoneNet, RunningCore, Stop, TAPES_DIR};
 use feresa_phone_protocol::{
@@ -407,51 +409,75 @@ fn told<'a>(asks: impl IntoIterator<Item = &'a Ask>) -> Option<&'a HeldCheck> {
     })
 }
 
+/// Reads a held command once it is let, and gives no answer the first time.
+struct Reader {
+    lets: Arc<Semaphore>,
+    has_failed: Arc<AtomicBool>,
+}
+
+impl OutsideAdvisor for Reader {
+    fn advise(
+        &self,
+        _: Advice,
+        _: futures_util::future::BoxFuture<'static, ()>,
+    ) -> futures_util::future::BoxFuture<'static, io::Result<OutsideOpinion>> {
+        unreachable!("no text is asked about")
+    }
+
+    fn check(
+        &self,
+        _: HeldQuestion,
+        _: futures_util::future::BoxFuture<'static, ()>,
+    ) -> futures_util::future::BoxFuture<'static, io::Result<OutsideOpinion>> {
+        let (lets, has_failed) = (self.lets.clone(), self.has_failed.clone());
+        Box::pin(async move {
+            lets.acquire().await.unwrap().forget();
+            if !has_failed.swap(true, Ordering::SeqCst) {
+                return Err(io::Error::other("No answer."));
+            }
+            Ok(OutsideOpinion {
+                verdict: OutsideVerdict::DontAllow,
+                why: "It gets a file.".into(),
+                does: String::new(),
+            })
+        })
+    }
+}
+
 #[tokio::test]
 async fn what_claude_makes_of_a_held_command_reaches_home_and_the_chat() {
-    use feresa_protocol::{HeldCheck as Check, HeldCommand as Held};
-
-    let mut lab = Lab::new().await;
-    let (thread, agent) = lab.chat("Held").await;
-    let held = |check| {
-        let mut asked = permission("one", Decision::Pending);
-        let ItemBody::Approval(approval) = &mut asked.body else {
-            unreachable!()
-        };
-        let why = "It hides what it runs.".to_owned();
-        approval.detail = Some(format!("{why}\n\nsh fix.sh"));
-        approval.held = Some(Held { why, check });
-        asked
+    let lets = Arc::new(Semaphore::new(0));
+    let reader = Reader {
+        lets: lets.clone(),
+        has_failed: Arc::default(),
     };
-    agent.put(held(Check::Reading)).await;
+    let mut lab = Lab::with(|config| config.outside_advisor = Arc::new(reader)).await;
+    let (thread, mut agent) = lab.chat("Held").await;
+    let mut asked = permission("one", Decision::Pending);
+    let ItemBody::Approval(approval) = &mut asked.body else {
+        unreachable!()
+    };
+    let why = "It hides what it runs.".to_owned();
+    approval.detail = Some(format!("{why}\n\nsh fix.sh"));
+    approval.held = Some(HeldCommand {
+        why,
+        check: feresa_protocol::HeldCheck::Reading,
+    });
+    agent.put(asked).await;
     agent.status(ThreadStatus::NeedsApproval).await;
 
     let (phone, mut watcher) = lab.phone().await;
     let mut home = watcher.watch_home().await;
     let mut link = phone.link().await;
     let mut rows = link.open(&thread.id).await.rows;
-    let said = Check::Said {
-        verdict: OutsideVerdict::DontAllow,
+    let failed = HeldCheck::Failed {
+        problem: "No answer.".into(),
+    };
+    let said = HeldCheck::Said {
+        verdict: HeldVerdict::DontAllow,
         why: "It gets a file.".into(),
     };
-    let problem = || "No answer.".to_owned();
-    for (check, wanted) in [
-        (None, HeldCheck::Reading),
-        (
-            Some(Check::Failed { problem: problem() }),
-            HeldCheck::Failed { problem: problem() },
-        ),
-        (
-            Some(said),
-            HeldCheck::Said {
-                verdict: HeldVerdict::DontAllow,
-                why: "It gets a file.".into(),
-            },
-        ),
-    ] {
-        if let Some(check) = check {
-            agent.put(held(check)).await;
-        }
+    for wanted in [HeldCheck::Reading, failed, HeldCheck::Reading, said] {
         let on_home = |home: &[HomeSession]| {
             told(home.iter().flat_map(HomeSession::waiting)) == Some(&wanted)
         };
@@ -464,7 +490,19 @@ async fn what_claude_makes_of_a_held_command_reaches_home_and_the_chat() {
             told(asks) == Some(&wanted)
         };
         follow(&mut link, &mut rows, in_chat).await;
+        match wanted {
+            HeldCheck::Reading => lets.add_permits(1),
+            HeldCheck::Failed { .. } => {
+                let again = Request::CheckHeld {
+                    thread_id: thread.id.0.clone(),
+                    item_id: "one".into(),
+                };
+                assert!(matches!(link.ask(again).await, Reply::Done { .. }));
+            }
+            _ => {}
+        }
     }
+    agent.has_no_answer();
     lab.stop().await;
 }
 
