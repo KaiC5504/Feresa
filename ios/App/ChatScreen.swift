@@ -67,7 +67,7 @@ struct ChatScreen: View {
                     if page.about?.canRetry == true { RetryButton(thread: thread) }
                     ForEach(model.waiting[thread] ?? [], id: \.sendId) { WaitingRow(message: $0) }
                     if let compacting = page.about?.compacting {
-                        CompactingCard(compacting: compacting)
+                        CompactingCard(compacting: compacting, thread: thread)
                     } else if let wait = drawing.wait {
                         WaitLine(wait: wait, atOnce: wait.sentMs != nil || wait.after == folding.firstWait)
                             .id("wait " + wait.after)

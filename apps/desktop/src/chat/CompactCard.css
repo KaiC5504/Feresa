@@ -1,5 +1,5 @@
 .compact {
-  gap: 14px;
+  position: relative;
 }
 
 /*
@@ -7,12 +7,25 @@
  * when it ends. A line that was never live here is notice height.
  */
 .compact-live,
-.compact-landed {
+.compact-landed,
+.compact-landed > .compact-done {
   height: 62px;
 }
 
-.compact-live {
+/* It reaches past its row by what blackHole.ts has as BLEED, for the glow. */
+.compact-sky {
+  position: absolute;
+  inset: -18px -22px;
+  width: calc(100% + 44px);
+  height: calc(100% + 36px);
+  pointer-events: none;
+}
+
+.compact-words {
+  position: relative;
+  gap: 14px;
   padding: 0 14px;
+  white-space: nowrap;
 }
 
 /* An estimate until the end, so in the second text colour; tabular, so the side text never shifts. */
@@ -37,23 +50,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-.compact-bar {
-  position: relative;
-  overflow: hidden;
-  flex: none;
-  width: 180px;
-  height: 8px;
-  margin-left: auto;
-  border-radius: var(--r-pill);
-  background: var(--tone);
-  contain: strict;
-}
-
-.compact-bar i {
+.compact-ending {
   position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: var(--r-pill);
-  background: linear-gradient(90deg, var(--accent-text), color-mix(in srgb, var(--accent-text) 55%, transparent));
+  inset: 0;
 }
 
 .compact-done {
@@ -68,4 +67,18 @@
   font-family: var(--font-code);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+}
+
+.compact-mark {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.compact-mark canvas {
+  position: absolute;
+  inset: -8px;
+  width: 32px;
+  height: 32px;
 }

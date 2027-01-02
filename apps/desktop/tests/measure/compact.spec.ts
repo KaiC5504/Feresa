@@ -47,9 +47,9 @@ const frames = (page: Page, count = 3) =>
     count,
   );
 
-type Sample = { at: number; bar: number; count: string; time: string; sideLeft: number };
+type Sample = { at: number; light: number; count: string; time: string; sideLeft: number };
 
-/** Reads the live card on each of the next `count` frames. */
+/** Reads the live card, and how much light its picture holds, on each of the next `count` frames. */
 function sampleCard(page: Page, count: number): Promise<Sample[]> {
   return page.evaluate(
     (n) =>
@@ -57,9 +57,13 @@ function sampleCard(page: Page, count: number): Promise<Sample[]> {
         const out: Sample[] = [];
         const read = (at: number) => {
           const card = document.querySelector(".compact-live")!;
+          const sky = card.querySelector<HTMLCanvasElement>(".compact-sky")!;
+          const { data } = sky.getContext("2d")!.getImageData(0, 0, sky.width, sky.height);
+          let light = 0;
+          for (let i = 3; i < data.length; i += 4) light += data[i]!;
           out.push({
             at,
-            bar: card.querySelector(".compact-bar i")!.getBoundingClientRect().width,
+            light,
             count: card.querySelector(".compact-count")?.textContent ?? "",
             time: card.querySelector(".compact-time")!.textContent ?? "",
             sideLeft: card.querySelector(".compact-side")!.getBoundingClientRect().left,
@@ -98,16 +102,15 @@ describe.each(SCALES)("compacting at display scale %s", (scale) => {
     await page.context().close();
   });
 
-  it("animates the live card on every frame, then turns it into the finished line with no layout shift", async () => {
+  it("keeps the live card moving, then turns it into the finished line with no layout shift", async () => {
     await startCompacting(page, 522_564);
     await page.locator(".compact-live").waitFor();
     await frames(page, 3);
     await page.screenshot({ path: join(shots, `compact-live@${scale}x.png`) });
 
     const samples = await sampleCard(page, 60);
-    const moved = samples.slice(1).filter((s, i) => s.bar > samples[i]!.bar).length;
-    // Painted on every frame the display gives, at whatever rate that is.
-    expect(moved).toBeGreaterThanOrEqual(samples.length - 2);
+    expect(samples[0]!.light).toBeGreaterThan(0);
+    expect(new Set(samples.map((s) => s.light)).size).toBeGreaterThan(8);
     const counts = samples.map((s) => Number.parseInt(s.count, 10));
     expect(counts[0]).toBeLessThanOrEqual(522);
     expect(counts.at(-1)).toBeLessThan(counts[0]!);
@@ -152,14 +155,12 @@ describe.each(SCALES)("compacting at display scale %s", (scale) => {
               observer.disconnect();
               const after = row.getBoundingClientRect();
               const aboveAfter = above.getBoundingClientRect();
-              // The figure eases from the card's last count down to the real end first.
-              setTimeout(
-                () =>
-                  requestAnimationFrame(() =>
-                    resolve({ shift, before, after, aboveBefore, aboveAfter, done: row.textContent ?? "" }),
-                  ),
-                450,
-              );
+              // The hole collapses into the line's mark first.
+              const over = () =>
+                row.querySelector(".compact-ending") === null
+                  ? resolve({ shift, before, after, aboveBefore, aboveAfter, done: row.textContent ?? "" })
+                  : requestAnimationFrame(over);
+              over();
             };
             requestAnimationFrame(step);
           },
@@ -204,12 +205,35 @@ describe.each(SCALES)("compacting at display scale %s", (scale) => {
     expect(heights.line).toBeCloseTo(28, 0);
   });
 
-  it("keeps the count and bar moving with reduced motion", async () => {
+  it("rests while the owner is away, and goes on when they are back", async () => {
+    await startCompacting(page, 400_000);
+    await page.locator(".compact-live").waitFor();
+    /** How many pictures it draws in a second, however slow the machine is to look. */
+    const pace = async () => {
+      const samples = await sampleCard(page, 90);
+      const drawn = samples.filter((s, i) => i > 0 && s.light !== samples[i - 1]!.light).length;
+      return (drawn * 1000) / (samples.at(-1)!.at - samples[0]!.at);
+    };
+    expect(await pace()).toBeGreaterThan(4);
+    await page.evaluate(() => window.chat.present(false));
+    await frames(page, 6);
+    expect(await pace()).toBeLessThan(2);
+    await page.evaluate(() => window.chat.present(true));
+    expect(await pace()).toBeGreaterThan(4);
+    await page.evaluate(() => window.chat.emit({ type: "meta", meta: window.chat.meta }));
+    await page.locator(".compact-live").waitFor({ state: "detached" });
+  });
+
+  it("keeps the count falling beside a still picture with reduced motion", async () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await startCompacting(page, 300_000);
     await page.locator(".compact-live").waitFor();
-    const samples = await sampleCard(page, 20);
-    expect(samples.at(-1)!.bar).toBeGreaterThan(samples[0]!.bar);
+    // Chrome moves a canvas that is read back off the graphics card, which changes its edges a little.
+    await sampleCard(page, 10);
+    const samples = await sampleCard(page, 60);
+    expect(Number.parseInt(samples.at(-1)!.count, 10)).toBeLessThan(Number.parseInt(samples[0]!.count, 10));
+    expect(samples[0]!.light).toBeGreaterThan(0);
+    expect(new Set(samples.map((s) => s.light)).size).toBe(1);
     await page.evaluate(() => window.chat.emit({ type: "meta", meta: window.chat.meta }));
     await page.emulateMedia({ reducedMotion: null });
   });

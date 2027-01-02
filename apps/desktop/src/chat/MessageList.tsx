@@ -15,10 +15,11 @@ import {
 } from "solid-js";
 import { useIsHere, useMoves } from "../devices/context";
 import { MoveCard } from "../devices/MoveCard";
+import type { Compacting } from "../protocol/Compacting";
 import type { Move } from "../protocol/Move";
 import { Skeleton } from "../ui/Skeleton";
 import { AnswerLine } from "./AnswerLine";
-import { CompactCard, landedState } from "./CompactCard";
+import { CompactCard, landedState, leave } from "./CompactCard";
 import { type Fork, ForkTool } from "./Fork";
 import { ChatIcon } from "./icons";
 import { Queue } from "./Queue";
@@ -171,7 +172,8 @@ export function MessageList(props: {
   // It arrives in the same update that ends the compaction, after the last item there was when it began.
   const live = createMemo(() => compacting() !== undefined);
   let lastBeforeLive: string | undefined;
-  let lastShown: number | undefined;
+  let lastLive: Compacting | undefined;
+  createComputed(() => (lastLive = compacting() ?? lastLive));
   createComputed(
     on(
       live,
@@ -179,7 +181,6 @@ export function MessageList(props: {
         const ids = untrack(store.ids);
         if (now) {
           lastBeforeLive = ids.at(-1);
-          lastShown = undefined;
           return;
         }
         if (!before) return;
@@ -188,7 +189,7 @@ export function MessageList(props: {
         if (lastBeforeLive !== undefined && at === -1) return;
         for (const id of ids.slice(at + 1)) {
           const body = untrack(store.item(id)).body;
-          if (body.type === "notice" && body.compacted !== undefined) landedState(store, id)[1]({ shown: lastShown });
+          if (body.type === "notice" && body.compacted !== undefined) landedState(store, id)[1]({ left: leave(lastLive!) });
         }
       },
     ),
@@ -564,7 +565,7 @@ export function MessageList(props: {
                 if (id === COMPACTING_ROW)
                   return plain(
                     <Show when={compacting()}>
-                      {(now) => <CompactCard compacting={now()} onShown={(tokens) => (lastShown = tokens)} />}
+                      {(now) => <CompactCard compacting={now()} present={present} />}
                     </Show>,
                   );
                 if (rows().turns.has(id)) {

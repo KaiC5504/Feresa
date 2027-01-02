@@ -966,4 +966,21 @@ final class HomeCheck: XCTestCase {
         XCTAssert(app.buttons["Back"].firstMatch.waitForNonExistence(timeout: 5), "the swipe did not go back")
         XCTAssert(app.buttons["Home"].firstMatch.isSelected, "Home is not there")
     }
+
+    @MainActor
+    func testACompactionTurnsIntoItsLine() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "compacting", "-Ends", "6"]
+        app.launch()
+        let card = app.descendants(matching: .any)["Compacting the conversation"].firstMatch
+        XCTAssert(card.waitForExistence(timeout: 20), "nothing says that it compacts")
+        let place = card.frame
+        let line = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Compacted '")).firstMatch
+        XCTAssert(line.waitForExistence(timeout: 20), "the finished line did not come")
+        XCTAssertFalse(card.exists, "the card stayed beside its finished line")
+        sleep(3)
+        XCTAssert(line.isHittable, "the finished line is out of sight")
+        XCTAssertLessThan(line.frame.height, place.height / 2, "the line kept the card's room")
+        XCTAssertGreaterThan(line.frame.minX, place.minX + 20, "the line has no room for its mark")
+    }
 }

@@ -54,8 +54,6 @@ nonisolated enum IconName: CaseIterable {
     case find
     /// flow in apps/desktop/src/chat/icons.tsx
     case flow
-    /// fold in apps/desktop/src/chat/icons.tsx
-    case fold
     /// folder in apps/desktop/src/ui/Icon.tsx
     case folder
     /// forward in apps/desktop/src/ui/Icon.tsx
@@ -150,7 +148,6 @@ nonisolated enum IconName: CaseIterable {
         case .file: "M14 3 L6 3 L6 21 L18 21 L18 7 Z M14 3 L14 7 L18 7"
         case .find: "M11 4 C7.134 4 4 7.134 4 11 C4 14.866 7.134 18 11 18 C14.866 18 18 14.866 18 11 C18 7.134 14.866 4 11 4 Z M20 20 L16 16"
         case .flow: "M4 4 L10 4 L10 10 L4 10 Z M14 14 L20 14 L20 20 L14 20 Z M7 10 L7 14 C7 15.657 8.343 17 10 17 L14 17"
-        case .fold: "M4 7 L20 7 M7 12 L17 12 M10 17 L14 17"
         case .folder: "M3 7 C3 5.895 3.895 5 5 5 L9 5 L11 7.5 L19 7.5 C20.105 7.5 21 8.395 21 9.5 L21 17 C21 18.105 20.105 19 19 19 L5 19 C3.895 19 3 18.105 3 17 Z"
         case .forward: "M9 6 L15 12 L9 18"
         case .globe: "M12 4 C7.582 4 4 7.582 4 12 C4 16.418 7.582 20 12 20 C16.418 20 20 16.418 20 12 C20 7.582 16.418 4 12 4 Z M4 12 L20 12 M12 4 C17 9 17 15 12 20 M12 4 C7 9 7 15 12 20"
