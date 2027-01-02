@@ -45,11 +45,7 @@ Judge it (`docs/decisions.md` §2). Push once either way, so CI runs once.
 
 ## 4. Stage it for the owner
 
-Feresa does this after each merge, with the command in the project's Start settings:
-
-```
-git fetch origin && git merge --ff-only origin/main && pwsh -NoProfile -File tools/update.ps1 -AfterCI
-```
+Feresa does this after each merge, with the command in the project's Start settings. It fast-forwards the main checkout to `origin/main` and runs `tools/update.ps1 -AfterCI` there.
 
 After a push straight to `main`, call `merge_when_passed` as well: it finds the work on `main` and runs the command. Never run it yourself, and never `tools\update.ps1` without `-AfterCI` to get past a red CI.
 
