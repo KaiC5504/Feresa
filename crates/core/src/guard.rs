@@ -71,7 +71,8 @@ impl Folder {
         }
     }
 
-    fn refusal(&self) -> String {
+    /// `moves` is for a command that wants it elsewhere or by another name, and not gone.
+    fn refusal(&self, moves: bool) -> String {
         let path = self.path.display();
         let why = match self.whose {
             Whose::Project => format!("{path} belongs to the project"),
@@ -81,12 +82,21 @@ impl Folder {
                 format!("{path} is a worktree this session is not known to have made")
             }
             Whose::StillUsed => format!("this session still uses {path}"),
+            Whose::ClaudesOwn if moves => format!("this session still uses {path}"),
             Whose::ClaudesOwn => {
                 return format!(
                     "Feresa stopped this: this session still uses {path}. Name the other folders beside it that are to go, such as `rm -rf \"$TEMP\"/.tmp*`. What is left there goes with finish_session."
                 );
             }
         };
+        if moves {
+            return match self.whose {
+                Whose::Project => format!(
+                    "Feresa stopped this move: {why}. What is in it can only get another name in the folder it is in, one that nothing there has yet. Write the old and the new name out, one command for each file, such as `mv shots/a.png shots/b.png`. To have a file elsewhere, copy it."
+                ),
+                _ => left_there(&why),
+            };
+        }
         let refusal = refusal(&why);
         match self.whose {
             Whose::AProject | Whose::Unknown => format!(
@@ -100,6 +110,13 @@ impl Folder {
 fn refusal(why: &str) -> String {
     format!(
         "Feresa stopped this: {why}. Remove only what this session made. finish_session cleans that up."
+    )
+}
+
+/// As `refusal`, for what would be moved or renamed.
+fn left_there(why: &str) -> String {
+    format!(
+        "Feresa stopped this move: {why}. Leave its place and name as they are, and copy what you need from it. If it has to move, ask the owner to do it."
     )
 }
 
@@ -122,6 +139,8 @@ struct Protected {
     tmp: PathBuf,
     /// The folders the command would have deleted whole, each by its name.
     wanted: RefCell<Vec<PathBuf>>,
+    /// The old and the new path of what the commands so far rename.
+    renamed: RefCell<Vec<(Vec<String>, Vec<String>)>>,
     instead: Instead,
     merges: Merges,
     /// What the command prints that people wrote on GitHub.
@@ -473,6 +492,10 @@ mod tests {
         }
     }
 
+    fn slashed(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
     fn judged(command: &str, shell: Shell, protected: &Protected) -> Option<String> {
         judge(command, shell, &format!(r"{W}\issue-47"), protected)
     }
@@ -707,6 +730,132 @@ mod tests {
         }
     }
 
+    /// A project's folder on the disk, for a session in a worktree, with files to rename.
+    fn with_a_project() -> (feresa_testing::TempDir, Protected) {
+        let dir = feresa_testing::tempdir().unwrap();
+        let app = dir.path().join("app");
+        for folder in [
+            "app/shots/old",
+            "app/.git",
+            "app/.worktrees/mine",
+            "app/.worktrees/theirs",
+        ] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        }
+        for file in ["a.png", "b c.png", "taken.png", "old/a.png"] {
+            std::fs::write(app.join("shots").join(file), file).unwrap();
+        }
+        std::fs::write(app.join(".git/config"), "").unwrap();
+        std::fs::write(app.join(".worktrees/theirs/a"), "").unwrap();
+        let protected = Protected {
+            folders: vec![
+                folder(&format!(r"{W}\issue-47"), Whose::StillUsed),
+                Folder::new(&app, Whose::Project),
+                Folder::new(&app.join(".worktrees/theirs"), Whose::Session),
+            ],
+            own: vec![
+                path_key(Path::new(&format!(r"{W}\issue-47"))),
+                path_key(&app.join(".worktrees/mine")),
+            ],
+            ..Protected::default()
+        };
+        (dir, protected)
+    }
+
+    #[test]
+    fn a_session_in_a_worktree_may_rename_in_the_projects_folder() {
+        let (dir, protected) = with_a_project();
+        let app = slashed(&dir.path().join("app"));
+        let judged = |command: &str, shell| {
+            protected.renamed.take();
+            judged(&command.replace("APP", &app), shell, &protected)
+        };
+        for command in [
+            "mv APP/shots/a.png APP/shots/one.png",
+            "mv -n -- 'APP/shots/b c.png' \"APP/shots/two.png\"",
+            "cd APP/shots && mv a.png one.png && mv 'b c.png' two.png",
+            "cd APP && mv -v shots/a.png shots/one.png",
+            "cd APP/shots && mv a.png one.png; mv one.png two.png",
+            "cd APP/shots && mv a.png A.png",
+            "P=APP/shots; mv \"$P/a.png\" \"$P/one.png\"",
+            "mv APP/shots/old APP/shots/older",
+        ] {
+            assert_eq!(judged(command, Shell::Bash), None, "{command}");
+        }
+        for command in [
+            "Rename-Item APP/shots/a.png one.png",
+            "Rename-Item -Path 'APP/shots/b c.png' -NewName two.png -ErrorAction Stop",
+            "Rename-Item -LiteralPath APP/shots/a.png -NewName APP/shots/one.png",
+            "ren APP/shots/a.png one.png",
+            "Move-Item APP/shots/a.png APP/shots/one.png",
+            "Move-Item -Destination APP/shots/one.png -Path APP/shots/a.png",
+            "Set-Location APP/shots; Move-Item a.png one.png; mv 'b c.png' two.png",
+            r"$p = 'APP\shots'; Move-Item $p\a.png $p\one.png",
+            "cmd /c ren APP\\shots\\a.png one.png",
+        ] {
+            assert_eq!(judged(command, Shell::PowerShell), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_move_in_the_projects_folder_that_can_lose_something_is_refused() {
+        let (dir, protected) = with_a_project();
+        let app = slashed(&dir.path().join("app"));
+        let judged = |command: &str, shell| {
+            protected.renamed.take();
+            judged(&command.replace("APP", &app), shell, &protected)
+        };
+        for command in [
+            "mv APP/shots/a.png .",
+            "mv APP/shots/a.png ../one.png",
+            "mv APP/shots/a.png APP/one.png",
+            "mv APP/shots/a.png APP/shots/old",
+            "mv -t APP/shots APP/shots/a.png",
+            "mv -t /q/x APP/shots/a.png",
+            "mv --target-directory=/q/x APP/shots/a.png",
+            "mv APP/shots/a.png APP/shots/taken.png",
+            "mv -n APP/shots/a.png APP/shots/TAKEN.png",
+            "cd APP/shots && mv a.png one.png && mv 'b c.png' one.png",
+            "cd APP/shots && mv old older; mv older/a.png older/b.png",
+            "cd APP/shots && mv a.png 'b c.png' one.png",
+            "mv APP APP-2",
+            "cd APP && mv ../app ../app-2",
+            "mv APP/.git APP/git",
+            "mv APP/.git/config APP/.git/config-2",
+            "mv APP/.worktrees APP/worktrees",
+            "mv APP/.worktrees/theirs APP/.worktrees/x",
+            "mv APP/.worktrees/theirs/a APP/.worktrees/theirs/b",
+            "mv APP/shots/*.png APP/shots/one.png",
+            "mv APP/shots/a.png \"APP/shots/$NEW\"",
+            "mv APP/shots/a.png \"$UNKNOWN/one.png\"",
+            "mv \"APP/shots/$(ls APP/shots | head -1)\" APP/shots/one.png",
+            "N=a.png; mv APP/shots/a.png \"APP/shots/${N%.png}.jpg\"",
+            "for n in 1 2; do mv APP/shots/a.png APP/shots/$n.png; done",
+            "cd APP/shots && ls | xargs mv a.png",
+            "cd APP/shots && cat names | xargs mv a.png one.png",
+            "find APP/shots -name '*.png' -exec mv {} APP/shots/one.png \\;",
+            "cd APP/shots && mv not-there.png one.png",
+            "rm APP/shots/a.png",
+        ] {
+            assert!(judged(command, Shell::Bash).is_some(), "{command}");
+        }
+        for command in [
+            "Rename-Item APP/shots/a.png taken.png",
+            "Rename-Item APP app-2",
+            "Rename-Item APP/shots/a.png $new",
+            "Get-ChildItem APP/shots | Rename-Item -NewName { $_.Name -replace 'a', 'b' }",
+            "Move-Item APP/shots/a.png .",
+            "Move-Item APP/shots/a.png one.png",
+            "Move-Item -Dest ../x APP/shots/a.png",
+            "Move-Item -Force APP/shots/a.png APP/shots/taken.png",
+            "Move-Item APP/shots/a.png, APP/shots/taken.png APP/shots/one.png",
+            "Move-Item APP/shots/a.png",
+            "robocopy APP/shots ../x /MOVE",
+        ] {
+            assert!(judged(command, Shell::PowerShell).is_some(), "{command}");
+        }
+    }
+
     #[test]
     fn a_session_in_the_projects_folder_may_delete_inside_it() {
         let protected = Protected {
@@ -869,5 +1018,41 @@ mod tests {
         assert!(
             refused("rm -rf $TEMP").contains("this session still uses Q:\\temps\\aaa\\claude.")
         );
+        for (command, why, instead) in [
+            (
+                "mv /q/Repos/app/a x",
+                "belongs to the project.",
+                "can only get another name",
+            ),
+            (
+                "mv ../issue-8/a x",
+                "issue-8 belongs to another session.",
+                "copy what",
+            ),
+            (
+                "mv /q/Repos/owners x",
+                "not known to have made.",
+                "copy what",
+            ),
+            (
+                "git worktree move ../issue-8 ../x",
+                "another session.",
+                "copy what",
+            ),
+            (
+                "git branch -m issue-8 x",
+                "the branch issue-8 belongs",
+                "place and name",
+            ),
+            ("mv /tmp/* x", "/tmp can hold", "Name what to move"),
+        ] {
+            let refused = refused(command);
+            assert!(
+                refused.contains(why) && refused.contains(instead),
+                "{refused}"
+            );
+            assert!(!refused.to_lowercase().contains("remove"), "{refused}");
+            assert!(!refused.contains("finish_session"), "{refused}");
+        }
     }
 }

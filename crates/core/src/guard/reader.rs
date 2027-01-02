@@ -1,10 +1,11 @@
 //! Follows a command line through its folders, variables and pipelines to what it would delete or open.
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 
 use super::instead::OPENERS;
 use super::saved::Line;
-use super::{Folder, Protected, Whose, parts, refusal};
+use super::{Folder, Protected, Whose, left_there, parts, refusal};
 use crate::commands::{Command, Shell, Word, is_shell, program, split, worktree_added};
 use crate::worktrees::path_key;
 
@@ -84,6 +85,10 @@ fn defined(command: &Command) -> Option<String> {
 enum Reach {
     /// The folder or file goes.
     Itself,
+    /// It goes to another place or name.
+    Moved,
+    /// It gets a name nothing has yet, in the folder it is in.
+    Renamed,
     /// The folder stays, without some of its files.
     Inside,
 }
@@ -99,6 +104,8 @@ pub(super) enum Place {
 
 const ALL_OF_TMP: &str =
     "Feresa stopped this: /tmp can hold other sessions' files. Name what to remove in it.";
+const ALL_OF_TMP_MOVED: &str =
+    "Feresa stopped this: /tmp can hold other sessions' files. Name what to move in it.";
 const REMOVE: [&str; 11] = [
     "rm",
     "rmdir",
@@ -334,14 +341,15 @@ impl<'a> Reader<'a> {
                 self.any(&or_fed(self.paths(program, rest, fed)), Reach::Itself)
             }
             _ if MOVE.contains(&program) => {
-                let mut targets = self.paths(program, rest, fed);
-                let names_target = rest
-                    .iter()
-                    .any(|w| matches!(&*w.text.to_lowercase(), "-destination" | "-newname"));
-                if targets.len() > 1 && !names_target {
-                    targets.pop();
-                }
-                self.moved(&or_fed(targets))
+                let (from, to) = self.move_ends(program, rest);
+                let alone = !adds && fed.is_empty();
+                let reach = match (from.as_slice(), to) {
+                    ([from], Some(to)) if alone && self.renames(program, from, &to) => {
+                        Reach::Renamed
+                    }
+                    _ => Reach::Moved,
+                };
+                self.any(&or_fed(self.values(&from, fed)), reach)
             }
             "robocopy" => {
                 let has = |names: &[&str]| {
@@ -354,7 +362,7 @@ impl<'a> Reader<'a> {
                 let moved = paths.first().filter(|_| has(&["move", "mov"]));
                 emptied
                     .and_then(|path| self.check(path, Reach::Inside))
-                    .or_else(|| moved.and_then(|path| self.check(path, Reach::Itself)))
+                    .or_else(|| moved.and_then(|path| self.check(path, Reach::Moved)))
             }
             "find" => {
                 let runs = rest
@@ -608,6 +616,10 @@ impl<'a> Reader<'a> {
 
     /// The paths among a program's arguments.
     pub(super) fn paths(&self, program: &str, words: &[Word], fed: &[String]) -> Vec<String> {
+        self.values(&self.operands(program, words), fed)
+    }
+
+    fn operands(&self, program: &str, words: &[Word]) -> Vec<Word> {
         // Git Bash writes cmd's switches with two slashes.
         let switches = self.shell == Shell::PowerShell || program == "robocopy";
         let is_switch = |text: &str| {
@@ -631,7 +643,88 @@ impl<'a> Reader<'a> {
                 paths.push(word.clone());
             }
         }
-        self.values(&paths, fed)
+        paths
+    }
+
+    /// What a program of `MOVE` moves, and the new path or name; none for a folder that `mv -t`
+    /// puts them in.
+    fn move_ends(&self, program: &str, words: &[Word]) -> (Vec<Word>, Option<Word>) {
+        let powershell = self.shell == Shell::PowerShell;
+        let names_target = |word: &Word| {
+            let option = word.text.as_str();
+            if powershell {
+                let option = option.to_lowercase();
+                let long = ["-destination", "-newname"];
+                option.len() > 1 && long.iter().any(|name| name.starts_with(&option))
+            } else {
+                let short = option.starts_with('-') && !option.starts_with("--");
+                option == "--target-directory" || short && option.ends_with('t')
+            }
+        };
+        if let Some(at) = words.iter().position(names_target) {
+            let mut rest = words.to_vec();
+            let target = rest.drain(at..words.len().min(at + 2)).nth(1);
+            return (self.operands(program, &rest), target.filter(|_| powershell));
+        }
+        let mut from = self.operands(program, words);
+        let into = words
+            .iter()
+            .any(|word| word.text.starts_with("--target-directory="));
+        let to = if from.len() > 1 && !into {
+            from.pop()
+        } else {
+            None
+        };
+        (from, to)
+    }
+
+    /// Whether what is there only gets another name in its folder, one that nothing has.
+    fn renames(&self, program: &str, from: &Word, to: &Word) -> bool {
+        let (Some(from), Some(mut to)) = (self.told(from), self.told(to)) else {
+            return false;
+        };
+        if matches!(program, "ren" | "rni" | "rename-item") && !to.contains(['/', '\\']) {
+            to = format!("{from}/../{to}");
+        }
+        let (Some(from), Some(to)) = (self.entry(&from), self.entry(&to)) else {
+            return false;
+        };
+        let on_disk = |entry: &[String]| std::fs::symlink_metadata(entry.join("/"));
+        let mut renamed = self.protected.renamed.borrow_mut();
+        // This finds a folder wrongly read from the text too: what is moved is not in it.
+        let is_there = on_disk(&from).is_ok() || renamed.iter().any(|(_, to)| *to == from);
+        // Another spelling of the same name is no other file.
+        let is_free = from == to
+            || matches!(on_disk(&to), Err(err) if err.kind() == ErrorKind::NotFound)
+                && !renamed
+                    .iter()
+                    .any(|(before, taken)| to.starts_with(taken) && *before != from);
+        let renames = is_there && is_free && from[..from.len() - 1] == to[..to.len() - 1];
+        if renames {
+            renamed.push((from, to));
+        }
+        renames
+    }
+
+    /// The path the word surely is. Its last name has to be written out.
+    fn told(&self, word: &Word) -> Option<String> {
+        let name = last_name(&word.text);
+        let mut values = self.values(std::slice::from_ref(word), &[]);
+        let value = values.pop().filter(|_| values.is_empty())?;
+        let is_told = !(word.open && name.contains('$')) && last_name(&value) == name;
+        is_told.then_some(value)
+    }
+
+    /// The path as it is on the disk, but for a link that it names itself.
+    fn entry(&self, path: &str) -> Option<Vec<String>> {
+        let Place::At(mut entry) = self.written(path) else {
+            return None;
+        };
+        let name = entry.pop().filter(|name| !name.contains(':'))?;
+        entry = as_on_disk(entry);
+        entry.push(name);
+        let pattern = entry.iter().any(|part| part.contains(['*', '?']));
+        (!pattern).then_some(entry)
     }
 
     /// What the words can be once their variables are filled in.
@@ -940,11 +1033,8 @@ impl<'a> Reader<'a> {
                     .iter()
                     .map(|p| self.rooted_in(&at_folder, p))
                     .collect();
-                return if moves {
-                    self.moved(&paths)
-                } else {
-                    self.any(&paths, Reach::Itself)
-                };
+                let reach = if moves { Reach::Moved } else { Reach::Itself };
+                return self.any(&paths, reach);
             }
             "branch" => {
                 let deletes = short("dD") > 0 || long(&["--delete"]);
@@ -956,7 +1046,7 @@ impl<'a> Reader<'a> {
                 if !deletes && !moves {
                     names.truncate(1);
                 }
-                return self.branches(&names);
+                return self.branches(&names, moves && !deletes);
             }
             "push" => {
                 let deletes = short("d") > 0 || long(&["--delete"]);
@@ -976,9 +1066,9 @@ impl<'a> Reader<'a> {
                         return None;
                     }
                 }
-                return self.branches(&names);
+                return self.branches(&names, false);
             }
-            "update-ref" if short("d") > 0 => return self.branches(&named()),
+            "update-ref" if short("d") > 0 => return self.branches(&named(), false),
             "clean" => {
                 if short("n") > 0 || long(&["--dry-run"]) {
                     return None;
@@ -1012,24 +1102,27 @@ impl<'a> Reader<'a> {
             .flatten()
     }
 
-    fn branches(&self, names: &[String]) -> Option<String> {
+    fn branches(&self, names: &[String], moves: bool) -> Option<String> {
         if self.protected.branches.is_empty() {
             return None;
         }
         if names.is_empty() || names.iter().any(|name| name.contains([UNKNOWN, '*'])) {
-            return Some(
-                "Feresa stopped this: it does not say which branches it deletes, and some belong to other sessions. Name each branch."
-                    .into(),
-            );
+            let does = if moves { "renames" } else { "deletes" };
+            return Some(format!(
+                "Feresa stopped this: it does not say which branches it {does}, and some belong to other sessions. Name each branch."
+            ));
         }
         names.iter().find_map(|name| {
             let name = name.trim_start_matches(':');
             let name = name.strip_prefix("refs/heads/").unwrap_or(name);
             let mut theirs = self.protected.branches.iter();
             let taken = theirs.find(|one| one.eq_ignore_ascii_case(name))?;
-            Some(refusal(&format!(
-                "the branch {taken} belongs to another session"
-            )))
+            let why = format!("the branch {taken} belongs to another session");
+            Some(if moves {
+                left_there(&why)
+            } else {
+                refusal(&why)
+            })
         })
     }
 
@@ -1037,14 +1130,6 @@ impl<'a> Reader<'a> {
         // All are checked, for what `check` keeps of each.
         let refusals = paths.iter().filter_map(|path| self.check(path, reach));
         refusals.reduce(|first, _| first)
-    }
-
-    /// As `any`, for folders the command wants elsewhere and not gone.
-    fn moved(&self, paths: &[String]) -> Option<String> {
-        let wanted = self.protected.wanted.borrow().len();
-        let refusal = self.any(paths, Reach::Itself);
-        self.protected.wanted.borrow_mut().truncate(wanted);
-        refusal
     }
 
     fn want(&self, folder: &Folder) {
@@ -1059,16 +1144,18 @@ impl<'a> Reader<'a> {
     }
 
     fn check(&self, path: &str, reach: Reach) -> Option<String> {
+        let moves = matches!(reach, Reach::Moved | Reach::Renamed);
         let target = match self.place(path) {
             Place::At(target) => target,
-            Place::Somewhere(target) => return self.check_name(target.first()?),
+            Place::Somewhere(target) => return self.check_name(target.first()?, moves),
             Place::InTmp(target) => {
                 let named = target.first();
                 let Some(name) = named.filter(|name| !name.chars().all(|c| c == '*')) else {
-                    return Some(ALL_OF_TMP.into());
+                    let all = if moves { ALL_OF_TMP_MOVED } else { ALL_OF_TMP };
+                    return Some(all.into());
                 };
                 // A program started otherwise can have made it another folder than the usual one.
-                if let Some(refusal) = self.check_name(name) {
+                if let Some(refusal) = self.check_name(name, moves) {
                     return Some(refusal);
                 }
                 let mut path = parts(&path_key(&self.protected.tmp));
@@ -1091,8 +1178,16 @@ impl<'a> Reader<'a> {
             let is_in = target.len() >= folder.parts.len();
             let nothing_inside = matches!(folder.whose, Whose::Project | Whose::Session);
             match reach {
-                Reach::Itself if holds => true,
-                Reach::Itself => nothing_inside && !self.in_own(&target, folder),
+                Reach::Renamed if !holds && folder.whose == Whose::Project => {
+                    let gits = target[folder.parts.len()..]
+                        .iter()
+                        .any(|part| part == ".git");
+                    let mut own = self.protected.own();
+                    gits && !self.in_own(&target, folder) || own.any(|own| own.starts_with(&target))
+                }
+                Reach::Itself | Reach::Moved | Reach::Renamed => {
+                    holds || nothing_inside && !self.in_own(&target, folder)
+                }
                 Reach::Inside => {
                     is_in
                         && (nothing_inside || holds && folder.whose == Whose::Unknown)
@@ -1100,7 +1195,7 @@ impl<'a> Reader<'a> {
                 }
             }
         });
-        hit.map(Folder::refusal)
+        hit.map(|folder| folder.refusal(moves))
     }
 
     /// Whether the target is in a folder of the session's own that is inside the protected one.
@@ -1110,7 +1205,7 @@ impl<'a> Reader<'a> {
     }
 
     /// For a path in a folder nobody can tell: its first name can still be another session's.
-    fn check_name(&self, name: &str) -> Option<String> {
+    fn check_name(&self, name: &str, moves: bool) -> Option<String> {
         let ends = |parts: &[String]| parts.last().is_some_and(|last| last == name);
         if self.protected.own().any(|own| ends(&own)) {
             return None;
@@ -1118,7 +1213,7 @@ impl<'a> Reader<'a> {
         let mut theirs = self.protected.folders.iter();
         theirs
             .find(|folder| folder.whose == Whose::Session && ends(&folder.parts))
-            .map(Folder::refusal)
+            .map(|folder| folder.refusal(moves))
     }
 
     /// Git takes a worktree by the last parts of its path, from any folder.
@@ -1135,7 +1230,7 @@ impl<'a> Reader<'a> {
         if let ([one], false) = (named.as_slice(), moves) {
             self.want(one);
         }
-        named.first().map(|folder| folder.refusal())
+        named.first().map(|folder| folder.refusal(moves))
     }
 
     fn rooted(&self, path: &str) -> String {
@@ -1158,6 +1253,14 @@ impl<'a> Reader<'a> {
     }
 
     pub(super) fn place(&self, path: &str) -> Place {
+        match self.written(path) {
+            Place::At(target) => Place::At(as_on_disk(target)),
+            place => place,
+        }
+    }
+
+    /// As `place`, before links are followed.
+    fn written(&self, path: &str) -> Place {
         let path = self.rooted(path).to_lowercase();
         let path = path.strip_prefix("//?/").unwrap_or(&path);
         let path = patterned(path);
@@ -1197,7 +1300,7 @@ impl<'a> Reader<'a> {
         if in_tmp {
             Place::InTmp(target)
         } else if known {
-            Place::At(as_on_disk(target))
+            Place::At(target)
         } else {
             Place::Somewhere(target)
         }
