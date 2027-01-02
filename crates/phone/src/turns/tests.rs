@@ -105,6 +105,7 @@ fn permission(id: &str, at_ms: i64) -> Row {
         detail: None,
         command: false,
         can_allow_for_session: false,
+        held: None,
     };
     asks(id, at_ms, kind)
 }

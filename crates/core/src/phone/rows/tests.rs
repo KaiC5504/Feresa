@@ -183,6 +183,7 @@ fn only_what_a_sub_agent_asks_gets_a_row_and_raw_items_get_none() {
             detail: Some("rm -rf build".into()),
             can_allow_for_session: true,
             state: Decision::Pending,
+            held: None,
         }),
     );
     asked.parent_id = Some(ItemId("a".into()));
@@ -212,6 +213,7 @@ fn a_permission_says_what_would_be_done() {
             detail: Some("x".into()),
             can_allow_for_session: false,
             state: Decision::Pending,
+            held: None,
         });
         match ask(&item("a", body), &place()).unwrap().kind {
             AskKind::Permission { title, command, .. } => (title, command),
@@ -227,6 +229,56 @@ fn a_permission_says_what_would_be_done() {
     );
     let own = "Claude wants to read a.rs";
     assert_eq!(title(ToolKind::Read, own), is(own, false));
+}
+
+#[test]
+fn a_held_command_says_why_and_what_claude_makes_of_it() {
+    let told = |why: &str, check| {
+        let body = ItemBody::Approval(Approval {
+            tool_item_id: None,
+            kind: ToolKind::Command,
+            title: "Feresa held this command. Run it?".into(),
+            detail: Some(format!("{why}\n\nsh fix.sh")),
+            can_allow_for_session: false,
+            state: Decision::Pending,
+            held: Some(HeldCommand {
+                why: why.into(),
+                check,
+            }),
+        });
+        match ask(&item("a", body), &place()).unwrap().kind {
+            AskKind::Permission {
+                detail: Some(detail),
+                held: Some(held),
+                ..
+            } => {
+                assert_eq!(detail, format!("{}\n\nsh fix.sh", held.why));
+                held
+            }
+            other => panic!("expected a held command, got {other:?}"),
+        }
+    };
+    // What hides or turns text around is shown, wherever the words come from.
+    let held = told("It runs a\u{202e}b.", HeldCheck::Reading);
+    assert_eq!(held.why, "It runs a\u{fffd}b.");
+    assert_eq!(held.check, phone::HeldCheck::Reading);
+    for (verdict, as_told) in [
+        (OutsideVerdict::LooksFine, phone::HeldVerdict::LooksFine),
+        (OutsideVerdict::NotSure, phone::HeldVerdict::NotSure),
+        (OutsideVerdict::DontAllow, phone::HeldVerdict::DontAllow),
+    ] {
+        let why = "It gets\u{200b} a file.".into();
+        let said = phone::HeldCheck::Said {
+            verdict: as_told,
+            why: "It gets\u{fffd} a file.".into(),
+        };
+        assert_eq!(told("W", HeldCheck::Said { verdict, why }).check, said);
+    }
+    let problem = "No answer.\u{1b}".into();
+    let failed = phone::HeldCheck::Failed {
+        problem: "No answer.\u{fffd}".into(),
+    };
+    assert_eq!(told("W", HeldCheck::Failed { problem }).check, failed);
 }
 
 #[test]

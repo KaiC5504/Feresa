@@ -1,0 +1,22 @@
+{
+  "id": "i4",
+  "turn_id": "u2",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "approval",
+    "tool_item_id": "i5",
+    "kind": "command",
+    "title": "Feresa held this command. Run it?",
+    "detail": "This command hides what it runs.\n\nsh fix.sh",
+    "can_allow_for_session": false,
+    "state": "pending",
+    "held": {
+      "why": "This command hides what it runs.",
+      "check": {
+        "type": "said",
+        "verdict": "dont_allow",
+        "why": "It downloads a program nobody asked for."
+      }
+    }
+  }
+}

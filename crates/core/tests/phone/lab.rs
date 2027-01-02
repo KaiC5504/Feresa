@@ -758,6 +758,7 @@ pub fn permission(id: &str, state: Decision) -> Item {
             detail: None,
             can_allow_for_session: true,
             state,
+            held: None,
         }),
     )
 }

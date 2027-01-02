@@ -259,6 +259,12 @@ impl Phone {
         device.act(Request::SendNow { thread_id, item_id }).await
     }
 
+    /// Has a held command read again after that failed.
+    pub async fn check_held(&self, thread_id: String, item_id: String) -> Result<(), PhoneError> {
+        let device = self.all.with_page(&thread_id);
+        device.act(Request::CheckHeld { thread_id, item_id }).await
+    }
+
     pub async fn set_model(
         &self,
         thread_id: String,

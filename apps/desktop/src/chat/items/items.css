@@ -361,6 +361,116 @@ div.fold-line {
   background-color: var(--scroll-thumb);
 }
 
+/* Over the whole width of the card, whose padding it takes back. */
+.held-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: -14px -16px 0;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  border-radius: calc(var(--r-card) - 1px) calc(var(--r-card) - 1px) 0 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.held-top:not([data-tone]) {
+  display: none;
+}
+
+.held-top[data-tone="looks_fine"] {
+  background: color-mix(in srgb, var(--add) 7%, transparent);
+}
+
+.held-top:is([data-tone="not_sure"], [data-tone="failed"]) {
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+
+.held-top[data-tone="dont_allow"] {
+  background: color-mix(in srgb, var(--del) 9%, transparent);
+}
+
+.held-says {
+  display: grid;
+  flex: 1 1 260px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.held-says .opinion-verdict {
+  font-size: 1.07em;
+}
+
+.held-says .opinion-looks_fine {
+  color: var(--add);
+}
+
+.held-top.held-settled {
+  background: none;
+  color: var(--text-3);
+}
+
+.held-settled .opinion-verdict {
+  color: var(--text-2);
+  font-size: inherit;
+}
+
+.held-settled .opinion-foot {
+  display: none;
+}
+
+.held-line {
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* In the middle of the first line, however many there are. */
+.held-line .claude-mark {
+  margin-top: calc((1lh - 14px) / 2);
+}
+
+.held-breathes {
+  display: grid;
+  animation: held-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes held-breathe {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.held-not-asked {
+  flex-basis: 100%;
+}
+
+.held-fold {
+  align-self: flex-start;
+  gap: 8px;
+  border-radius: var(--r-row);
+  color: var(--text-2);
+  text-align: left;
+}
+
+.held-fold:hover {
+  color: var(--text);
+}
+
+.held-fold[aria-expanded="true"] .fold-chevron {
+  transform: rotate(90deg);
+}
+
+.held-why {
+  color: var(--text-2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.held-risky {
+  color: var(--warn);
+}
+
 .ask-option {
   display: flex;
   flex-direction: column;

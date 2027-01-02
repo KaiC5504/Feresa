@@ -14,8 +14,8 @@ use feresa_agents::{
 };
 use feresa_helper_protocol::{Record, RecordBody, read_tape};
 use feresa_protocol::{
-    Approval, Decision, ItemBody, ItemId, StepStatus, ThreadEvent, ThreadState, ThreadStatus,
-    TurnOutcome,
+    Approval, Decision, HeldCheck, ItemBody, ItemId, StepStatus, ThreadEvent, ThreadState,
+    ThreadStatus, TurnOutcome,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -519,6 +519,9 @@ async fn a_held_command_waits_for_the_owner_who_sees_why() {
                     assert_eq!(approval.title, "Feresa held this command. Run it?");
                     let detail = approval.detail.unwrap();
                     assert_eq!(detail, "Look first.\n\necho held>made.txt");
+                    let held = approval.held.expect("the card knows it is held");
+                    assert_eq!(held.why, "Look first.");
+                    assert_eq!(held.check, HeldCheck::Reading);
                     assert!(!approval.can_allow_for_session);
                     assert!(!made.exists(), "it ran before the answer");
                     let input = Input::Approval {

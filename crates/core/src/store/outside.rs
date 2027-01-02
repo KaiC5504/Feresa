@@ -4,13 +4,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use feresa_protocol::{OutsideOpinion, SessionId};
+use feresa_protocol::{OutsideOpinion, SessionId, ThreadId};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{exec, now_ms, rows};
+use super::{exec, now_ms, row, rows};
 use crate::guard::Wrote;
 use crate::outside::Listed;
+use crate::outside::code::Held;
 
 /// Everything kept about one repository.
 #[derive(Debug, Default)]
@@ -95,6 +96,48 @@ pub fn has_read(db: &Connection, id: &SessionId, what: &[String]) -> anyhow::Res
                SELECT id, ?2 FROM sessions WHERE id = ?1
                ON CONFLICT (session_id) DO UPDATE SET what = excluded.what";
     exec(db, sql, params![id.0, all.join("\n")])
+}
+
+/// Only the newest calls are kept, as Claude is given no more of them when it checks a command.
+const MOST_CALLS: usize = 30;
+
+/// The call gave the session's agents texts of somebody else's, each named in `what`.
+pub fn gave(db: &Connection, id: &SessionId, call: &str, what: &[String]) -> anyhow::Result<()> {
+    if what.is_empty() {
+        return Ok(());
+    }
+    let sql = "INSERT OR REPLACE INTO outside_calls (session_id, call)
+               SELECT id, ?2 FROM sessions WHERE id = ?1";
+    exec(db, sql, params![id.0, call])?;
+    let sql = "DELETE FROM outside_calls WHERE session_id = ?1 AND rowid NOT IN (
+                   SELECT rowid FROM outside_calls WHERE session_id = ?1
+                   ORDER BY rowid DESC LIMIT ?2)";
+    exec(db, sql, params![id.0, MOST_CALLS as i64])?;
+    has_read(db, id, what)
+}
+
+/// The calls that gave the session's agents a stranger's text, the newest first, with those still
+/// at work.
+pub fn calls_that_gave(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<String>> {
+    let sql = "SELECT call FROM outside_calls WHERE session_id = ?1 ORDER BY rowid DESC";
+    let kept = rows(db, sql, [&id.0], |row| row.get(0))?;
+    let printing = all_printing(db, id)?.into_iter().rev();
+    let printing = printing.filter(|(_, it)| !it.what.is_empty());
+    Ok(printing.map(|(call, _)| call).chain(kept).collect())
+}
+
+/// The chat's commands that wait for the owner.
+pub(crate) fn keep_waiting(db: &Connection, id: &ThreadId, held: &[Held]) -> anyhow::Result<()> {
+    let sql = "INSERT OR REPLACE INTO outside_held (thread_id, json)
+               SELECT id, ?2 FROM threads WHERE id = ?1";
+    exec(db, sql, params![id.0, serde_json::to_string(held)?])
+}
+
+/// The ones last kept, which can have been answered since.
+pub(crate) fn waiting(db: &Connection, id: &ThreadId) -> anyhow::Result<Vec<Held>> {
+    let sql = "SELECT json FROM outside_held WHERE thread_id = ?1";
+    let kept = row(db, sql, [&id.0], |row| row.get::<_, String>(0))?;
+    Ok(kept.map_or(Ok(Vec::new()), |json| serde_json::from_str(&json))?)
 }
 
 /// Whether a stranger's text or code can be in what the session's chats say.
@@ -190,7 +233,7 @@ pub fn has_printed(
     what: &[String],
     code: &[String],
 ) -> anyhow::Result<()> {
-    has_read(db, id, what)?;
+    gave(db, id, call, &[what, code].concat())?;
     let Some(it) = printing(db, id, call)? else {
         return Ok(());
     };

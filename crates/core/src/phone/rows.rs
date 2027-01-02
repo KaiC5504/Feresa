@@ -9,8 +9,9 @@ use feresa_phone_protocol::{
 };
 use feresa_protocol::{
     AfterMerge, AfterMergeState, Approval, Compacted, Decision, DraftState, FileAttachment,
-    GithubLink, IssueDraft, Item, ItemBody, NoticeKind, SessionPlace, StepStatus, Thread,
-    ThreadStatus, ToolKind, ToolResult, ToolStep, TurnOutcome, Worked,
+    GithubLink, HeldCheck, HeldCommand, IssueDraft, Item, ItemBody, NoticeKind, OutsideVerdict,
+    SessionPlace, StepStatus, Thread, ThreadStatus, ToolKind, ToolResult, ToolStep, TurnOutcome,
+    Worked,
 };
 
 use crate::local_issues::is_local;
@@ -724,6 +725,7 @@ pub(super) fn ask(item: &Item, place: &Place) -> Option<Ask> {
             detail: approval.detail.as_deref().map(visible),
             command: approval.kind == ToolKind::Command && approval.detail.is_some(),
             can_allow_for_session: approval.can_allow_for_session,
+            held: approval.held.as_ref().map(held_command),
         },
         ItemBody::Question(question) => AskKind::Question {
             prompts: question
@@ -760,6 +762,28 @@ pub(super) fn ask(item: &Item, place: &Place) -> Option<Ask> {
         state: ask_state(&item.body)?,
         kind,
     })
+}
+
+/// Claude's words too can quote what a stranger wrote.
+fn held_command(held: &HeldCommand) -> phone::HeldCommand {
+    phone::HeldCommand {
+        // As `detail` is told, which begins with this.
+        why: visible(&held.why),
+        check: match &held.check {
+            HeldCheck::Reading => phone::HeldCheck::Reading,
+            HeldCheck::Said { verdict, why } => phone::HeldCheck::Said {
+                verdict: match verdict {
+                    OutsideVerdict::LooksFine => phone::HeldVerdict::LooksFine,
+                    OutsideVerdict::NotSure => phone::HeldVerdict::NotSure,
+                    OutsideVerdict::DontAllow => phone::HeldVerdict::DontAllow,
+                },
+                why: visible(why),
+            },
+            HeldCheck::Failed { problem } => phone::HeldCheck::Failed {
+                problem: visible(problem),
+            },
+        },
+    }
 }
 
 /// How a permission, question or plan stands; `None` for any other item.

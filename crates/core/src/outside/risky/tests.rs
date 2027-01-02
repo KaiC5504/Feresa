@@ -743,6 +743,44 @@ fn a_script_that_hides_what_it_runs_is_risky() {
 }
 
 #[test]
+fn bytes_that_a_command_writes_or_looks_for_are_not_risky() {
+    for command in [
+        "printf '\\x89\\x50\\x4e\\x47\\x0d\\x0a' > a.png",
+        "printf '\\x89\\x50\\x4e\\x47' > a.bin; python tools/read.py a.bin",
+        "printf '\\x89\\x50\\x4e\\x47' > a.bin; ./a.exe < a.bin",
+        "printf '\\x89\\x50\\x4e\\x47' | node tools/read.js",
+        "printf '\\x1b[1m%s\\x1b[0m\\x1b[K' hi",
+        "grep -caP '\\x80\\x00\\x00' a.bin",
+        "sed 's/\\x1b\\x5b\\x6d//g' a.log > b.log",
+    ] {
+        assert_eq!(risky_to_run(command), [] as [&str; 0], "{command}");
+    }
+}
+
+#[test]
+fn a_command_spelled_in_escapes_is_risky_once_it_is_run() {
+    let line = |text: &str| -> String { text.bytes().map(|b| format!("\\x{b:02x}")).collect() };
+    let hidden = line(LINE);
+    let hides = [
+        format!("printf '{hidden}' | sh"),
+        format!("X=$(printf '{hidden}'); eval \"$X\""),
+        format!("X=$'{hidden}'; eval \"$X\""),
+        format!("bash -c \"$(printf '{hidden}')\""),
+        "echo \"exec('\\x69\\x6d\\x70\\x6f\\x72\\x74')\" > a.py; python a.py".into(),
+    ];
+    let hides: Vec<&str> = hides.iter().map(String::as_str).collect();
+    assert_eq!(missed(&hides, HIDES), []);
+    let runs = [
+        format!("bash -c $'{hidden}'"),
+        format!("printf '{hidden}' > a.txt; sh a.txt"),
+        format!("printf '{hidden}' > a.sh"),
+        format!("printf '{hidden}' | tee a.txt; cat a.txt | bash"),
+    ];
+    let runs: Vec<&str> = runs.iter().map(String::as_str).collect();
+    assert_eq!(missed(&runs, RUNS), []);
+}
+
+#[test]
 fn a_text_that_leads_to_itself_again_and_again_hides_what_it_runs() {
     let lines = "cat a|sh\n".repeat(40);
     let command = format!("cat > a <<'E'\n{lines}E\ncat a|sh");

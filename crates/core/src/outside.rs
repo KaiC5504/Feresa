@@ -3,8 +3,10 @@
 //! risky commands wait for the owner.
 
 mod advisor;
+mod checker;
 pub(crate) mod code;
 mod commits;
+pub(crate) mod held;
 mod listed;
 mod merged;
 mod read;
@@ -23,6 +25,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 pub use self::advisor::{Advice, ClaudeOutsideAdvisor, NoOutsideAdvisor, OutsideAdvisor, Passage};
+pub use self::checker::{HeldOne, HeldQuestion, Named};
 pub(crate) use self::code::Changes;
 pub(crate) use self::code::{Held, LOOK_UP, holds, takes};
 pub(crate) use self::listed::{Listed, Prints, prints};
@@ -532,16 +535,17 @@ pub(crate) async fn was_read(core: &Core, id: &SessionId, what: Vec<String>) {
     }
 }
 
-/// The session's agents have read this file, which can hold what another chat's command printed.
-pub(crate) async fn file_read(core: &Core, id: &SessionId, file: &Path) {
-    let (own, file) = (id.clone(), file.to_owned());
+/// The session's agents have read this file with `call`. It can hold what another chat's command
+/// printed.
+pub(crate) async fn file_read(core: &Core, id: &SessionId, call: &str, file: &Path) {
+    let (own, call, file) = (id.clone(), call.to_owned(), file.to_owned());
     let keep = core.store.call(move |db| {
         // Most sessions never save a stranger's text, and a path costs a look at the disk.
         if store::holds_none(db)? {
             return Ok(());
         }
         let held = store::held_by(db, &path_key(&file))?;
-        store::has_read(db, &own, &held)
+        store::gave(db, &own, &call, &held)
     });
     if let Err(err) = keep.await {
         tracing::error!(session = %id.0, "what a read file holds is not known: {err:#}");
@@ -560,9 +564,17 @@ pub(crate) async fn file_written(core: &Core, file: &Path) {
     }
 }
 
-/// The session's agents have got these lines of files below `folder`, each after its file's name.
-pub(crate) async fn lines_found(core: &Core, id: &SessionId, folder: &Path, found: &str) {
-    let (own, folder, found) = (id.clone(), folder.to_owned(), found.to_owned());
+/// The session's agents have got these lines of files below `folder` with `call`, each after its
+/// file's name.
+pub(crate) async fn lines_found(
+    core: &Core,
+    id: &SessionId,
+    call: &str,
+    folder: &Path,
+    found: &str,
+) {
+    let (own, call) = (id.clone(), call.to_owned());
+    let (folder, found) = (folder.to_owned(), found.to_owned());
     let keep = core.store.call(move |db| {
         if store::holds_none(db)? {
             return Ok(());
@@ -580,7 +592,7 @@ pub(crate) async fn lines_found(core: &Core, id: &SessionId, folder: &Path, foun
                 after.is_some_and(|after| after.starts_with([':', '-']))
             };
             if found.lines().any(is_its) {
-                store::has_read(db, &own, &held)?;
+                store::gave(db, &own, &call, &held)?;
             }
         }
         Ok(())

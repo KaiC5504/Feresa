@@ -10,6 +10,7 @@ use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{FileChange, GithubRepo, SessionId};
 
 use futures_util::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
 use super::commits::Brought;
@@ -1399,10 +1400,12 @@ async fn has_hooks(folder: &Path) -> bool {
 }
 
 /// Why the owner has to decide on a command, and whose code runs once they allow it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Held {
     pub why: String,
     pub code: Vec<Pull>,
+    /// The commands of the call.
+    pub asks: Vec<HookAsk>,
 }
 
 /// Without what a card would not show as it is.
@@ -1472,6 +1475,7 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Opti
                     "This command {what}, and Feresa could not tell whether this chat has a stranger's text or code."
                 ),
                 code: Vec::new(),
+                asks: asks.to_vec(),
             });
         }
     };
@@ -1509,6 +1513,7 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, asks: &[HookAsk]) -> Opti
     (!why.is_empty()).then(|| Held {
         why: why.join("\n\n"),
         code,
+        asks: asks.to_vec(),
     })
 }
 

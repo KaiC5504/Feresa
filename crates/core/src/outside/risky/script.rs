@@ -46,6 +46,16 @@ pub(super) enum Starts {
     Shell,
 }
 
+/// What a function looks for, so that what it gives back does not hold it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Asks {
+    Nothing,
+    /// It gives back parts of the other text, as `re.search(pattern, text)` does.
+    ForFirst,
+    /// It gives back a number, or yes or no.
+    Whether,
+}
+
 /// Programs that hand what they are given on to a program in their arguments.
 const PASSERS: [&str; 24] = [
     "uv",
@@ -310,6 +320,42 @@ impl Study {
         Some(self.function(&(object + &word.text)))
     }
 
+    /// What the function looks for that the bracket at `at` belongs to.
+    pub(super) fn asks(&self, command: &Command, at: usize) -> Asks {
+        let function = match at.checked_sub(1) {
+            Some(before) if self.in_script => self.function_at(command, before),
+            _ => None,
+        };
+        let Some((object, method)) = function.as_deref().and_then(|it| it.rsplit_once('.')) else {
+            return Asks::Nothing;
+        };
+        match method {
+            "startswith" | "endswith" | "find" | "rfind" | "index" | "rindex" | "indexof"
+            | "lastindexof" | "includes" | "count" | "equals" | "compare" => Asks::Whether,
+            "search" | "match" | "fullmatch" | "finditer" | "findall" if object == "re" => {
+                Asks::ForFirst
+            }
+            // These split their first text itself.
+            "split" | "rsplit" | "partition" | "rpartition"
+                if !matches!(object, "shlex" | "str" | "bytes") =>
+            {
+                Asks::ForFirst
+            }
+            _ => Asks::Nothing,
+        }
+    }
+
+    /// Whether a script compares the word at `at` or looks for it, and hands it on to nothing.
+    pub(super) fn only_asks(&self, command: &Command, at: usize, word: &Word) -> bool {
+        let is_sought = || {
+            let mut joined = command.items.iter().take(at + 1).skip(1);
+            self.looks_for && joined.all(is_glued)
+        };
+        let next = text_at(&command.words, at + 1);
+        let is_in = || next == "in" || (next == "not" && text_at(&command.words, at + 2) == "in");
+        self.in_script && (word.compared || is_sought() || (word.quoted && is_in()))
+    }
+
     /// Whether the word at `at` calls, with `sub`, a function that fetches.
     pub(super) fn goes_online(&self, command: &Command, at: usize, sub: Option<&Sub>) -> bool {
         let Some(function) = self.function_at(command, at) else {
@@ -535,14 +581,21 @@ impl Study {
             self.found.add(flow.holds);
         }
 
-        let runs = self.starts_itself(command, at, &words) == Some(Starts::Shell)
-            || matches!(
-                name,
-                "runinthiscontext" | "runinnewcontext" | "runincontext"
-            )
-            || (matches!(name, "function" | "script")
-                && at > 0
-                && text_at(&command.words, at - 1) == "new");
+        let starts_itself = self.starts_itself(command, at, &words);
+        let evaluates = matches!(
+            name,
+            "runinthiscontext" | "runinnewcontext" | "runincontext"
+        ) || (matches!(name, "function" | "script")
+            && at > 0
+            && text_at(&command.words, at - 1) == "new");
+        let runs = starts_itself == Some(Starts::Shell) || evaluates;
+        // Nobody needs escapes to write how a command or a script starts.
+        let is_spelled = |word: &&Word| {
+            let start = word.text.split_whitespace().next().unwrap_or("");
+            word.quoted && super::has_escapes(start)
+        };
+        self.found.hides |= (starts_itself.is_some() && first.as_ref().is_some_and(is_spelled))
+            || (evaluates && words.iter().any(is_spelled));
         // In `'git tag ' + text` and `['curl', address]` the script itself says what runs.
         let runs_code = |word: &Word| {
             let program = first_name(word);
@@ -551,12 +604,15 @@ impl Study {
         let names_program = first.is_some_and(|word| word.quoted && !runs_code(word));
         let feeds = match name {
             "run" | "check_output" | "check_call" | "execfilesync" | "spawnsync" => {
-                first.is_some_and(runs_code) && words.iter().any(|word| word.text == "input")
+                first.is_some_and(runs_code)
+                    && words.iter().any(|word| word.text == "input")
+                    && !gets_data(&words)
             }
             "communicate" => {
                 let mut before = Vec::new();
                 flatten(&command.items[..at], &mut before);
-                before.into_iter().any(runs_code)
+                let started = before.iter().position(|word| runs_code(word));
+                started.is_some_and(|at| !gets_data(&before[at..]))
             }
             _ => false,
         };
@@ -835,6 +891,126 @@ pub(super) fn reader_of_file(file: &str, text: &str) -> Option<&'static str> {
             names.find(|name| first.contains(name))
         }
     }
+}
+
+/// Whether the shell or interpreter that `words` start surely takes its input for data, as
+/// `['python', 'a.py']` does. Any option that is not known here may have a value that only looks
+/// like a script, or make it read code after the script.
+fn gets_data(words: &[&Word]) -> bool {
+    let Some((program, given)) = words.split_first() else {
+        return false;
+    };
+    if program.text.contains(char::is_whitespace) {
+        return false;
+    }
+    let name = first_name(program);
+    let length = given.iter().take_while(|word| word.quoted).count();
+    let given = &given[..length];
+    let mut at = 0;
+    while let Some(word) = given.get(at) {
+        let rest = &given[at + 1..];
+        match option_of(name, &word.raw) {
+            Passed::Alone => at += 1,
+            Passed::WithValue => at += 2,
+            Passed::Module => {
+                // These run what they read.
+                let runs_input = ["-", "code", "asyncio", "ipython", "pdb"];
+                return rest.first().is_some_and(|module| {
+                    !module.filled && !runs_input.contains(&module.text.as_str())
+                }) && !rest.iter().any(|word| {
+                    let name = first_name(word);
+                    is_input(&word.text) || SHELLS.contains(&name) || INTERPRETERS.contains(&name)
+                });
+            }
+            // Each further word is an argument of the code for these, which it may run.
+            Passed::Code if name != "cmd" && rest.len() != 1 => return false,
+            Passed::Code => return only_reads(rest),
+            Passed::Other => return name != "cmd" && is_script_file(&word.text),
+        }
+    }
+    false
+}
+
+/// Whether the command in `words` is made only of programs that do nothing but read their input and
+/// show some of it.
+fn only_reads(words: &[&Word]) -> bool {
+    const READERS: [&str; 10] = [
+        "cat",
+        "cut",
+        "findstr",
+        "grep",
+        "head",
+        "jq",
+        "sha256sum",
+        "tail",
+        "uniq",
+        "wc",
+    ];
+    let code: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    let code = code.join(" ");
+    !words.iter().any(|word| word.filled)
+        && !code.contains(['$', '`', '%', '<', '>', '(', '{', '\n'])
+        && code.split(['|', ';', '&']).all(|command| {
+            let program = command.split_whitespace().next();
+            program.is_none_or(|program| READERS.contains(&program))
+        })
+        && !code.trim().is_empty()
+}
+
+/// What a word before the script tells a shell or an interpreter.
+enum Passed {
+    Alone,
+    WithValue,
+    Module,
+    Code,
+    /// The script itself, or what nothing is known about.
+    Other,
+}
+
+fn option_of(program: &str, option: &str) -> Passed {
+    let lower = option.to_lowercase();
+    let is_python = matches!(program, "python" | "py");
+    let is_shell = SHELLS.contains(&program);
+    let letters = option.strip_prefix('-').unwrap_or("");
+    let has_only =
+        |wanted: &str| !letters.is_empty() && letters.chars().all(|c| wanted.contains(c));
+    match program {
+        "cmd" if lower == "/c" => Passed::Code,
+        "cmd" if matches!(lower.as_str(), "/q" | "/d" | "/s") => Passed::Alone,
+        "powershell" | "pwsh" => match lower.as_str() {
+            "-noprofile" | "-nop" | "-nologo" | "-noninteractive" | "-file" => Passed::Alone,
+            "-executionpolicy" | "-ep" | "-ex" | "-windowstyle" | "-w" => Passed::WithValue,
+            "-command" | "-c" => Passed::Code,
+            _ => Passed::Other,
+        },
+        _ if is_python && option == "-m" => Passed::Module,
+        _ if is_python && matches!(option, "-X" | "-W") => Passed::WithValue,
+        _ if is_python && has_only("uBEIsSOqb") => Passed::Alone,
+        "node" if matches!(option, "--no-warnings" | "--enable-source-maps") => Passed::Alone,
+        "bun" | "deno" if option == "run" || option == "-A" => Passed::Alone,
+        "deno" if option.starts_with("--allow-") => Passed::Alone,
+        _ if is_shell && has_only("euxl") => Passed::Alone,
+        _ if is_shell && letters.ends_with('o') && has_only("euxlo") => Passed::WithValue,
+        _ if is_shell && letters.ends_with('c') && has_only("euxlc") => Passed::Code,
+        _ => Passed::Other,
+    }
+}
+
+/// Whether a word stands for what a program is given as its input.
+fn is_input(text: &str) -> bool {
+    text == "-" || text.starts_with("/dev/") || text.starts_with("/proc/")
+}
+
+/// Whether a word is a script's file for certain, by its ending or as a path.
+fn is_script_file(text: &str) -> bool {
+    let has_ending = super::is_program(text)
+        || super::SCRIPT_FILES.contains(&super::ending(text))
+        || matches!(super::ending(text), "ts" | "cjs" | "php" | "lua");
+    !text.starts_with('-')
+        && !text.contains(char::is_whitespace)
+        && !text.contains("://")
+        && !is_input(text)
+        && (has_ending || text.contains(['/', '\\']))
 }
 
 /// The program that a text names first.

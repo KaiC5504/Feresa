@@ -12,7 +12,7 @@ mod texts;
 
 use local::is_local;
 pub(crate) use part::risky_part;
-use script::{Language, Starts};
+use script::{Asks, Language, Starts};
 
 const RUNS: &str = "downloads something and runs it";
 const PROGRAM: &str = "downloads a program";
@@ -342,6 +342,8 @@ struct Word {
     glued: bool,
     /// A script puts something into this text as it runs.
     filled: bool,
+    /// A script only compares it, so it goes nowhere.
+    compared: bool,
 }
 
 enum Item {
@@ -385,6 +387,8 @@ struct Frame {
     in_quotes: bool,
     /// A bracket ended right before.
     after_sub: bool,
+    /// A sign that compares stands right before.
+    compares: bool,
 }
 
 impl Sub {
@@ -446,8 +450,10 @@ impl Frame {
 
     fn word(&mut self) -> &mut Word {
         let glued = std::mem::take(&mut self.after_sub);
+        let compared = std::mem::take(&mut self.compares);
         self.word.get_or_insert_with(|| Word {
             glued,
+            compared,
             ..Word::default()
         })
     }
@@ -472,6 +478,7 @@ impl Frame {
     fn end_segment(&mut self, piped: bool, called: bool) {
         self.end_word();
         self.after_sub = false;
+        self.compares = false;
         let is_empty = self.now.items.is_empty() && self.now.sets.is_none();
         // A pipe may end a line or start one.
         let piped = piped || (is_empty && self.now.piped);
@@ -493,6 +500,7 @@ impl Frame {
 
     fn add(&mut self, mut sub: Sub) {
         sub.glued = self.word.is_some() || self.after_sub;
+        self.compares = false;
         if self.in_quotes {
             let word = self.word();
             word.push(' ');
@@ -874,6 +882,15 @@ fn unescaped(text: &str) -> Option<String> {
         }
     }
     found.then_some(out)
+}
+
+fn has_escapes(text: &str) -> bool {
+    text.matches("\\x").count() >= 3
+}
+
+/// What the escapes in a text spell, if it has more than a few.
+fn spelled(text: &str) -> Option<String> {
+    has_escapes(text).then(|| unescaped(text)).flatten()
 }
 
 /// The text after `<<EOF` as it was written in `own`, where the line itself goes on, and where the
@@ -1345,6 +1362,13 @@ impl<'a> Command<'a> {
     fn is_shell(&self) -> bool {
         SHELLS.contains(&self.name)
     }
+
+    /// Whether a script starts it by this name: a bare word there, such as `at` in `(at, name)`, is a
+    /// name of the script's own.
+    fn names_program(&self) -> bool {
+        let first = self.words.get(self.first).copied().flatten();
+        first.is_some_and(|word| word.quoted)
+    }
 }
 
 #[derive(Default)]
@@ -1386,6 +1410,8 @@ struct Study {
     in_text: bool,
     /// What a regular expression is made of.
     in_pattern: bool,
+    /// The first text of what is read now is only looked for in another.
+    looks_for: bool,
 }
 
 impl Study {
@@ -1519,10 +1545,12 @@ impl Study {
             return Flow::default();
         }
         let outer = (self.in_script, self.in_text, self.starting);
+        let outer_looks = std::mem::take(&mut self.looks_for);
         self.in_text |= self.in_script && self.starting != Starts::Shell;
         (self.in_script, self.starting) = (false, Starts::Nothing);
         let flow = self.run(&lex(code, self.is_prose), input, depth + 1, sure);
         (self.in_script, self.in_text, self.starting) = outer;
+        self.looks_for = outer_looks;
         flow
     }
 
@@ -1719,6 +1747,9 @@ impl Study {
     ) {
         let function = text_at(&command.words, at.wrapping_sub(1));
         let outer = (self.in_pattern, self.passes_on, self.starting);
+        let outer_looks = self.looks_for;
+        let asks = self.asks(command, at);
+        self.looks_for = asks == Asks::ForFirst;
         self.in_pattern = self.in_script && function.starts_with("re.");
         self.passes_on |= matches!(sub.open, Open::Dollar | Open::Tick | Open::Process);
         if self.in_script {
@@ -1732,8 +1763,9 @@ impl Study {
                 self.take(sub, given);
             }
         }
-        let flow = self.run(&sub.inside, stdin, place.depth, false);
+        let mut flow = self.run(&sub.inside, stdin, place.depth, false);
         (self.in_pattern, self.passes_on, self.starting) = outer;
+        self.looks_for = outer_looks;
         let is_first = at == command.first;
         let is_run = match sub.open {
             Open::Process => {
@@ -1758,6 +1790,7 @@ impl Study {
         if function.contains("::readall") && !self.in_script {
             given.fetched |= sub.words().iter().any(|word| self.is_saved(&word.text));
         }
+        flow.veiled &= asks != Asks::Whether;
         given.add(&flow);
     }
 
@@ -1793,7 +1826,9 @@ impl Study {
         let before = command.words.get(at.wrapping_sub(1)).copied().flatten();
         let changes_name = self.in_script && word.text == ".replace" && before.is_some_and(is_file);
         if !changes_name {
+            let was_veiled = given.veiled;
             self.word(word, command.speaks(), given);
+            given.veiled &= was_veiled || !self.only_asks(command, at, word);
         }
         if self.in_script {
             let is_bare = matches!(self.language, Language::Ruby | Language::Perl)
@@ -1894,7 +1929,7 @@ impl Study {
             || (!word.cuts.is_empty() && text.contains(' '));
         given.veiled |= VEILS.iter().any(|veil| text.contains(veil))
             || (word.quoted && is_pieces)
-            || text.matches("\\x").count() >= 3;
+            || has_escapes(text);
         given.encoded |= !text.contains("://")
             && ["b64encode", "tobase64string"]
                 .iter()
@@ -2198,7 +2233,11 @@ impl Study {
     }
 
     fn sockets(&mut self, command: &Command, stdin: &Flow, flow: &mut Flow) {
-        let is_netcat = matches!(command.name, "nc" | "ncat" | "netcat");
+        let name = match self.in_script && !command.names_program() {
+            true => "",
+            false => command.name,
+        };
+        let is_netcat = matches!(name, "nc" | "ncat" | "netcat");
         let has_socket = command.mentions("/dev/tcp/");
         let gives_shell = command.has(&SHELLS)
             && command.known().any(|word| {
@@ -2207,12 +2246,12 @@ impl Study {
             });
         self.found.hands_over |= (is_netcat && (stdin.shell || gives_shell))
             || (has_socket && command.has(&SHELLS) && command.says(&["-i"]))
-            || (command.name == "socat" && command.mentions("exec:") && command.mentions("tcp"));
+            || (name == "socat" && command.mentions("exec:") && command.mentions("tcp"));
         flow.fetched |= is_netcat
             || has_socket
-            || (command.name == "ssh" && !goes_to_known(command))
+            || (name == "ssh" && !goes_to_known(command))
             || matches!(
-                command.name,
+                name,
                 "telnet" | "finger" | "nslookup" | "dig" | "resolve-dnsname"
             );
         flow.shell |= command.is_shell();
@@ -2275,8 +2314,14 @@ impl Study {
         flow.said = match command.name {
             "echo" | "printf" | "write-output" => {
                 let said = command.after(command.first).map(|word| word.raw.as_str());
+                let mut text = said.collect::<Vec<_>>().join(" ");
+                // Whether `echo` shows escapes as what they spell depends on the shell.
+                if let Some(shown) = spelled(&text) {
+                    text.push('\n');
+                    text.push_str(&shown);
+                }
                 Some(Body {
-                    text: said.collect::<Vec<_>>().join(" "),
+                    text,
                     expands: false,
                 })
             }
@@ -2311,7 +2356,9 @@ impl Study {
             self.hold(&file.text, flow.holds);
         }
         // What goes into a cron table runs without anybody starting it.
-        let is_timed = matches!(command.name, "at" | "batch")
+        let is_started =
+            !self.in_script || (command.names_program() && self.starting != Starts::Nothing);
+        let is_timed = (is_started && matches!(command.name, "at" | "batch"))
             || (command.name == "crontab" && command.says(&["-"]));
         if is_timed {
             self.run_flow(flow);
@@ -2340,7 +2387,14 @@ impl Study {
             self.starting = self.starts_texts(command, at, &words);
         }
         let is_run = self.starting == Starts::Shell;
-        for (text, is_filled) in self.texts(command.items) {
+        let mut texts = self.texts(command.items);
+        // A raw text keeps its escapes, and any other holds what they spell.
+        let shown = texts
+            .iter()
+            .filter_map(|(text, is_filled)| Some((spelled(text)?, *is_filled)));
+        let shown: Vec<_> = shown.collect();
+        texts.extend(shown);
+        for (text, is_filled) in texts {
             let has_space = text.contains(char::is_whitespace);
             let is_pattern = !has_space && !text.contains("$ifs") && !text.contains("://");
             if !text.contains([' ', '|', '(', ';', '$']) || (is_pattern && !is_run) {

@@ -6,6 +6,8 @@ import SwiftUI
 enum DemoScreen: String {
     case home, calm, cardworking, working, quiet, away, chat, question, plan, devices, pair, joined, card, unsent, sheet, cards, proposals, chats, new, issues
     case held, heldhome, heldwaits
+    case heldfine, heldfinehome, heldfinewaits, helddont, helddonthome, helddontwaits
+    case heldunsure, heldunsurehome, heldunsurewaits, heldfailed, heldfailedhome, heldfailedwaits
     case folded, waits, browser, taken, terminal, fullscreen, changes, diff
     case turns, thinking, compacting, rewound, rewind, videos, select
     case nonotify, nonotifydevices
@@ -27,6 +29,10 @@ enum DemoScreen: String {
         case .calm, .working, .waiting, .quiet, .away, .chat, .question, .plan, .unsent, .cards, .proposals: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .held, .heldhome, .heldwaits: "held"
+        case .heldfine, .heldfinehome, .heldfinewaits: "held_fine"
+        case .helddont, .helddonthome, .helddontwaits: "held_dont"
+        case .heldunsure, .heldunsurehome, .heldunsurewaits: "held_unsure"
+        case .heldfailed, .heldfailedhome, .heldfailedwaits: "held_failed"
         case .rewind: "turns"
         case .videos, .bins, .remove: "quiet"
         case .folded: "turns"
@@ -56,7 +62,7 @@ enum DemoScreen: String {
         model.show(demo, cards: self == .card || self == .cardworking, answered: self == .answeroff)
         let thread = demo.chat.threadId
         switch self {
-        case .waits, .heldwaits:
+        case .waits, .heldwaits, .heldfinewaits, .helddontwaits, .heldunsurewaits, .heldfailedwaits:
             model.go(to: .files)
             model.later = []
         case .browser, .taken, .terminal, .fullscreen, .changes, .diff:
@@ -64,7 +70,7 @@ enum DemoScreen: String {
             model.inside[thread] = [.browser, .taken].contains(self) ? .browser : self == .changes || self == .diff ? .changes : .terminal
             model.changed[thread] = demo.files
             if self == .diff, let file = demo.files.first { model.path.append(.file(thread: thread, path: file.path)) }
-        case .chat, .held, .unsent, .cards, .proposals, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind, .select:
+        case .chat, .held, .heldfine, .helddont, .heldunsure, .heldfailed, .unsent, .cards, .proposals, .sheet, .folded, .turns, .thinking, .compacting, .rewound, .rewind, .select:
             model.path = [.chat(thread: thread)]
         case .videos:
             model.path = [.chat(thread: thread)]

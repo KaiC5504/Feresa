@@ -141,6 +141,21 @@ pub fn get(
     one(db, sql, [&thread_id.0, &item_id.0], "reading a stored item")
 }
 
+/// The items with these ids in any of the session's chats, in the order of the ids.
+pub fn of_session(
+    db: &Connection,
+    session_id: &SessionId,
+    ids: &[String],
+) -> anyhow::Result<Vec<Item>> {
+    let sql = "SELECT items.json FROM items JOIN threads ON threads.id = items.thread_id
+               WHERE threads.session_id = ?1 AND items.item_id = ?2";
+    let mut found = Vec::new();
+    for id in ids {
+        found.extend(one(db, sql, [&session_id.0, id], "reading a stored item")?);
+    }
+    Ok(found)
+}
+
 fn one(
     db: &Connection,
     sql: &str,

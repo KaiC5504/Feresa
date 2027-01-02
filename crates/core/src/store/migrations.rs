@@ -476,6 +476,19 @@ pub const MIGRATIONS: &[&str] = &[
         small TEXT NOT NULL
     ) WITHOUT ROWID;
     ",
+    // 36: the calls that gave a session's agents what strangers wrote, and the commands of a chat
+    // that wait for the owner, with all that is known of them
+    "
+    CREATE TABLE outside_calls (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        call TEXT NOT NULL,
+        PRIMARY KEY (session_id, call)
+    );
+    CREATE TABLE outside_held (
+        thread_id TEXT PRIMARY KEY REFERENCES threads (id) ON DELETE CASCADE,
+        json TEXT NOT NULL
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the

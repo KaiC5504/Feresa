@@ -59,6 +59,45 @@ enum Kind {
     JavaScript,
 }
 
+/// A file that gives a command its settings, often keys and passwords.
+fn is_settings(file: &str) -> bool {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.to_ascii_lowercase();
+    name == ".env" || name.starts_with(".env.") || name.ends_with(".env")
+}
+
+/// The lines that only set something lose what they set it to. A shell runs all others.
+fn without_values(text: &str) -> String {
+    let line = |line: &str| match line.split_once('=') {
+        Some((name, value)) if is_name(name) && is_plain_value(value.trim()) => {
+            format!("{name}=[not shown]")
+        }
+        _ => line.to_owned(),
+    };
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
+fn is_name(name: &str) -> bool {
+    let name = name.trim();
+    let name = name.strip_prefix("export ").unwrap_or(name).trim();
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a shell would run nothing in it.
+fn is_plain_value(value: &str) -> bool {
+    let inside = |quote: char| {
+        let inner = value.strip_prefix(quote)?.strip_suffix(quote)?;
+        (!inner.contains(quote)).then_some(inner)
+    };
+    if inside('\'').is_some() {
+        return true;
+    }
+    if let Some(inner) = inside('"') {
+        return !inner.contains(['`', '\\']) && !inner.contains("$(");
+    }
+    !value.contains(|c: char| c.is_whitespace() || "`$;&|<>()'\"\\".contains(c))
+}
+
 impl Reader<'_> {
     pub(super) fn script_prints(&self, first: &Word, program: &str, rest: &[Word]) {
         if self.protected.scripts_within == 0 {
@@ -80,11 +119,15 @@ impl Reader<'_> {
             // An option before the file can have a value.
             Some(_) => {
                 let plain = rest.iter().filter(|word| !word.text.starts_with('-'));
-                let mut plain = plain.take(MOST_PLAIN).map(|word| self.first_value(word));
-                plain.find_map(|word| {
+                let plain = plain.take(MOST_PLAIN).map(|word| self.first_value(word));
+                let found = plain.filter_map(|word| {
                     let (at, script) = self.script_at(&word)?;
                     Some((word, at, script))
-                })
+                });
+                let mut found: Vec<_> = found.collect();
+                // Settings can be given beside the script, as in `uv run --env-file .env a.py`.
+                let at = found.iter().position(|(word, ..)| !is_settings(word));
+                (!found.is_empty()).then(|| found.swap_remove(at.unwrap_or(0)))
             }
         };
         let Some((file, at, script)) = found else {
@@ -96,6 +139,7 @@ impl Reader<'_> {
         };
         let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
         let whose = format!("the script {name}");
+        self.runs_script(&at.to_string_lossy(), &script);
         match script {
             Script::Text(text) => {
                 let kind = kind_of(&file).or(runs).or_else(|| by_line(&text));
@@ -103,7 +147,7 @@ impl Reader<'_> {
                     self.reads_in(&text, kind, &whose, at.parent());
                 }
             }
-            Script::TooLong { asks } if asks => self.may_print(&whose),
+            Script::TooLong { asks: true, .. } => self.may_print(&whose),
             Script::TooLong { .. } => {}
         }
     }
@@ -129,10 +173,30 @@ impl Reader<'_> {
         if is_long {
             self.may_print(&whose);
         }
+        let lines = Script::Text(lines);
+        self.runs_script(&whose, &lines);
+        let Script::Text(lines) = lines else {
+            return true;
+        };
         let mut there = Reader::new(Shell::Bash, &folder.to_string_lossy(), self.protected);
         there.line = self.line.clone();
         there.reads_in(&lines, Kind::Shell(Shell::Bash), &whose, None);
         true
+    }
+
+    fn runs_script(&self, name: &str, script: &Script) {
+        let text = match script {
+            Script::Text(text) => text,
+            Script::TooLong { start, .. } => start,
+        };
+        let mut scripts = self.protected.scripts.borrow_mut();
+        if !scripts.iter().any(|(known, _)| known == name) {
+            let shown = match is_settings(name) {
+                true => without_values(text),
+                false => text.clone(),
+            };
+            scripts.push((name.to_owned(), shown));
+        }
     }
 
     fn may_print(&self, whose: &str) {
@@ -205,6 +269,7 @@ impl Reader<'_> {
             scripts_read: Cell::new(read + 1),
             saved: self.protected.saved.clone(),
             files: RefCell::new(self.protected.files.take()),
+            scripts: RefCell::new(self.protected.scripts.take()),
             ..Protected::default()
         };
         let lines = match kind {
@@ -239,6 +304,7 @@ impl Reader<'_> {
             reader.read(&commands);
         }
         self.protected.files.replace(inner.files.into_inner());
+        self.protected.scripts.replace(inner.scripts.into_inner());
         self.protected.scripts_read.set(inner.scripts_read.get());
         if is_long && asks {
             return self.may_print(whose);
@@ -276,6 +342,7 @@ pub(super) enum Script {
     /// Whether it seems to ask GitHub for something people wrote.
     TooLong {
         asks: bool,
+        start: String,
     },
 }
 
@@ -311,7 +378,8 @@ pub(super) fn read(path: &Path) -> Option<Script> {
         "gh.exe",
     ];
     let asks = signs.iter().any(|sign| text.contains(sign));
-    Some(Script::TooLong { asks })
+    let start = text.chars().take(LONGEST).collect();
+    Some(Script::TooLong { asks, start })
 }
 
 fn kind_of(file: &str) -> Option<Kind> {
@@ -617,6 +685,30 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_waits_shows_its_scripts_but_no_keys() {
+        let folder = feresa_testing::tempdir().unwrap();
+        let env = "# app\nKEY=s3cret\nexport URL='a b&c'\nX=$(curl a.example.invalid)\ncurl b.example.invalid\n";
+        std::fs::write(folder.path().join(".env"), env).unwrap();
+        std::fs::write(folder.path().join("a.py"), "print(1)\n").unwrap();
+        let shown = |command: &str| {
+            let protected = Protected {
+                scripts_within: super::super::SCRIPTS_WITHIN,
+                ..Protected::default()
+            };
+            let cwd = folder.path().to_string_lossy();
+            judge(command, Shell::Bash, &cwd, &protected);
+            let scripts = protected.scripts.into_inner();
+            scripts
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+        };
+        let plain = "# app\nKEY=[not shown]\nexport URL=[not shown]\nX=$(curl a.example.invalid)\ncurl b.example.invalid";
+        assert_eq!(shown("source .env && echo hi"), [plain]);
+        assert_eq!(shown("uv run --env-file .env a.py"), ["print(1)\n"]);
+    }
+
+    #[test]
     fn what_a_script_prints_of_others_is_known() {
         let bash = "set -e\nn=$1\ngh issue view \"$n\" --comments\n";
         let powershell = "param($n)\n$it = gh pr view $n --json title,body | ConvertFrom-Json";
@@ -773,7 +865,7 @@ mod tests {
         let long = "# x\n".repeat(LONGEST / 4 + 1);
         for (end, asked) in [(line, true), ("echo done", false)] {
             std::fs::write(&file, format!("{long}{end}")).unwrap();
-            assert!(matches!(read(&file), Some(Script::TooLong { asks }) if asks == asked));
+            assert!(matches!(read(&file), Some(Script::TooLong { asks, .. }) if asks == asked));
         }
     }
 
